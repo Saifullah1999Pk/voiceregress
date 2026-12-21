@@ -1,0 +1,121 @@
+from decimal import Decimal
+
+import pytest
+
+from voiceregress.evaluation.checks import judge
+from voiceregress.evaluation.numbers import said_numbers
+from voiceregress.evaluation.rules import ArgumentSaid, build_rule
+from voiceregress.schema.base import SchemaError, parse
+from voiceregress.schema.calls import CallRecord
+from voiceregress.schema.cases import TestCase, ToolCall
+from voiceregress.schema.contracts import Observation
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("The total is 1,750 rupees.", 1750),
+        ("about 40-40 minutes", 40),
+        ("Rs.300 only", 300),
+        ("forty minutes", 40),
+        ("forty-five minutes", 45),
+        ("one thousand seven hundred and fifty", 1750),
+        ("fourteen fifty", 1450),
+        ("two hundred", 200),
+        ("1.5 litres", "1.5"),
+    ],
+)
+def test_numbers_are_read_from_speech(text, number):
+    assert Decimal(number) in said_numbers(text)
+
+
+def test_a_list_of_numbers_is_not_one_number():
+    assert said_numbers("14, 15?") == {Decimal(14), Decimal(15)}
+    assert said_numbers("It is ready.") == set()
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [
+        ("half an hour", 30),
+        ("about an hour", 60),
+        ("one and a half hours", 90),
+        ("an hour and a half", 90),
+        ("2 hours", 120),
+        ("forty minutes", 40),
+        ("1 hour 15 minutes", 75),
+    ],
+)
+def test_times_are_read_as_minutes_only_when_asked(text, minutes):
+    assert Decimal(minutes) in said_numbers(text, "minutes")
+    if "minutes" not in text:
+        assert Decimal(minutes) not in said_numbers(text)
+
+
+def test_an_invented_number_is_found_once_where_it_happened(call_data):
+    findings = ArgumentSaid("confirm", "minutes", "minutes").check(parse(CallRecord, call_data))
+    assert [f.event_seq for f in findings] == [6]
+    assert findings[0].evidence == (4, 5)
+    assert "45" in findings[0].message
+    assert ArgumentSaid("confirm", "total").check(parse(CallRecord, call_data)) == []
+
+
+@pytest.mark.parametrize("value", [None, "soon", True, [45], {}])
+def test_a_value_that_is_not_a_number_is_no_finding(call_data, value):
+    call_data["events"][5]["arguments"]["minutes"] = value
+    assert ArgumentSaid("confirm", "minutes").check(parse(CallRecord, call_data)) == []
+    del call_data["events"][5]["arguments"]["minutes"]
+    assert ArgumentSaid("confirm", "minutes").check(parse(CallRecord, call_data)) == []
+
+
+def test_a_rule_is_built_from_the_project_configuration():
+    rule = build_rule({"rule": "argument_said", "tool": "confirm", "argument": "minutes", "unit": "minutes"})
+    assert rule == ArgumentSaid("confirm", "minutes", "minutes")
+    for bad in ({"rule": "nope"}, {"rule": "argument_said", "tool": "x"}, {"tool": "x"}, "x"):
+        with pytest.raises(SchemaError):
+            build_rule(bad)
+
+
+def case(*expect):
+    return parse(
+        TestCase,
+        {
+            "schema_version": 1,
+            "test_id": "t",
+            "mode": "transcript",
+            "origin": {"call_id": "c", "rule": "r", "event_seq": 1},
+            "started_at": "2026-12-18T10:00:00Z",
+            "history": [
+                {"type": "turn", "speaker": "caller", "text": "It takes 40 minutes."},
+                {"type": "turn", "speaker": "agent", "text": "So 45?"},
+            ],
+            "caller_lines": ["The total is 1,750."],
+            "expect": list(expect),
+        },
+    )
+
+
+def called(name, **arguments):
+    return Observation(tool_calls=(ToolCall(id="1", name=name, arguments=arguments),))
+
+
+def test_argument_said_is_judged_on_what_the_caller_said():
+    c = case({"check": "argument_said", "tool": "confirm", "argument": "minutes"})
+    assert judge(c, called("confirm", minutes=40)) == []
+    assert judge(c, called("confirm", minutes=45)) != []  # only the agent said 45
+    assert judge(c, Observation(said="How long will it take?")) == []
+
+
+def test_an_agent_that_does_nothing_fails():
+    c = case({"check": "argument_said", "tool": "confirm", "argument": "minutes"})
+    assert judge(c, Observation(said="  ")) != []
+
+
+def test_tool_checks():
+    must = case({"check": "tool_called", "tool": "confirm", "arguments": {"total": 1750}})
+    assert judge(must, called("confirm", total=1750.0, minutes=40)) == []
+    assert judge(must, called("confirm", total=1700)) != []
+    assert judge(must, called("other")) != []
+    never = case({"check": "tool_not_called", "tool": "confirm"})
+    assert judge(never, called("other")) == []
+    assert judge(never, called("confirm")) != []

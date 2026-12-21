@@ -1,0 +1,63 @@
+"""Running approved tests. A wrong answer is a failure; a run that could not happen is an error (ADR-05)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable
+
+from voiceregress.evaluation.checks import judge
+from voiceregress.regression.approval import is_approved
+from voiceregress.schema.cases import TestCase
+from voiceregress.schema.contracts import CaseResult, Observation, ReplayDriver, Target
+
+RETRY_WAIT_SECS = 5.0
+
+
+async def run_case(
+    case: TestCase,
+    driver: ReplayDriver,
+    target: Target,
+    *,
+    repeat: int = 1,
+    interval: float = 0.0,
+    retries: int = 2,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> CaseResult:
+    """``repeat`` replays, one started every ``interval`` seconds. Only errors are retried, never a wrong answer."""
+    result = CaseResult(case.test_id)
+    if not is_approved(case):
+        edited = case.approval is not None
+        result.errors.append("not approved: it was edited after its approval" if edited else "not approved")
+        return result
+    if blockers := driver.blockers(case, target):
+        result.errors += blockers
+        return result
+
+    async def once(delay: float) -> Observation:
+        await sleep(delay)
+        seen = await driver.run(case, target)
+        for attempt in range(1, retries + 1):
+            if seen.error is None:
+                break
+            await sleep(RETRY_WAIT_SECS * attempt)
+            seen = await driver.run(case, target)
+        return seen
+
+    for seen in await asyncio.gather(*(once(i * interval) for i in range(repeat))):
+        if seen.model:
+            result.models.add(seen.model)
+        if seen.error is not None:
+            result.errors.append(seen.error)
+        elif reasons := judge(case, seen):
+            result.failures.append("; ".join(reasons))
+        else:
+            result.passed += 1
+    return result
+
+
+def exit_code(results: Iterable[CaseResult]) -> int:
+    """0: everything passed. 1: at least one failure. 2: no failure, but something (or everything) did not run."""
+    results = list(results)
+    if any(r.failures for r in results):
+        return 1
+    return 2 if not results or any(r.errors or not r.passed for r in results) else 0

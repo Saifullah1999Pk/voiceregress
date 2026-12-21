@@ -31,7 +31,11 @@ def parse[M: BaseModel](model: type[M], data: Any) -> M:
 def _explain(loc: tuple[int | str, ...], message: str) -> str:
     message = message.removeprefix("Value error, ")
     # A union adds the chosen kind to the path ("events", 3, "turn", "seq"); the reader's file has no such level.
-    path = [str(p) for i, p in enumerate(loc) if not (isinstance(p, str) and i and isinstance(loc[i - 1], int) and i < len(loc) - 1)]
+    path = [
+        str(p)
+        for i, p in enumerate(loc)
+        if not (isinstance(p, str) and i and isinstance(loc[i - 1], int) and i < len(loc) - 1)
+    ]
     return f"{'.'.join(path)}: {message}" if path else message
 
 

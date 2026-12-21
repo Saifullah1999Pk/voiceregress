@@ -1,0 +1,174 @@
+"""The ``voiceregress`` command: it connects a store, a driver and the engines, and explains what happened."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from collections import Counter
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from voiceregress.cli.config import Config, ConfigError, load_config, load_target
+from voiceregress.regression.approval import ApprovalError, approve, verify
+from voiceregress.regression.draft import DraftError, draft
+from voiceregress.regression.run import exit_code, run_case
+from voiceregress.schema.base import SchemaError, unknown_fields
+from voiceregress.schema.calls import CallRecord, TurnEvent
+from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver
+from voiceregress.store.files import FileCallStore, JsonCallSource, StoreError, load_case, save_case
+
+PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, OSError)
+
+
+def build_driver(config: Config) -> ReplayDriver:
+    try:
+        from voiceregress.adapters.livekit.transcript import TranscriptDriver
+    except ImportError as exc:
+        raise ConfigError(f"the livekit driver needs: pip install 'voiceregress[livekit]' ({exc})") from exc
+    return TranscriptDriver(timeout=config.timeout)
+
+
+def _import(config: Config, args: argparse.Namespace) -> int:
+    call = JsonCallSource().load(Path(args.file))
+    if unknown := unknown_fields(call):
+        print(f"warning: kept, but not understood: {', '.join(unknown)}", file=sys.stderr)
+    FileCallStore(config.store).put(call)
+    print(f"Imported {call.call_id}: {len(call.events)} events")
+    for gap in call.gaps:
+        print(f"  known gap: {gap}")
+    return 0
+
+
+def _findings(config: Config, call: CallRecord) -> list[Finding]:
+    if not config.rules:
+        raise ConfigError("the configuration has no rules")
+    return [finding for rule in config.rules for finding in rule.check(call)]
+
+
+def _check(config: Config, args: argparse.Namespace) -> int:
+    call = FileCallStore(config.store).get(args.call_id)
+    findings = _findings(config, call)
+    print(f"{call.call_id}: {len(findings)} finding{'' if len(findings) == 1 else 's'}")
+    lines = {e.seq: f"{e.speaker}: {e.text}" for e in call.events if isinstance(e, TurnEvent)}
+    for number, finding in enumerate(findings, 1):
+        print(f"{number}. [{finding.rule}] event {finding.event_seq}: {finding.message}")
+        for seq in finding.evidence:
+            print(f"     event {seq}  {lines.get(seq, '')}")
+    return 0
+
+
+def _draft(config: Config, args: argparse.Namespace) -> int:
+    call = FileCallStore(config.store).get(args.call_id)
+    findings = _findings(config, call)
+    if not 1 <= args.finding <= len(findings):
+        raise DraftError(f"{args.call_id} has {len(findings)} findings; there is no number {args.finding}")
+    case = draft(call, findings[args.finding - 1])
+    path = config.tests / f"{case.test_id}.yaml"
+    if path.exists():
+        raise DraftError(f"{path} already exists")
+    save_case(path, case)
+    print(f"Wrote {path}. Read it, correct it if needed, then verify and approve it.")
+    return 0
+
+
+def _verify(config: Config, args: argparse.Namespace) -> int:
+    case = load_case(Path(args.test))
+    reasons = verify(FileCallStore(config.store).get(case.origin.call_id), case)
+    if not reasons:
+        print("Not useful: the test passes on the original call, so it does not detect the problem.")
+        return 1
+    print(f"Good: the test fails on the original call: {'; '.join(reasons)}")
+    return 0
+
+
+def _approve(config: Config, args: argparse.Namespace) -> int:
+    path = Path(args.test)
+    case = load_case(path)
+    approved = approve(FileCallStore(config.store).get(case.origin.call_id), case, args.by, datetime.now(UTC))
+    save_case(path, approved)
+    print(f"Approved by {args.by}: {case.test_id}")
+    return 0
+
+
+def _run(config: Config, args: argparse.Namespace) -> int:
+    paths = [Path(p) for p in args.tests] or sorted(config.tests.glob("*.yaml"))
+    if not paths:
+        raise ConfigError(f"there are no tests in {config.tests}")
+    cases = [load_case(p) for p in paths]
+    target, driver = load_target(config), build_driver(config)
+
+    async def replay() -> list[CaseResult]:
+        options = {"repeat": args.repeat, "interval": args.interval, "retries": args.retries}
+        return [await run_case(case, driver, target, **options) for case in cases]
+
+    results = asyncio.run(replay())
+    for result in results:
+        _report(result)
+    return exit_code(results)
+
+
+def _report(result: CaseResult) -> None:
+    word = "FAIL " if result.failures else "ERROR" if result.errors else "PASS "
+    total = result.passed + len(result.failures) + len(result.errors)
+    models = f"  [{', '.join(sorted(result.models))}]" if result.models else ""
+    print(f"{word} {result.test_id}  {result.passed}/{total} passed{models}")
+    for label, reasons in (("failed", result.failures), ("could not run", result.errors)):
+        for reason, count in Counter(reasons).most_common():
+            print(f"      {label} x{count}: {reason}")
+
+
+def _positive(text: str) -> int:
+    if (value := int(text)) < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="voiceregress", description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("voiceregress.yaml"))
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    def command(name: str, action: object, text: str) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=text, description=text)
+        sub.set_defaults(action=action)
+        return sub
+
+    command("import", _import, "check a call record and store it").add_argument("file")
+    command("check", _check, "find problems in a stored call").add_argument("call_id")
+    sub = command("draft", _draft, "write a draft test from a finding")
+    sub.add_argument("call_id")
+    sub.add_argument("finding", type=int, help="its number in the list 'check' prints")
+    command("verify", _verify, "confirm that a test fails on its original call").add_argument("test")
+    sub = command("approve", _approve, "record who approved a test, and exactly what they approved")
+    sub.add_argument("test")
+    sub.add_argument("--by", required=True, help="the approver's name")
+    sub = command("run", _run, "replay approved tests; exits 0 passed, 1 failed, 2 could not run")
+    sub.add_argument("tests", nargs="*", help="test files (default: every one in the tests folder)")
+    sub.add_argument("--repeat", type=_positive, default=1, help="replays of each test")
+    sub.add_argument(
+        "--interval", type=float, default=0.0, help="seconds between two starts, for a provider's rate limit"
+    )
+    sub.add_argument("--retries", type=int, default=2, help="tries after a provider error (never after a wrong answer)")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        code: int = args.action(load_config(args.config), args)
+        return code
+    except PROBLEMS as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+def entry() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+    sys.exit(main())
+
+
+if __name__ == "__main__":
+    entry()

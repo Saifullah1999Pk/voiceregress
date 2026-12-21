@@ -47,6 +47,8 @@ def test_core_packages_import_only_what_they_may(package):
     assert {str(f): v for f in files if (v := violations(package, f.read_text(encoding="utf-8")))} == {}
 
 
-@pytest.mark.parametrize("line", ["import livekit.agents", "from order_agent import x", "from voiceregress.cli import main"])
+@pytest.mark.parametrize(
+    "line", ["import livekit.agents", "from order_agent import x", "from voiceregress.cli import main"]
+)
 def test_the_check_itself_catches_a_forbidden_import(line):
     assert violations("regression", line)

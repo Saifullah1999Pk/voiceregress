@@ -77,4 +77,6 @@ def test_the_hash_covers_everything_but_the_approval():
 def test_the_published_json_schemas_are_current():
     folder = Path(__file__).parent.parent / "schemas"
     for name, schema in json_schemas().items():
-        assert json.loads((folder / name).read_text(encoding="utf-8")) == schema, f"run: python -m voiceregress.schema.export ({name})"
+        assert json.loads((folder / name).read_text(encoding="utf-8")) == schema, (
+            f"run: python -m voiceregress.schema.export ({name})"
+        )

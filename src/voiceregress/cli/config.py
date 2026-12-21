@@ -1,0 +1,73 @@
+"""``voiceregress.yaml``: which agent, which rules, and where the files are. Paths are relative to that file."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import ConfigDict, Field
+
+from voiceregress.evaluation.rules import build_rule
+from voiceregress.schema.base import Model, SchemaError, parse
+from voiceregress.schema.contracts import Rule, Target
+
+
+class ConfigError(ValueError):
+    """The configuration cannot be used; the message says why."""
+
+
+class _File(Model):
+    model_config = ConfigDict(extra="forbid")  # a misspelt setting must not be ignored
+
+    version: Literal[1]
+    target: str = Field(pattern=r"^[\w.]+:\w+$", description="package.module:function that builds the agent")
+    driver: Literal["livekit"] = "livekit"
+    store: str = ".voiceregress/calls"
+    tests: str = "voice-tests"
+    timeout: float = Field(default=45.0, gt=0)
+    rules: list[Any] = []
+
+
+@dataclass(frozen=True)
+class Config:
+    folder: Path
+    target: str
+    driver: str
+    store: Path
+    tests: Path
+    timeout: float
+    rules: tuple[Rule, ...]
+
+
+def load_config(path: Path) -> Config:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise ConfigError(f"no {path.name} in {path.parent.resolve()}") from None
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path.name} is not a YAML file: {exc}") from exc
+    try:
+        file = parse(_File, data)
+        rules = tuple(build_rule(r) for r in file.rules)
+    except SchemaError as exc:
+        raise ConfigError(f"{path.name}: {exc}") from exc
+    folder = path.parent
+    return Config(folder, file.target, file.driver, folder / file.store, folder / file.tests, file.timeout, rules)
+
+
+def load_target(config: Config) -> Target:
+    module, _, name = config.target.partition(":")
+    if (folder := str(config.folder.resolve())) not in sys.path:
+        sys.path.insert(0, folder)  # an agent beside its configuration, as pytest does
+    try:
+        found = getattr(importlib.import_module(module), name)
+    except Exception as exc:
+        raise ConfigError(f"target {config.target} could not be loaded: {type(exc).__name__}: {exc}") from exc
+    if not callable(found):
+        raise ConfigError(f"target {config.target} is not a function")
+    target: Target = found
+    return target
