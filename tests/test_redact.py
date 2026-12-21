@@ -30,6 +30,10 @@ def text_after(call_data, text, **options):
         "zero three zero zero, one two three four five six seven",
         "oh three double zero one two three four five six seven",
         "020 7946 0958",
+        "1-800-555-1234",
+        "(0300) 1234567",
+        "0300 \u2013 1234567",
+        "0 3 double 0 1 2 3 4 5 6 7",
     ],
 )
 def test_phone_numbers_are_replaced(call_data, number):
