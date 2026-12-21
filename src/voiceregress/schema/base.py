@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
 
 
 class SchemaError(ValueError):
@@ -19,6 +20,19 @@ class Model(BaseModel):
     """
 
     model_config = ConfigDict(extra="allow")
+
+
+def _usable(pattern: str) -> str:
+    try:
+        matches_nothing = re.compile(pattern).search("")
+    except re.error as exc:
+        raise ValueError(f"{pattern!r} is not a regular expression: {exc}") from exc
+    if matches_nothing:
+        raise ValueError(f"{pattern!r} matches every line")
+    return pattern
+
+
+Pattern = Annotated[str, AfterValidator(_usable)]
 
 
 def parse[M: BaseModel](model: type[M], data: Any) -> M:

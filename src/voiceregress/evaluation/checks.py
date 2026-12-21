@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from voiceregress.evaluation.phrases import found
 from voiceregress.evaluation.rules import argument_numbers, as_number, never_said, unsaid
 from voiceregress.schema.cases import (
     INVALID_JSON,
     ArgumentSaidCheck,
     Expectation,
+    NotSaidCheck,
     TestCase,
     ToolCall,
     ToolCalledCheck,
@@ -26,6 +28,9 @@ def judge(case: TestCase, seen: Observation) -> list[str]:
 
 
 def _judge(expected: Expectation, seen: Observation, caller: list[str]) -> list[str]:
+    if isinstance(expected, NotSaidCheck):
+        words = found(expected.pattern, seen.said)
+        return [] if words is None else [f"the agent said {words!r} and must not"]
     calls = [c for c in seen.tool_calls if c.name == expected.tool]
     if isinstance(expected, ArgumentSaidCheck):
         return [reason for c in calls if (reason := _argument_said(expected, c, caller))]

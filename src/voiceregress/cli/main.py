@@ -16,10 +16,11 @@ from voiceregress.regression.approval import ApprovalError, approve, verify
 from voiceregress.regression.draft import DraftError, draft
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
-from voiceregress.schema.calls import CallRecord, TurnEvent
+from voiceregress.schema.calls import CallRecord, Event, ToolCallEvent, TurnEvent
 from voiceregress.schema.cases import TestCase
 from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver
 from voiceregress.store.files import FileCallStore, JsonCallSource, StoreError, load_case, save_case
+from voiceregress.store.redact import has_phone, redact
 
 PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, OSError)
 
@@ -46,6 +47,11 @@ def _load_test(path: Path) -> TestCase:
 def _import(config: Config, args: argparse.Namespace) -> int:
     call = JsonCallSource().load(Path(args.file))
     _warn_unknown(args.file, call)
+    call, replaced = redact(call, config.redact)
+    if replaced and call.audio:
+        print("warning: the audio was not changed and may still hold what was replaced in the text", file=sys.stderr)
+    if config.redact.phones and has_phone(call.call_id):
+        print("warning: the call id looks like it holds a phone number; it was kept", file=sys.stderr)
     FileCallStore(config.store).put(call)
     print(f"Imported {call.call_id}: {len(call.events)} events")
     for gap in call.gaps:
@@ -59,17 +65,23 @@ def _findings(config: Config, call: CallRecord) -> list[Finding]:
     return [finding for rule in config.rules for finding in rule.check(call)]
 
 
+def _describe(event: Event) -> str:
+    if isinstance(event, TurnEvent):
+        return f"{event.speaker}: {event.text}"
+    return f"tool call: {event.name}" if isinstance(event, ToolCallEvent) else f"tool result: {event.content}"
+
+
 def _check(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
     findings = _findings(config, call)
     print(f"{call.call_id}: {len(findings)} finding{'' if len(findings) == 1 else 's'}")
-    lines = {e.seq: f"{e.speaker}: {e.text}" for e in call.events if isinstance(e, TurnEvent)}
-    if not any(line.startswith("caller: ") for line in lines.values()):
+    lines = {e.seq: _describe(e) for e in call.events}
+    if not any(isinstance(e, TurnEvent) and e.speaker == "caller" for e in call.events):
         print("  the record has no caller lines, so little can be checked")
     for number, finding in enumerate(findings, 1):
         print(f"{number}. [{finding.rule}] event {finding.event_seq}: {finding.message}")
         for seq in finding.evidence:
-            print(f"     event {seq}  {lines.get(seq, '')}")
+            print(f"     event {seq}  {lines[seq]}")
     return 0
 
 

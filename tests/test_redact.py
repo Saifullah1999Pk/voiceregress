@@ -1,0 +1,121 @@
+import json
+
+import pytest
+
+from voiceregress.evaluation.numbers import said_numbers
+from voiceregress.schema.base import SchemaError, parse
+from voiceregress.schema.calls import CallRecord
+from voiceregress.store.redact import Redaction, redact
+
+
+def text_after(call_data, text, **options):
+    call_data["events"][4]["text"] = text
+    return redact(parse(CallRecord, call_data), parse(Redaction, options))[0].events[4].text
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "0300-1234567",
+        "03001234567",
+        "+92 300 1234567",
+        "+923001234567",
+        "92 300 1234567",
+        "300 1234567",
+        "(415) 555-2671",
+        "415-555-2671",
+        "+1 415 555 2671",
+        "0 3 0 0, 1 2 3 4 5 6 7",
+        "0-3-0-0-1-2-3-4-5-6-7",
+        "zero three zero zero, one two three four five six seven",
+        "oh three double zero one two three four five six seven",
+        "020 7946 0958",
+    ],
+)
+def test_phone_numbers_are_replaced(call_data, number):
+    assert text_after(call_data, f"It is {number}, please.") == "It is [phone-A], please."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The total is 1,750 rupees.",
+        "Karahi 1450 650 250 and 250.",
+        "One is 1450, 650, 250, 250.",
+        "1,50,000 rupees or 1500000.",
+        "Deliver by 22:00 on 2026-12-18 15:44.",
+        "It takes 40-45 minutes, 2 biryani, 1 raita.",
+        "one two three, two karahi",
+        "2.4567891011 litres",
+        "Fee 0, tax 0, total 1450.",
+    ],
+)
+def test_prices_and_times_stay(call_data, text):
+    assert text_after(call_data, text) == text
+
+
+def test_one_number_has_one_label_wherever_it_is(call_data):
+    call_data["agent_inputs"] = {"contact": {"phone": "0300-1234567"}, "goal": "dinner"}
+    call_data["events"][0]["text"] = "Mine is zero three zero zero one two three four five six seven."
+    call_data["events"][5]["arguments"] = {"phones": ["03001234567", "0300 7654321"], "n": 3001234567, "minutes": 45}
+    call_data["events"][6]["content"] = json.dumps({"ok": True, "message": "Call 0300-7654321."})
+    call_data["outcome"]["reason"] = "gave 0300 1234567"
+    call = parse(CallRecord, call_data)
+    clean, replaced = redact(call)
+    assert clean.agent_inputs == {"contact": {"phone": "[phone-A]"}, "goal": "dinner"}
+    assert clean.events[0].text == "Mine is [phone-A]."
+    assert clean.events[5].arguments == {
+        "phones": ["[phone-A]", "[phone-B]"],
+        "n": "[phone-C]",
+        "minutes": 45,
+    }
+    assert json.loads(clean.events[6].content)["message"] == "Call [phone-B]."
+    assert clean.outcome.reason == "gave [phone-A]"
+    assert replaced == {"phone": 7}
+    assert any("7" in gap and "phone" in gap for gap in clean.gaps)
+    assert "1234567" not in clean.model_dump_json()
+    assert call.events[0].text.startswith("Mine is zero")  # the original is untouched
+
+
+def test_the_structure_of_a_call_is_left_alone(call_data):
+    call_data["events"][1]["id"] = call_data["events"][2]["call_id"] = "03001234567"
+    call_data["source"]["agent_version"] = "03001234567"
+    call = parse(CallRecord, call_data)
+    clean, replaced = redact(call)
+    assert clean == call
+    assert replaced == {}
+
+
+def test_a_project_adds_its_own_patterns(call_data):
+    options = {"patterns": {"address": [r"House \d+[^.]*Islamabad"]}}
+    line = "Send it to house 12, Street 4,\nIslamabad. House 12, street 4, Islamabad."
+    assert text_after(call_data, line, **options) == "Send it to [address-A]. [address-A]."
+
+
+def test_unknown_fields_are_cleaned_too(call_data):
+    call_data["events"][4]["note"] = "0300-1234567"
+    call_data["caller"] = {"number": "+923001234567"}
+    clean, _ = redact(parse(CallRecord, call_data))
+    assert "1234567" not in clean.model_dump_json()
+
+
+def test_phones_can_be_left_in(call_data):
+    assert text_after(call_data, "0300-1234567", phones=False) == "0300-1234567"
+
+
+def test_redacting_twice_changes_nothing_more(call_data):
+    call_data["events"][4]["text"] = "0300-1234567"
+    once, _ = redact(parse(CallRecord, call_data))
+    again, replaced = redact(once)
+    assert again == once
+    assert replaced == {}
+
+
+def test_a_label_is_not_a_number_the_caller_said():
+    assert said_numbers("It is [phone-A] and [phone-B].") == set()
+
+
+@pytest.mark.parametrize("bad", [{"address": ["("]}, {"address": ["a*"]}, {"Bad Name": ["a"]}])
+def test_a_pattern_that_cannot_work_is_refused(bad):
+    with pytest.raises(SchemaError):
+        parse(Redaction, {"patterns": bad})

@@ -169,3 +169,48 @@ def test_the_configured_timeout_reaches_the_driver(project):
     text = (project / "voiceregress.yaml").read_text(encoding="utf-8")
     (project / "voiceregress.yaml").write_text(text + "timeout: 7\n", encoding="utf-8")
     assert REAL_DRIVER(load_config(project / "voiceregress.yaml"))._timeout == 7
+
+
+def configure(project, extra):
+    path = project / "voiceregress.yaml"
+    path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
+
+
+def test_import_keeps_phone_numbers_out_of_the_store(project, call_data, capsys):
+    call_data["events"][7]["text"] = "40 minutes. Call 0300-1234567, House 12, Lahore."
+    call_data["audio"] = [
+        {"channel": "caller", "file": "a.wav", "sha256": "0", "sample_rate": 16000, "start_offset_ms": 0}
+    ]
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    configure(project, "redact:\n  patterns:\n    address: ['House [^.]*Lahore']\n")
+    assert run("import", "call.json") == 0
+    out = capsys.readouterr()
+    assert "phone x1" in out.out
+    assert "address x1" in out.out
+    assert "audio" in out.err
+    stored = (project / ".voiceregress/calls/call-1.json").read_text(encoding="utf-8")
+    assert "Call [phone-A], [address-A]." in stored
+    assert "1234567" not in stored
+
+
+def test_redaction_can_be_turned_off(project, call_data):
+    call_data["events"][7]["text"] = "Call 0300-1234567."
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    configure(project, "redact: {phones: false}\n")
+    assert run("import", "call.json") == 0
+    assert "0300-1234567" in (project / ".voiceregress/calls/call-1.json").read_text(encoding="utf-8")
+
+
+def test_a_phone_number_in_the_call_id_is_pointed_out(project, call_data, capsys):
+    call_data["call_id"] = "call-_923001234567_ab"
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    assert run("import", "call.json") == 0
+    assert "call id" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["redact: {phone: true}\n", "redact: {patterns: {address: ['(']}}\n"])
+def test_a_bad_redact_section_is_refused_before_anything_is_stored(project, capsys, bad):
+    configure(project, bad)
+    assert run("import", "call.json") == 2
+    assert "redact" in capsys.readouterr().err
+    assert not (project / ".voiceregress").exists()

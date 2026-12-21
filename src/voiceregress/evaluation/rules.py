@@ -5,12 +5,15 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Any, Literal, Self
+
+from pydantic import ConfigDict, model_validator
 
 from voiceregress.evaluation.numbers import said_numbers
-from voiceregress.schema.base import Model, SchemaError, parse
-from voiceregress.schema.calls import CallRecord, ToolCallEvent, TurnEvent
-from voiceregress.schema.cases import ArgumentSaidCheck
+from voiceregress.evaluation.phrases import found, says
+from voiceregress.schema.base import Model, Pattern, SchemaError, parse
+from voiceregress.schema.calls import CallRecord, Event, SafeId, ToolCallEvent, ToolResultEvent, TurnEvent
+from voiceregress.schema.cases import ArgumentSaidCheck, NotSaidCheck, ToolNotCalledCheck
 from voiceregress.schema.contracts import Finding, Rule
 
 
@@ -46,6 +49,23 @@ def never_said(value: Any, lines: Iterable[str], unit: Literal["minutes"] | None
     return None if numbers & said else max(numbers)
 
 
+def _caller(event: Event) -> bool:
+    return isinstance(event, TurnEvent) and event.speaker == "caller"
+
+
+def _just_said(call: CallRecord, seq: int) -> tuple[int, ...]:
+    """The caller's last lines before this event, back to the last thing the agent did."""
+    lines: list[int] = []
+    fresh = True
+    for event in call.events:
+        if event.seq >= seq:
+            break
+        if _caller(event):
+            lines = [event.seq] if fresh else [*lines, event.seq]
+        fresh = not _caller(event)
+    return tuple(lines)
+
+
 @dataclass(frozen=True)
 class ArgumentSaid:
     """The agent gave ``tool`` a number for ``argument`` that the caller had not said."""
@@ -58,19 +78,13 @@ class ArgumentSaid:
     def check(self, call: CallRecord) -> list[Finding]:
         findings: list[Finding] = []
         reported: set[Decimal] = set()
-        caller: list[TurnEvent] = []
-        latest: list[int] = []  # the caller's lines since the agent last did something
-        fresh = True
+        caller: list[str] = []
         for event in call.events:
             if isinstance(event, TurnEvent) and event.speaker == "caller":
-                caller.append(event)
-                latest = [event.seq] if fresh else [*latest, event.seq]
-                fresh = False
-                continue
-            fresh = True
+                caller.append(event.text)
             if not caller or not isinstance(event, ToolCallEvent) or event.name != self.tool:
                 continue  # with no caller line at all, the record cannot show what was never said
-            number = never_said(event.arguments.get(self.argument), (t.text for t in caller), self.unit)
+            number = never_said(event.arguments.get(self.argument), caller, self.unit)
             if number is None or number in reported:
                 continue
             reported.add(number)
@@ -79,26 +93,180 @@ class ArgumentSaid:
                     rule=self.id,
                     event_seq=event.seq,
                     message=unsaid(self.tool, self.argument, number),
-                    evidence=tuple(latest),
+                    evidence=_just_said(call, event.seq),
                     expectation=ArgumentSaidCheck(tool=self.tool, argument=self.argument, unit=self.unit),
                 )
             )
         return findings
 
 
-class _ArgumentSaidConfig(Model):
-    rule: Literal["argument_said"]
+@dataclass(frozen=True)
+class RequiredFirst:
+    """``tool`` was called before the agent had said every pattern in ``said`` and used every tool in ``tools``."""
+
+    tool: str
+    said: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
+    id: str = "required_first"
+
+    def check(self, call: CallRecord) -> list[Finding]:
+        answers = {e.call_id: e for e in call.events if isinstance(e, ToolResultEvent)}
+        lines: list[str] = []
+        used: list[ToolCallEvent] = []
+        findings: list[Finding] = []
+        # with no agent line at all, the record cannot show what was never said
+        said = self.said if any(isinstance(e, TurnEvent) and e.speaker == "agent" for e in call.events) else ()
+        for event in call.events:
+            if isinstance(event, TurnEvent) and event.speaker == "agent":
+                lines.append(event.text)
+            elif isinstance(event, ToolCallEvent):
+                if event.name == self.tool:
+                    # a call with no recorded result counts as done: the record cannot show that it failed
+                    done = {
+                        c.name
+                        for c in used
+                        if (answer := answers.get(c.id)) is None or (answer.ok and answer.seq < event.seq)
+                    }
+                    missing = [f"the agent had said {p!r}" for p in said if not any(says(p, t) for t in lines)]
+                    missing += [f"{t} had succeeded" for t in self.tools if t not in done]
+                    if missing:
+                        findings.append(
+                            Finding(
+                                rule=self.id,
+                                event_seq=event.seq,
+                                message=f"{self.tool} was called before {' and before '.join(missing)}",
+                                evidence=_just_said(call, event.seq),
+                                expectation=ToolNotCalledCheck(tool=self.tool),
+                            )
+                        )
+                used.append(event)
+        return findings
+
+
+@dataclass(frozen=True)
+class NeverSay:
+    """The agent said something that matches ``pattern``."""
+
+    pattern: str
+    id: str = "never_say"
+
+    def check(self, call: CallRecord) -> list[Finding]:
+        return [
+            Finding(
+                rule=self.id,
+                event_seq=event.seq,
+                message=f"the agent said {words!r}, which it must never say",
+                evidence=_just_said(call, event.seq),
+                expectation=NotSaidCheck(pattern=self.pattern),
+            )
+            for event in call.events
+            if isinstance(event, TurnEvent) and event.speaker == "agent" and (words := found(self.pattern, event.text))
+        ]
+
+
+@dataclass(frozen=True)
+class AskedAgain:
+    """The agent asked ``question`` after the caller had said ``answer``, or after ``answered_by`` had succeeded."""
+
+    question: str
+    answer: str | None = None
+    answered_by: str | None = None
+    id: str = "asked_again"
+
+    def check(self, call: CallRecord) -> list[Finding]:
+        names = {e.id: e.name for e in call.events if isinstance(e, ToolCallEvent)}
+        answered: int | None = None
+        findings: list[Finding] = []
+        for event in call.events:
+            if isinstance(event, ToolResultEvent):
+                if event.ok and names[event.call_id] == self.answered_by:
+                    answered = event.seq
+            elif not isinstance(event, TurnEvent):
+                continue
+            elif event.speaker == "caller":
+                if self.answer and says(self.answer, event.text):
+                    answered = event.seq
+            elif answered is not None and (words := found(self.question, event.text)):
+                findings.append(
+                    Finding(
+                        rule=self.id,
+                        event_seq=event.seq,
+                        message=f"the agent asked {words!r} again, after it had been answered",
+                        evidence=(answered,),
+                        expectation=NotSaidCheck(pattern=self.question),
+                    )
+                )
+        return findings
+
+
+class _Config(Model):
+    model_config = ConfigDict(extra="forbid")  # a misspelt setting must not be ignored
+
+    rule: str
+    name: SafeId | None = None  # tells two rules of one kind apart, in findings and in file names
+
+    @property
+    def id(self) -> str:
+        return self.name or self.rule
+
+
+class _ArgumentSaid(_Config):
     tool: str
     argument: str
     unit: Literal["minutes"] | None = None
+
+    def build(self) -> Rule:
+        return ArgumentSaid(self.tool, self.argument, self.unit, self.id)
+
+
+class _RequiredFirst(_Config):
+    tool: str
+    said: tuple[Pattern, ...] = ()
+    tools: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if not self.said and not self.tools:
+            raise ValueError("required_first needs 'said' or 'tools': what must come first")
+        return self
+
+    def build(self) -> Rule:
+        return RequiredFirst(self.tool, self.said, self.tools, self.id)
+
+
+class _NeverSay(_Config):
+    pattern: Pattern
+
+    def build(self) -> Rule:
+        return NeverSay(self.pattern, self.id)
+
+
+class _AskedAgain(_Config):
+    question: Pattern
+    answer: Pattern | None = None
+    answered_by: str | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if not self.answer and not self.answered_by:
+            raise ValueError("asked_again needs 'answer' or 'answered_by': what answers the question")
+        return self
+
+    def build(self) -> Rule:
+        return AskedAgain(self.question, self.answer, self.answered_by, self.id)
+
+
+_KINDS: dict[str, type[_ArgumentSaid | _RequiredFirst | _NeverSay | _AskedAgain]] = {
+    "argument_said": _ArgumentSaid,
+    "required_first": _RequiredFirst,
+    "never_say": _NeverSay,
+    "asked_again": _AskedAgain,
+}
 
 
 def build_rule(config: Any) -> Rule:
     """One entry of the project's ``rules`` list."""
     name = config.get("rule") if isinstance(config, dict) else None
-    if name != "argument_said":
-        raise SchemaError(f"rule: {name!r} is not a rule; the only one is 'argument_said'")
-    settings = parse(_ArgumentSaidConfig, config)
-    if settings.model_extra:
-        raise SchemaError(f"rule argument_said does not take: {', '.join(settings.model_extra)}")
-    return ArgumentSaid(settings.tool, settings.argument, settings.unit)
+    if not isinstance(name, str) or name not in _KINDS:
+        raise SchemaError(f"rule: {name!r} is not a rule; the rules are {', '.join(_KINDS)}")
+    return parse(_KINDS[name], config).build()

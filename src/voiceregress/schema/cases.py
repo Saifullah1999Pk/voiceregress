@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AwareDatetime, Field
 
-from voiceregress.schema.base import Model
+from voiceregress.schema.base import Model, Pattern
 from voiceregress.schema.calls import SafeId, Speaker
 
 
@@ -61,7 +61,16 @@ class ToolNotCalledCheck(Model):
     tool: str
 
 
-Expectation = Annotated[ArgumentSaidCheck | ToolCalledCheck | ToolNotCalledCheck, Field(discriminator="check")]
+class NotSaidCheck(Model):
+    """The agent's words do not match ``pattern``, a regular expression."""
+
+    check: Literal["not_said"] = "not_said"
+    pattern: Pattern
+
+
+Expectation = Annotated[
+    ArgumentSaidCheck | ToolCalledCheck | ToolNotCalledCheck | NotSaidCheck, Field(discriminator="check")
+]
 
 
 class Origin(Model):

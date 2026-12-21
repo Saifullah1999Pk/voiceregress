@@ -65,6 +65,27 @@
       "title": "ArgumentSaidCheck",
       "type": "object"
     },
+    "NotSaidCheck": {
+      "additionalProperties": true,
+      "description": "The agent's words do not match ``pattern``, a regular expression.",
+      "properties": {
+        "check": {
+          "const": "not_said",
+          "default": "not_said",
+          "title": "Check",
+          "type": "string"
+        },
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "NotSaidCheck",
+      "type": "object"
+    },
     "Origin": {
       "additionalProperties": true,
       "properties": {
@@ -322,6 +343,7 @@
         "discriminator": {
           "mapping": {
             "argument_said": "#/$defs/ArgumentSaidCheck",
+            "not_said": "#/$defs/NotSaidCheck",
             "tool_called": "#/$defs/ToolCalledCheck",
             "tool_not_called": "#/$defs/ToolNotCalledCheck"
           },
@@ -336,6 +358,9 @@
           },
           {
             "$ref": "#/$defs/ToolNotCalledCheck"
+          },
+          {
+            "$ref": "#/$defs/NotSaidCheck"
           }
         ]
       },

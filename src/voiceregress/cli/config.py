@@ -14,6 +14,7 @@ from pydantic import ConfigDict, Field
 from voiceregress.evaluation.rules import build_rule
 from voiceregress.schema.base import Model, SchemaError, parse
 from voiceregress.schema.contracts import Rule, Target
+from voiceregress.store.redact import Redaction
 
 
 class ConfigError(ValueError):
@@ -30,6 +31,7 @@ class _File(Model):
     tests: str = "voice-tests"
     timeout: float = Field(default=45.0, gt=0)
     rules: list[Any] = []
+    redact: Redaction = Redaction()
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class Config:
     tests: Path
     timeout: float
     rules: tuple[Rule, ...]
+    redact: Redaction
 
 
 def load_config(path: Path) -> Config:
@@ -56,7 +59,16 @@ def load_config(path: Path) -> Config:
     except SchemaError as exc:
         raise ConfigError(f"{path.name}: {exc}") from exc
     folder = path.parent
-    return Config(folder, file.target, file.driver, folder / file.store, folder / file.tests, file.timeout, rules)
+    return Config(
+        folder=folder,
+        target=file.target,
+        driver=file.driver,
+        store=folder / file.store,
+        tests=folder / file.tests,
+        timeout=file.timeout,
+        rules=rules,
+        redact=file.redact,
+    )
 
 
 def load_target(config: Config) -> Target:

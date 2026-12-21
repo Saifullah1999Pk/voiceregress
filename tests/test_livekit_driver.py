@@ -7,11 +7,12 @@ pytest.importorskip("livekit.agents")
 from livekit.agents import Agent, function_tool, llm
 
 from voiceregress.adapters.livekit.transcript import TranscriptDriver
+from voiceregress.evaluation.checks import judge
 from voiceregress.evaluation.rules import ArgumentSaid
 from voiceregress.regression.draft import draft
 from voiceregress.schema.base import parse
 from voiceregress.schema.calls import CallRecord
-from voiceregress.schema.cases import TestCase
+from voiceregress.schema.cases import NotSaidCheck, TestCase
 
 
 class FakeStream(llm.LLMStream):
@@ -161,3 +162,12 @@ async def test_what_the_agent_starts_with_is_part_of_the_conversation(case):
         case, lambda i, s: Agent(instructions="Be brief.", chat_ctx=start, tools=[confirm], llm=model)
     )
     assert [i.text_content for i in model.asked.items[:2]] == ["Be brief.", "The kitchen is closed."]
+
+
+def test_a_check_on_words_needs_no_tool(case):
+    words = NotSaidCheck(pattern="goodbye")
+    model = FakeLLM(llm.ChoiceDelta(role="assistant", content="Goodbye."))
+    case = case.model_copy(update={"expect": [words]})
+    driver = TranscriptDriver()
+    assert driver.blockers(case, target(model)) == []
+    assert judge(case, asyncio.run(driver.run(case, target(model)))) != []

@@ -12,7 +12,7 @@ STDLIB_AND_OWN = {
     "evaluation": {"schema", "evaluation"},
     "regression": {"schema", "evaluation", "regression"},
 }
-THIRD_PARTY = {"schema": {"pydantic"}, "store": {"yaml"}, "evaluation": set(), "regression": set()}
+THIRD_PARTY = {"schema": {"pydantic"}, "store": {"yaml", "pydantic"}, "evaluation": {"pydantic"}, "regression": set()}
 
 
 def imports(source: str) -> set[str]:
