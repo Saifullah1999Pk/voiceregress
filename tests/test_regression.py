@@ -53,10 +53,10 @@ def test_a_failure_in_a_later_step_of_the_reply_is_refused(call_data):
 
 
 def test_a_failure_before_the_caller_spoke_is_refused(call_data):
+    finding = RULE.check(parse(CallRecord, call_data))[0]
     call_data["events"] = [call_data["events"][5]]
-    call = parse(CallRecord, call_data)
     with pytest.raises(DraftError, match="caller"):
-        draft(call, RULE.check(call)[0])
+        draft(parse(CallRecord, call_data), finding)
 
 
 def test_a_good_draft_fails_on_the_original_call(call, case):
