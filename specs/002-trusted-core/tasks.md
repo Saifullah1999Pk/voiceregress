@@ -9,4 +9,4 @@ Each task: write the tests, see them fail, write the code, see everything pass, 
 - [x] T005 The second failure: import, check, draft, verify (SC-001)
 - [ ] T006 Fix order-agent; 20 runs of both failures (SC-002, SC-003)
 - [x] T007 False alarms of every rule on the saved calls (SC-004); redaction on the real calls (SC-005)
-- [ ] T008 README, review, findings fixed
+- [x] T008 README, review, findings fixed

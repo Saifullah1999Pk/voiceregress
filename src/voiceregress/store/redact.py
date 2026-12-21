@@ -8,11 +8,12 @@ phone number, only shapes that phone numbers have are replaced.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from typing import Annotated, Any
 
-from pydantic import ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field
 
 from voiceregress.schema.base import Model, Pattern, parse
 from voiceregress.schema.calls import CallRecord
@@ -20,20 +21,33 @@ from voiceregress.schema.calls import CallRecord
 _WORDS = {"zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5"}
 _WORDS |= {"six": "6", "seven": "7", "eight": "8", "nine": "9"}
 _SPOKEN = rf"(?:(?:double|triple)\s)?(?:\d(?!\d)|(?:{'|'.join(_WORDS)})\b)"
-_ALONE = r"(?<![\w])(?<!\d[.,:-])"  # not the tail of a longer number, a price, a time or a date
+_ALONE = r"(?<!\d)(?<!\d[.,:-])"  # not the tail of a longer number, a price, a time or a date
 _PHONE = re.compile(
     "|".join(
         (
-            rf"{_ALONE}{_SPOKEN}(?:[\s,.-]{{1,3}}{_SPOKEN}){{6,14}}(?!\w)",  # digit by digit, as figures or words
-            rf"{_ALONE}\+?\d{{9,15}}(?!\d)(?![.,]\d)",  # in one piece
-            rf"{_ALONE}(?!0\.)\(?(?:\+\d|0)(?:[\s().\u2013-]{{0,3}}\d){{8,14}}(?!\d)",  # +92 300 1234567, 020 7946 0958
-            rf"{_ALONE}(?:1[\s.-])?\(?\d{{3}}\)?[\s.-]\d{{3}}[\s.-]\d{{4}}(?!\d)",  # (415) 555-2671
+            rf"(?<!\w){_SPOKEN}(?:[\s,.-]{{1,3}}{_SPOKEN}){{6,14}}(?!\w)",  # digit by digit, as figures or words
+            rf"{_ALONE}\+?\d{{11,15}}(?!\d)(?![.,]\d)",  # in one piece, with a country code
+            rf"{_ALONE}(?!0\.)\(?(?:\+\d|0)(?:[\s().-]{{0,3}}\d){{8,14}}(?!\d)",  # +92 300 1234567, 0300-1234567
+            rf"{_ALONE}(?:1[\s.-])?(?:\(\d{{3}}\)\s?|\d{{3}}[.-])\d{{3}}[.-]\d{{4}}(?!\d)",  # (415) 555-2671
             rf"{_ALONE}(?:\d{{1,3}}[\s-])?\d{{3}}[\s-]\d{{7}}(?!\d)",  # 92 300 1234567
         )
     ),
     re.IGNORECASE,
 )
 _PART = re.compile(rf"(double|triple)|(\d+|\b(?:{'|'.join(_WORDS)})\b)", re.IGNORECASE)
+# One character for one, so that a match in the plain text has the same place in the original.
+_PLAIN = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212/"}
+_PLAIN |= {
+    ord(c): str(unicodedata.digit(c)) for start in (0x660, 0x6F0, 0xFF10) for c in map(chr, range(start, start + 10))
+}
+_SAME_NUMBER = 10  # +92 300 1234567 and 0300 1234567 are one number: compare the last digits
+
+
+def _kind(name: str) -> str:
+    if set(re.split(r"[_-]", name)) & set(_WORDS):
+        raise ValueError(f"{name!r} would put a number into every label")
+    return name
+
 
 # What identifies the call and ties its events together. All else is read, also fields this version does not know.
 _CALL_KEEPS = {"schema_version", "call_id", "source", "started_at", "ended_at", "audio", "gaps"}
@@ -46,11 +60,11 @@ class Redaction(Model):
     model_config = ConfigDict(extra="forbid")
 
     phones: bool = True
-    patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]*$")], list[Pattern]] = {}
+    patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[Pattern]] = {}
 
 
 def has_phone(text: str) -> bool:
-    return _PHONE.search(text.replace("_", " ")) is not None
+    return _PHONE.search(text.replace("_", " ").translate(_PLAIN)) is not None
 
 
 def _digits(text: str) -> str:
@@ -60,7 +74,7 @@ def _digits(text: str) -> str:
             times = 2 if repeat.lower() == "double" else 3
         else:
             out, times = out + _WORDS.get(part.lower(), part) * times, 1
-    return out
+    return out[-_SAME_NUMBER:]
 
 
 def _letters(n: int) -> str:
@@ -84,16 +98,21 @@ class _Labels:
 
     def clean(self, value: Any) -> Any:
         if isinstance(value, dict):
-            return {k: self.clean(v) for k, v in value.items()}
+            return {self.clean(k): self.clean(v) for k, v in value.items()}
         if isinstance(value, list):
             return [self.clean(v) for v in value]
         if isinstance(value, str):
             for kind, pattern in self._patterns:
                 value = pattern.sub(self._replacer(kind, lambda t: " ".join(t.casefold().split())), value)
-            return _PHONE.sub(self._replacer("phone", _digits), value) if self._phones else value
-        if self._phones and type(value) is int and 9 <= len(str(abs(value))) <= 15:
-            return self._label("phone", str(value))
-        return value
+            return self._phones_out(value) if self._phones else value
+        return value  # a number stays a number: as a label it would change what a test compares
+
+    def _phones_out(self, text: str) -> str:
+        out, done = [], 0
+        for match in _PHONE.finditer(text.translate(_PLAIN)):
+            out += [text[done : match.start()], self._label("phone", _digits(match[0]))]
+            done = match.end()
+        return "".join([*out, text[done:]])
 
 
 def redact(call: CallRecord, settings: Redaction | None = None) -> tuple[CallRecord, dict[str, int]]:

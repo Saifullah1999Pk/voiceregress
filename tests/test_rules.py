@@ -171,3 +171,25 @@ def test_a_pattern_in_a_test_file_is_checked_too(call_data):
 def test_says_ignores_capitals_spacing_and_curly_quotes():
     assert says("i'd like", "Well, I’d\n  LIKE one.")
     assert not says("i'd like", "I want one.")
+
+
+def test_a_rule_and_its_test_judge_the_same_sentences():
+    rule = {"rule": "asked_again", "question": r"^(?!.*\btotal\b).*delivery fee[^.?!]*\?", "answer": r"fee is \d"}
+    call = a_call(
+        ("caller", "The delivery fee is 150."),
+        ("agent", "Your total is 1450."),
+        ("agent", "And what is the delivery fee?"),
+    )
+    [finding] = build_rule(rule).check(call)
+    assert verify(call, draft(call, finding))
+    assert found(rule, ("caller", "The fee is 150."), ("agent", "Is the total with the delivery fee? Fine.")) == []
+
+
+@pytest.mark.parametrize("pattern", [".", r"\b", r"\S", "(?i)o"])
+def test_a_pattern_that_matches_almost_anything_is_refused(pattern):
+    with pytest.raises(SchemaError, match="every"):
+        build_rule({"rule": "never_say", "pattern": pattern})
+
+
+def test_curly_quotes_in_a_pattern_match_straight_ones():
+    assert found({"rule": "never_say", "pattern": "don’t know"}, ("caller", "Hi"), ("agent", "I don't know.")) == [2]

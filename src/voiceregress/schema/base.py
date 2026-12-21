@@ -24,10 +24,10 @@ class Model(BaseModel):
 
 def _usable(pattern: str) -> str:
     try:
-        matches_nothing = re.compile(pattern).search("")
+        compiled = re.compile(pattern, re.IGNORECASE)
     except re.error as exc:
         raise ValueError(f"{pattern!r} is not a regular expression: {exc}") from exc
-    if matches_nothing:
+    if any(compiled.search(text) for text in ("", "x", "ok")):  # it would flag almost every line
         raise ValueError(f"{pattern!r} matches every line")
     return pattern
 

@@ -45,3 +45,13 @@ recogniser wrote it as "House 12. Street 4-F7-slash-2. Islamabad", which the pat
 `contact-first` at 20261218-154424 event 29 and 20261217-123240 event 36: the agent confirmed before giving its address
 and number, although two tool results had told it to give them first. Drafted, verified and approved with the commands
 alone; schema, store and regression did not change for it.
+
+## Independent review
+
+12 findings (5 important, 7 minor), each confirmed by the reviewer with a probe. Fixed test-first: prices in a 3-3-4
+shape taken for a phone number; whole numbers turned into labels; a rule and its test reading different text (both now
+read one sentence at a time); unusual dashes, slashes and digits hiding a number; a label name holding a number; one
+number getting two labels; patterns that match almost anything; curly quotes in a pattern; phone numbers used as keys.
+Left as known limits (README): fillers inside a spoken number ("zero three, uh, ..."), the regular expression shown in
+`required_first` messages, and ten spoken digits taken for a phone number. After the fixes the counts above are
+unchanged: 120, 9, 15, 1, 7 and 11 findings, and redaction still changes no finding.

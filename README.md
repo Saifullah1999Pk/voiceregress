@@ -83,7 +83,8 @@ The same text always gets the same label. Write rules so that they match the lab
 `phones: false` turns the phone numbers off.
 
 It is a net with holes. A number split over two lines, an address the recogniser misheard, names, and the audio itself
-are not caught, and three prices in a row can look like a phone number. `import` prints what it replaced: read it, and
+are not caught. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
+what a test compares. A string of ten spoken digits can be taken for a phone number. `import` prints what it replaced: read it, and
 read a call before you publish a test made from it.
 
 ## What it does not do yet

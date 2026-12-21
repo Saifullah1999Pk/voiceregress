@@ -70,14 +70,14 @@ def test_one_number_has_one_label_wherever_it_is(call_data):
     assert clean.events[0].text == "Mine is [phone-A]."
     assert clean.events[5].arguments == {
         "phones": ["[phone-A]", "[phone-B]"],
-        "n": "[phone-C]",
+        "n": 3001234567,  # a number stays a number
         "minutes": 45,
     }
     assert json.loads(clean.events[6].content)["message"] == "Call [phone-B]."
     assert clean.outcome.reason == "gave [phone-A]"
-    assert replaced == {"phone": 7}
-    assert any("7" in gap and "phone" in gap for gap in clean.gaps)
-    assert "1234567" not in clean.model_dump_json()
+    assert replaced == {"phone": 6}
+    assert any("6" in gap and "phone" in gap for gap in clean.gaps)
+    assert "1234567" not in clean.model_dump_json().replace('"n":3001234567', "")
     assert call.events[0].text.startswith("Mine is zero")  # the original is untouched
 
 
@@ -123,3 +123,50 @@ def test_a_label_is_not_a_number_the_caller_said():
 def test_a_pattern_that_cannot_work_is_refused(bad):
     with pytest.raises(SchemaError):
         parse(Redaction, {"patterns": bad})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your order is 350 450 1200 rupees.",
+        "items: 150 250 3500",
+        "order 123456789 confirmed",
+        "at 1766400000",
+    ],
+)
+def test_runs_of_prices_and_ids_without_a_phone_shape_stay(call_data, text):
+    assert text_after(call_data, text) == text
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["0300\u20111234567", "0300\u20141234567", "0300/1234567", "customer_03001234567", "x03001234567", "923001234567"],
+)
+def test_phone_numbers_hidden_by_odd_separators_are_replaced(call_data, number):
+    assert "1234567" not in text_after(call_data, f"It is {number}.")
+
+
+def test_whole_number_arguments_keep_their_type(call_data):
+    call_data["events"][5]["arguments"] = {"total": 145000000, "minutes": 45}
+    clean, _ = redact(parse(CallRecord, call_data))
+    assert clean.events[5].arguments == {"total": 145000000, "minutes": 45}
+
+
+def test_one_number_written_two_ways_has_one_label(call_data):
+    call_data["events"][4]["text"] = (
+        "0300 1234567 or +92 300 1234567 or \uff10\uff13\uff10\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17"
+    )
+    clean, _ = redact(parse(CallRecord, call_data))
+    assert clean.events[4].text == "[phone-A] or [phone-A] or [phone-A]"
+
+
+def test_a_phone_number_as_a_key_is_replaced(call_data):
+    call_data["agent_inputs"] = {"+923001234567": "home"}
+    clean, _ = redact(parse(CallRecord, call_data))
+    assert "1234567" not in clean.model_dump_json()
+
+
+@pytest.mark.parametrize("kind", ["address2", "line-one", "zero"])
+def test_a_label_name_cannot_hold_a_number(kind):
+    with pytest.raises(SchemaError):
+        parse(Redaction, {"patterns": {kind: ["a"]}})
