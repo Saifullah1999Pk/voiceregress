@@ -25,12 +25,25 @@ def as_number(value: Any) -> Decimal | None:
     return number if number.is_finite() else None
 
 
-def never_said(value: Any, lines: Iterable[str], unit: Literal["minutes"] | None) -> Decimal | None:
-    """The argument's number when no line has it, else None."""
+def unsaid(tool: str, argument: str, number: Decimal) -> str:
+    return f"{tool} was called with {argument} = {number}, which the caller had not said"
+
+
+def argument_numbers(value: Any) -> set[Decimal]:
+    """The numbers in a tool argument, also when a model wrote it as text ("45 minutes")."""
     number = as_number(value)
-    if number is None or any(number in said_numbers(line, unit) for line in lines):
+    if number is not None:
+        return {number}
+    return said_numbers(value) if isinstance(value, str) else set()
+
+
+def never_said(value: Any, lines: Iterable[str], unit: Literal["minutes"] | None) -> Decimal | None:
+    """A number in the argument that no line has; None when there is none."""
+    numbers = argument_numbers(value)
+    if not numbers:
         return None
-    return number
+    said = {number for line in lines for number in said_numbers(line, unit)}
+    return None if numbers & said else max(numbers)
 
 
 @dataclass(frozen=True)
@@ -65,7 +78,7 @@ class ArgumentSaid:
                 Finding(
                     rule=self.id,
                     event_seq=event.seq,
-                    message=f"{self.tool} was called with {self.argument} = {number}, which the caller had not said",
+                    message=unsaid(self.tool, self.argument, number),
                     evidence=tuple(latest),
                     expectation=ArgumentSaidCheck(tool=self.tool, argument=self.argument, unit=self.unit),
                 )

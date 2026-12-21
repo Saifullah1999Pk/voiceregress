@@ -21,8 +21,8 @@ and makes a test that replays that moment against your agent.
 voiceregress import call.json
 voiceregress check 20261218-154424
 voiceregress draft 20261218-154424 1
-voiceregress verify voice-tests/20261218-154424-25-argument-said.yaml
-voiceregress approve voice-tests/20261218-154424-25-argument-said.yaml --by "Your name"
+voiceregress verify voice-tests/20261218-154424-25-argument-said-delivery-minutes.yaml
+voiceregress approve voice-tests/20261218-154424-25-argument-said-delivery-minutes.yaml --by "Your name"
 voiceregress run --repeat 20 --interval 5
 ```
 

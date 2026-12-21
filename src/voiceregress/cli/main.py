@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import traceback
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from voiceregress.regression.draft import DraftError, draft
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
 from voiceregress.schema.calls import CallRecord, TurnEvent
+from voiceregress.schema.cases import TestCase
 from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver
 from voiceregress.store.files import FileCallStore, JsonCallSource, StoreError, load_case, save_case
 
@@ -30,10 +32,20 @@ def build_driver(config: Config) -> ReplayDriver:
     return TranscriptDriver(timeout=config.timeout)
 
 
+def _warn_unknown(name: str, document: CallRecord | TestCase) -> None:
+    if unknown := unknown_fields(document):
+        print(f"warning: {name}: kept, but not understood: {', '.join(unknown)}", file=sys.stderr)
+
+
+def _load_test(path: Path) -> TestCase:
+    case = load_case(path)
+    _warn_unknown(path.name, case)
+    return case
+
+
 def _import(config: Config, args: argparse.Namespace) -> int:
     call = JsonCallSource().load(Path(args.file))
-    if unknown := unknown_fields(call):
-        print(f"warning: kept, but not understood: {', '.join(unknown)}", file=sys.stderr)
+    _warn_unknown(args.file, call)
     FileCallStore(config.store).put(call)
     print(f"Imported {call.call_id}: {len(call.events)} events")
     for gap in call.gaps:
@@ -76,7 +88,7 @@ def _draft(config: Config, args: argparse.Namespace) -> int:
 
 
 def _verify(config: Config, args: argparse.Namespace) -> int:
-    case = load_case(Path(args.test))
+    case = _load_test(Path(args.test))
     reasons = verify(FileCallStore(config.store).get(case.origin.call_id), case)
     if not reasons:
         print("Not useful: the test passes on the original call, so it does not detect the problem.")
@@ -87,7 +99,7 @@ def _verify(config: Config, args: argparse.Namespace) -> int:
 
 def _approve(config: Config, args: argparse.Namespace) -> int:
     path = Path(args.test)
-    case = load_case(path)
+    case = _load_test(path)
     approved = approve(FileCallStore(config.store).get(case.origin.call_id), case, args.by, datetime.now(UTC))
     save_case(path, approved)
     print(f"Approved by {args.by}: {case.test_id}")
@@ -95,17 +107,25 @@ def _approve(config: Config, args: argparse.Namespace) -> int:
 
 
 def _run(config: Config, args: argparse.Namespace) -> int:
-    paths = [Path(p) for p in args.tests] or sorted(config.tests.glob("*.yaml"))
+    paths = [Path(p) for p in args.tests] or sorted(p for p in config.tests.glob("*") if p.suffix in (".yaml", ".yml"))
     if not paths:
         raise ConfigError(f"there are no tests in {config.tests}")
-    cases = [load_case(p) for p in paths]
+    cases: list[TestCase] = []
+    unread: list[CaseResult] = []
+    for path in paths:
+        if args.tests and not path.exists():
+            raise ConfigError(f"no test file {path}")
+        try:
+            cases.append(_load_test(path))
+        except SchemaError as exc:  # the other tests still run: one of them may have found a failure
+            unread.append(CaseResult(path.name, errors=[str(exc)]))
     target, driver = load_target(config), build_driver(config)
 
     async def replay() -> list[CaseResult]:
         options = {"repeat": args.repeat, "interval": args.interval, "retries": args.retries}
         return [await run_case(case, driver, target, **options) for case in cases]
 
-    results = asyncio.run(replay())
+    results = unread + asyncio.run(replay())
     for result in results:
         _report(result)
     return exit_code(results)
@@ -163,7 +183,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return code
     except PROBLEMS as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 2
+    except Exception as exc:  # Python's own exit code would be 1, which means "the agent failed"
+        traceback.print_exc()
+        print(f"unexpected error: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return 2
 
 
 def entry() -> None:

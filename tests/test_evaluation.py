@@ -23,6 +23,13 @@ from voiceregress.schema.contracts import Observation
         ("fourteen fifty", 1450),
         ("two hundred", 200),
         ("1.5 litres", "1.5"),
+        ("seven fifty", 750),
+        ("1 thousand 5 hundred", 1500),
+        ("one thousand, seven hundred", 1700),
+        ("1,50,000", 150000),
+        ("1.5 lakh", 150000),
+        ("one lakh fifty thousand", 150000),
+        ("about 2k", 2000),
     ],
 )
 def test_numbers_are_read_from_speech(text, number):
@@ -44,6 +51,11 @@ def test_a_list_of_numbers_is_not_one_number():
         ("2 hours", 120),
         ("forty minutes", 40),
         ("1 hour 15 minutes", 75),
+        ("one hour forty five", 105),
+        ("2 hrs", 120),
+        ("a quarter of an hour", 15),
+        ("three quarters of an hour", 45),
+        ("an hour and a quarter", 75),
     ],
 )
 def test_times_are_read_as_minutes_only_when_asked(text, minutes):
@@ -58,6 +70,25 @@ def test_an_invented_number_is_found_once_where_it_happened(call_data):
     assert findings[0].evidence == (4, 5)
     assert "45" in findings[0].message
     assert ArgumentSaid("confirm", "total").check(parse(CallRecord, call_data)) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "numbers"),
+    [
+        ("Total is 1700. Forty minutes.", {1700, 40}),
+        ("The total is one thousand. Forty minutes.", {1000, 40}),
+        ("Not twenty. Five.", {20, 5}),
+        ("1700 forty minutes", {1700, 40}),
+    ],
+)
+def test_numbers_are_not_joined_across_sentences(text, numbers):
+    assert said_numbers(text) == {Decimal(n) for n in numbers}
+
+
+def test_part_of_an_hour_is_not_an_hour():
+    for text in ("half an hour", "a quarter of an hour", "three quarters of an hour"):
+        assert Decimal(60) not in said_numbers(text, "minutes")
+    assert Decimal(30) not in said_numbers("one and a half hours", "minutes")
 
 
 @pytest.mark.parametrize("value", [None, "soon", True, [45], {}])
@@ -124,3 +155,27 @@ def test_tool_checks():
 def test_a_record_without_the_callers_lines_accuses_nobody(call_data):
     call_data["events"] = [e for e in call_data["events"] if e.get("speaker") != "caller"]
     assert ArgumentSaid("confirm", "minutes").check(parse(CallRecord, call_data)) == []
+
+
+@pytest.mark.parametrize("value", ["45 minutes", "45 min", "forty-five", [45], "soon", True])
+def test_a_repeated_mistake_fails_however_the_value_is_written(value):
+    c = case({"check": "argument_said", "tool": "confirm", "argument": "minutes", "unit": "minutes"})
+    assert judge(c, called("confirm", minutes=value)) != []
+
+
+def test_a_said_value_passes_however_it_is_written():
+    c = case({"check": "argument_said", "tool": "confirm", "argument": "minutes", "unit": "minutes"})
+    for value in (40, 40.0, "40", "40 minutes", "forty minutes"):
+        assert judge(c, called("confirm", minutes=value)) == []
+    assert judge(c, called("confirm", minutes=None)) == []
+    assert judge(c, called("confirm")) == []
+
+
+def test_arguments_that_could_not_be_read_fail():
+    c = case({"check": "argument_said", "tool": "confirm", "argument": "minutes"})
+    assert judge(c, called("confirm", invalid_json='{"minutes": 45')) != []
+
+
+def test_a_value_written_as_text_is_found_in_a_call(call_data):
+    call_data["events"][5]["arguments"]["minutes"] = "45 minutes"
+    assert len(ArgumentSaid("confirm", "minutes").check(parse(CallRecord, call_data))) == 1

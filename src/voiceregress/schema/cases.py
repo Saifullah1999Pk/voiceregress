@@ -18,6 +18,10 @@ class Turn(Model):
     text: str
 
 
+# A tool call whose arguments were not valid JSON has only this argument, holding the text as it came.
+INVALID_JSON = "invalid_json"
+
+
 class ToolCall(Model):
     type: Literal["tool_call"] = "tool_call"
     id: str

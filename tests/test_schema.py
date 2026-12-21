@@ -74,6 +74,14 @@ def test_the_hash_covers_everything_but_the_approval():
     assert content_hash(parse(TestCase, {**CASE, "note": "x"})) != content_hash(case)
 
 
+def test_the_hash_does_not_depend_on_fields_left_out():
+    """A field added later defaults to None; it must not cancel approvals given before it existed."""
+    explicit = {**CASE, "description": None, "expect": [{**CASE["expect"][0]}]}
+    assert content_hash(parse(TestCase, explicit)) == content_hash(parse(TestCase, CASE))
+    assert "description" not in parse(TestCase, CASE).model_dump(exclude_none=True)
+    assert content_hash(parse(TestCase, CASE)) == "20d5ab23ad0faf4b174bd6d2bf5c4b7b783634beb35aaa5c3442dc7311ead674"
+
+
 def test_the_published_json_schemas_are_current():
     folder = Path(__file__).parent.parent / "schemas"
     for name, schema in json_schemas().items():

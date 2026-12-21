@@ -55,3 +55,10 @@ def test_a_case_file_keeps_its_text_and_hash(tmp_path, call_data):
         text.replace("'2026-12-18T15:44:24+05:00'", "2026-12-18T15:44:24+05:00").replace("\n", "\r\n").encode()
     )
     assert content_hash(load_case(file)) == content_hash(case)
+
+
+def test_a_case_with_an_impossible_date_is_refused(tmp_path):
+    file = tmp_path / "t.yaml"
+    file.write_text("started_at: 2026-13-45T00:00:00Z", encoding="utf-8")
+    with pytest.raises(SchemaError, match=r"t\.yaml"):
+        load_case(file)

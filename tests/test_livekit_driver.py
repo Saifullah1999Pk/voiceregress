@@ -11,6 +11,7 @@ from voiceregress.evaluation.rules import ArgumentSaid
 from voiceregress.regression.draft import draft
 from voiceregress.schema.base import parse
 from voiceregress.schema.calls import CallRecord
+from voiceregress.schema.cases import TestCase
 
 
 class FakeStream(llm.LLMStream):
@@ -28,6 +29,11 @@ class FakeLLM(llm.LLM):
     def __init__(self, *steps: Any) -> None:
         super().__init__()
         self.steps = steps
+
+    closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
 
     @property
     def model(self) -> str:
@@ -77,6 +83,7 @@ async def test_the_agent_gets_the_recorded_conversation_and_its_tools_never_run(
     assert (result.said, result.model, result.error) == ("One moment.", "fake-1", None)
     assert [(c.name, c.arguments) for c in result.tool_calls] == [("confirm", {"minutes": 45})]
     assert ran == []
+    assert model.closed
     assert seen == [({"goal": "dinner"}, case.started_at)]
     items = [(i.type, getattr(i, "role", None)) for i in model.asked.items]
     assert items == [
@@ -118,3 +125,39 @@ async def test_blockers_are_found_before_anything_runs(case):
 
     assert "no key" in driver.blockers(case, broken)[0]
     assert "Agent" in driver.blockers(case, lambda i, s: "x")[0]
+
+
+async def test_an_argument_the_tool_lost_blocks_the_test(case):
+    renamed = case.model_copy(update={"expect": [case.expect[0].model_copy(update={"argument": "eta"})]})
+    assert "eta" in TranscriptDriver().blockers(renamed, target(FakeLLM()))[0]
+    wanted = parse(
+        TestCase, {**case.model_dump(), "expect": [{"check": "tool_called", "tool": "confirm", "arguments": {"x": 1}}]}
+    )
+    assert "x" in TranscriptDriver().blockers(wanted, target(FakeLLM()))[0]
+
+
+async def test_an_agent_that_exits_or_is_built_wrong_is_a_blocker(case):
+    def exits(agent_inputs, started_at):
+        raise SystemExit("GOOGLE_API_KEY is not set")
+
+    assert "GOOGLE_API_KEY" in TranscriptDriver().blockers(case, exits)[0]
+    assert "GOOGLE_API_KEY" in (await TranscriptDriver().run(case, exits)).error
+
+    def twice(agent_inputs, started_at):
+        return Agent(instructions="x", tools=[confirm, function_tool(confirm_again, name="confirm")], llm=FakeLLM())
+
+    assert TranscriptDriver().blockers(case, twice) != []
+
+
+async def confirm_again(total: int) -> str:
+    """Again."""
+    return ""
+
+
+async def test_what_the_agent_starts_with_is_part_of_the_conversation(case):
+    model, start = FakeLLM(llm.ChoiceDelta(content="Hi")), llm.ChatContext.empty()
+    start.add_message(role="system", content="The kitchen is closed.")
+    await TranscriptDriver().run(
+        case, lambda i, s: Agent(instructions="Be brief.", chat_ctx=start, tools=[confirm], llm=model)
+    )
+    assert [i.text_content for i in model.asked.items[:2]] == ["Be brief.", "The kitchen is closed."]

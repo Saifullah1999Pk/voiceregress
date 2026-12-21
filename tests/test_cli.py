@@ -41,7 +41,8 @@ def run(*argv):
     return cli.main(list(argv))
 
 
-TEST = "voice-tests/call-1-6-argument-said.yaml"
+TEST = "voice-tests/call-1-6-argument-said-minutes.yaml"
+REAL_DRIVER = cli.build_driver
 
 
 def test_the_whole_path_from_a_call_to_a_passing_test(project, capsys):
@@ -109,3 +110,62 @@ def test_a_target_that_cannot_be_loaded_is_not_a_failure(project, capsys):
     (project / "voiceregress.yaml").write_text(text.replace(":build", ":gone"), encoding="utf-8")
     assert run("run") == 2
     assert "gone" in capsys.readouterr().err
+
+
+def approved(project):
+    for step in (["import", "call.json"], ["draft", "call-1", "1"], ["approve", TEST, "--by", "S"]):
+        assert run(*step) == 0
+
+
+def test_anything_unexpected_is_an_error_not_a_failure(project, monkeypatch, capsys):
+    approved(project)
+
+    async def explode(self, case, target):
+        raise ZeroDivisionError("odd")
+
+    monkeypatch.setattr(FakeDriver, "run", explode)
+    assert run("run") == 2
+    assert "ZeroDivisionError" in capsys.readouterr().err
+    (project / "voiceregress.yaml").write_bytes(b"version: 1\ntarget: \xff\xfe:x\n")
+    assert run("run") == 2
+
+
+def test_a_target_that_exits_on_import_is_an_error(project, capsys):
+    approved(project)
+    (project / "exits_on_import.py").write_text("raise SystemExit('no key')", encoding="utf-8")
+    (project / "voiceregress.yaml").write_text("version: 1\ntarget: exits_on_import:build\n", encoding="utf-8")
+    assert run("run") == 2
+    assert "no key" in capsys.readouterr().err
+
+
+def test_one_unreadable_test_does_not_hide_a_failure(project, monkeypatch, capsys):
+    approved(project)
+    (project / "voice-tests" / "a-broken.yml").write_text("version: [", encoding="utf-8")
+    assert run("run") == 2
+    out = capsys.readouterr().out
+    assert "a-broken.yml" in out
+    assert "1/1" in out
+    monkeypatch.setattr(FakeDriver, "said", Observation())
+    assert run("run") == 1
+
+
+def test_unknown_fields_are_named(project, call_data, capsys):
+    call_data["mood"] = "good"
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    assert run("import", "call.json") == 0
+    assert "mood" in capsys.readouterr().err
+    assert run("draft", "call-1", "1") == 0
+    text = (project / TEST).read_text(encoding="utf-8")
+    (project / TEST).write_text(text + "colour: red\n", encoding="utf-8")
+    for command in (["verify", TEST], ["approve", TEST, "--by", "S"], ["run"]):
+        assert run(*command) == 0
+        assert "colour" in capsys.readouterr().err
+
+
+def test_the_configured_timeout_reaches_the_driver(project):
+    pytest.importorskip("livekit.agents")
+    from voiceregress.cli.config import load_config
+
+    text = (project / "voiceregress.yaml").read_text(encoding="utf-8")
+    (project / "voiceregress.yaml").write_text(text + "timeout: 7\n", encoding="utf-8")
+    assert REAL_DRIVER(load_config(project / "voiceregress.yaml"))._timeout == 7

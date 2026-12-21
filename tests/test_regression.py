@@ -4,10 +4,11 @@ import pytest
 
 from voiceregress.evaluation.rules import ArgumentSaid
 from voiceregress.regression.approval import ApprovalError, approve, is_approved, verify
-from voiceregress.regression.draft import DraftError, draft
+from voiceregress.regression.draft import DraftError, draft, recorded_response
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import parse
 from voiceregress.schema.calls import CallRecord
+from voiceregress.schema.cases import TestCase
 from voiceregress.schema.contracts import CaseResult, Observation
 
 NOW = datetime(2026, 12, 21, 10, tzinfo=UTC)
@@ -104,8 +105,6 @@ DOWN = Observation(error="503")
 
 
 def invents(call):
-    from voiceregress.regression.draft import recorded_response
-
     return recorded_response(call, 6)
 
 
@@ -161,3 +160,70 @@ def test_two_tools_asked_for_together_are_one_step(call_data):
         event["seq"] = i + 1
     call = parse(CallRecord, call_data)
     assert draft(call, RULE.check(call)[0]).caller_lines == ["Let me see.", "It’s 1,750 rupees."]
+
+
+def test_only_the_first_step_counts_as_the_recorded_response(call_data):
+    """A replay sees one step, so a test about a later one could be approved and then never fail."""
+    later = [
+        {"type": "tool_call", "offset_ms": 1220, "id": "t8", "name": "cancel", "arguments": {}},
+        {"type": "turn", "offset_ms": 1230, "speaker": "agent", "text": "Bye"},
+    ]
+    call_data["events"][7:7] = later
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    seen = recorded_response(call, 6)
+    assert [c.name for c in seen.tool_calls] == ["confirm"]
+    assert seen.said == ""
+
+
+def test_the_recorded_response_ends_at_the_callers_next_line(call_data):
+    del call_data["events"][6]  # no result: the caller's line alone must end it
+    seen = recorded_response(parse(CallRecord, call_data), 6)
+    assert [c.arguments["minutes"] for c in seen.tool_calls] == [45]
+
+
+def test_a_result_that_came_after_the_caller_spoke_is_refused(call_data):
+    late = call_data["events"].pop(2)
+    call_data["events"].insert(4, late)
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    with pytest.raises(DraftError, match="look_up"):
+        draft(call, RULE.check(call)[0])
+
+
+def test_two_findings_on_one_tool_call_get_two_tests(call_data):
+    call_data["events"][5]["arguments"]["total"] = 1999
+    call = parse(CallRecord, call_data)
+    ids = {draft(call, ArgumentSaid("confirm", a).check(call)[0]).test_id for a in ("total", "minutes")}
+    assert ids == {"call-1-6-argument-said-total", "call-1-6-argument-said-minutes"}
+
+
+def test_an_expectation_with_an_unknown_field_cannot_be_approved(call, case):
+    typo = parse(TestCase, {**case.model_dump(), "expect": [{**case.expect[0].model_dump(), "arguement": "x"}]})
+    with pytest.raises(ApprovalError, match="arguement"):
+        approve(call, typo, "Saif", NOW)
+
+
+async def test_starts_are_spaced_and_retries_wait(call, case):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    approved = approve(call, case, "Saif", NOW)
+    await run_case(approved, FakeDriver(ASKS, ASKS, ASKS), target=None, repeat=3, interval=4.0, sleep=sleep)
+    assert waits == [0.0, 4.0, 8.0]
+    waits.clear()
+    await run_case(approved, FakeDriver(DOWN, DOWN, ASKS), target=None, retries=2, sleep=sleep)
+    assert waits == [0.0, 5.0, 10.0]
+
+
+async def test_a_test_edited_after_its_approval_is_not_replayed(call, case):
+    edited = approve(call, case, "Saif", NOW).model_copy(update={"caller_lines": ["Something else."]})
+    driver = FakeDriver(ASKS)
+    result = await run(edited, driver)
+    assert driver.runs == 0
+    assert "edited after its approval" in result.errors[0]
+    assert exit_code([result]) == 2

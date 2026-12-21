@@ -34,6 +34,11 @@ def _response_start(call: CallRecord, event_seq: int) -> int:
     return start
 
 
+def _test_id(call: CallRecord, finding: Finding) -> str:
+    about = getattr(finding.expectation, "argument", None)  # one tool call can have two findings
+    return "-".join([call.call_id, str(finding.event_seq), finding.rule, *([about] if about else [])]).replace("_", "-")
+
+
 def draft(call: CallRecord, finding: Finding) -> TestCase:
     start = _response_start(call, finding.event_seq)
     # A replay sees the first step of a response. A call made after a tool's result came back is a later step.
@@ -43,12 +48,18 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
             f"the agent had already used {', '.join(earlier)} since the caller's last line; "
             "replaying a later step of a reply is not supported yet"
         )
+    open_calls = {e.id: e.name for e in call.events[:start] if isinstance(e, ToolCallEvent)}
+    late = [open_calls[c] for c in done if c in open_calls]
+    if late:
+        raise DraftError(
+            f"the result of {', '.join(late)} came after the caller had spoken; that cannot be replayed yet"
+        )
     first = start
     while first > 0 and _caller(call.events[first - 1]):
         first -= 1
     return TestCase(
         schema_version=1,
-        test_id=f"{call.call_id}-{finding.event_seq}-{finding.rule}".replace("_", "-"),
+        test_id=_test_id(call, finding),
         description=finding.message,
         mode="transcript",
         origin=Origin(call_id=call.call_id, rule=finding.rule, event_seq=finding.event_seq),
@@ -61,11 +72,13 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
 
 
 def recorded_response(call: CallRecord, event_seq: int) -> Observation:
-    """What the agent did on the call itself, from the caller's last line to their next one."""
+    """What the agent did first on the call itself: from the caller's last line to a tool's result or the next line.
+
+    A replay sees exactly this much, so a test that only fails on something later would never fail again."""
     said: list[str] = []
     tools: list[ToolCall] = []
     for event in call.events[_response_start(call, event_seq) :]:
-        if _caller(event):
+        if _caller(event) or isinstance(event, ToolResultEvent):
             break
         if isinstance(event, TurnEvent):
             said.append(event.text)

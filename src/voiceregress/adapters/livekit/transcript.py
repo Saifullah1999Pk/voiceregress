@@ -13,7 +13,14 @@ from typing import Any, Literal
 
 from livekit.agents import Agent, APIConnectOptions, llm
 
-from voiceregress.schema.cases import TestCase, ToolCall, Turn
+from voiceregress.schema.cases import (
+    INVALID_JSON,
+    ArgumentSaidCheck,
+    TestCase,
+    ToolCall,
+    ToolCalledCheck,
+    Turn,
+)
 from voiceregress.schema.contracts import Observation, Target
 
 
@@ -32,15 +39,24 @@ class TranscriptDriver:
             return [f"{case.mode} replay is not supported by this driver"]
         try:
             agent = target(case.agent_inputs, case.started_at)
-        except Exception as exc:
+            if not isinstance(agent, Agent):
+                return [f"the target returned {type(agent).__name__}, not a LiveKit Agent"]
+            tools = _parameters(agent)
+        except (Exception, SystemExit) as exc:
             return [f"the agent could not be built: {_reason(exc)}"]
-        if not isinstance(agent, Agent):
-            return [f"the target returned {type(agent).__name__}, not a LiveKit Agent"]
         found = [] if isinstance(agent.llm, llm.LLM) else ["the agent has no model (Agent.llm)"]
-        tools = llm.ToolContext(agent.tools).function_tools
-        # A check on a tool the agent lost would pass without testing anything.
-        missing = sorted({e.tool for e in case.expect} - set(tools))
-        return found + [f"the agent has no tool named {name}" for name in missing]
+        # A check on a tool or an argument the agent lost would pass without testing anything.
+        for expected in case.expect:
+            if expected.tool not in tools:
+                found.append(f"the agent has no tool named {expected.tool}")
+                continue
+            named: set[str] = set()
+            if isinstance(expected, ArgumentSaidCheck):
+                named = {expected.argument}
+            elif isinstance(expected, ToolCalledCheck):
+                named = set(expected.arguments or {})
+            found += [f"the tool {expected.tool} has no argument {a}" for a in sorted(named - tools[expected.tool])]
+        return found
 
     async def run(self, case: TestCase, target: Target) -> Observation:
         model: llm.LLM[Any] | None = None
@@ -53,7 +69,7 @@ class TranscriptDriver:
             return Observation(
                 error=f"no complete answer within {self._timeout} s", model=model.model if model else None
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             return Observation(error=_reason(exc), model=model.model if model else None)
         finally:
             if model is not None:
@@ -77,9 +93,16 @@ class TranscriptDriver:
         return Observation(said=said, tool_calls=tuple(calls), model=model.model)
 
 
+def _parameters(agent: Agent) -> dict[str, set[str]]:
+    """Each tool's argument names, as its model is shown them."""
+    described = llm.ToolContext(agent.tools).parse_function_tools("openai")
+    return {d["function"]["name"]: set(d["function"]["parameters"].get("properties", {})) for d in described}
+
+
 def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
     ctx = llm.ChatContext.empty()
     ctx.add_message(role="system", content=str(agent.instructions))
+    ctx.items += agent.chat_ctx.copy().items
     names: dict[str, str] = {}
     for step in case.history:
         if isinstance(step, Turn):
@@ -103,7 +126,7 @@ def _arguments(raw: str | None) -> dict[str, Any]:
         value = json.loads(raw or "{}")
     except ValueError:
         value = None
-    return value if isinstance(value, dict) else {"invalid_json": raw}
+    return value if isinstance(value, dict) else {INVALID_JSON: raw}
 
 
 def _reason(exc: BaseException) -> str:

@@ -65,6 +65,6 @@ def save_case(path: Path, case: TestCase) -> None:
 def load_case(path: Path) -> TestCase:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+    except (yaml.YAMLError, ValueError) as exc:
         raise SchemaError(f"{path.name} is not a YAML file: {exc}") from exc
     return parse(TestCase, data)

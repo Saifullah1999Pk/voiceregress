@@ -48,7 +48,7 @@ def load_config(path: Path) -> Config:
         data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         raise ConfigError(f"no {path.name} in {path.parent.resolve()}") from None
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:
         raise ConfigError(f"{path.name} is not a YAML file: {exc}") from exc
     try:
         file = parse(_File, data)
@@ -65,7 +65,7 @@ def load_target(config: Config) -> Target:
         sys.path.insert(0, folder)  # an agent beside its configuration, as pytest does
     try:
         found = getattr(importlib.import_module(module), name)
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         raise ConfigError(f"target {config.target} could not be loaded: {type(exc).__name__}: {exc}") from exc
     if not callable(found):
         raise ConfigError(f"target {config.target} is not a function")

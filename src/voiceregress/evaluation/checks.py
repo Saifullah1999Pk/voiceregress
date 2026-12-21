@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from voiceregress.evaluation.rules import as_number, never_said
-from voiceregress.schema.cases import ArgumentSaidCheck, Expectation, TestCase, ToolCalledCheck, Turn
+from voiceregress.evaluation.rules import argument_numbers, as_number, never_said, unsaid
+from voiceregress.schema.cases import (
+    INVALID_JSON,
+    ArgumentSaidCheck,
+    Expectation,
+    TestCase,
+    ToolCall,
+    ToolCalledCheck,
+    Turn,
+)
 from voiceregress.schema.contracts import Observation
 
 
@@ -20,12 +28,7 @@ def judge(case: TestCase, seen: Observation) -> list[str]:
 def _judge(expected: Expectation, seen: Observation, caller: list[str]) -> list[str]:
     calls = [c for c in seen.tool_calls if c.name == expected.tool]
     if isinstance(expected, ArgumentSaidCheck):
-        invented = [never_said(c.arguments.get(expected.argument), caller, expected.unit) for c in calls]
-        return [
-            f"{expected.tool} was called with {expected.argument} = {number}, which the caller had not said"
-            for number in invented
-            if number is not None
-        ]
+        return [reason for c in calls if (reason := _argument_said(expected, c, caller))]
     if isinstance(expected, ToolCalledCheck):
         wanted = expected.arguments or {}
         if any(all(k in c.arguments and _same(c.arguments[k], v) for k, v in wanted.items()) for c in calls):
@@ -35,6 +38,18 @@ def _judge(expected: Expectation, seen: Observation, caller: list[str]) -> list[
             f"expected {expected.tool} with {wanted}, got {got}" if wanted else f"expected {expected.tool}, got {got}"
         ]
     return [f"{expected.tool} was called and must not be"] if calls else []
+
+
+def _argument_said(expected: ArgumentSaidCheck, call: ToolCall, caller: list[str]) -> str | None:
+    if INVALID_JSON in call.arguments:
+        return f"{expected.tool} was called with arguments that are not valid JSON"
+    value = call.arguments.get(expected.argument)
+    if value is None:
+        return None
+    if not argument_numbers(value):  # judged as passing, a mistake written another way would go unseen
+        return f"{expected.tool} was called with {expected.argument} = {value!r}, which is not a number"
+    number = never_said(value, caller, expected.unit)
+    return None if number is None else unsaid(expected.tool, expected.argument, number)
 
 
 def _same(got: Any, wanted: Any) -> bool:
