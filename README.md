@@ -6,11 +6,11 @@ When a voice agent gets a real call wrong, someone fixes the prompt and tries a 
 mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
 and makes a test that replays that moment against your agent.
 
-`voiceregress` is a working name. This is an early version: transcript replay on LiveKit Agents, one rule.
+`voiceregress` is a working name. This is an early version: transcript replay on LiveKit Agents, four kinds of rule.
 
 ## How it works
 
-1. **Import** a recorded call (`schemas/call-record-v1.json`).
+1. **Import** a recorded call (`schemas/call-record-v1.json`). Phone numbers are taken out first.
 2. **Check** it. Rules are plain code; you name your own tools in the configuration.
 3. **Draft** a test from a finding. It holds the conversation up to the failure, so it runs without the call.
 4. **Verify** that the test fails on what the agent did on the original call. A test that passes there is useless.
@@ -41,7 +41,19 @@ rules:
     tool: confirm_order
     argument: delivery_minutes
     unit: minutes              # "half an hour" counts as 30
+  - rule: required_first       # a tool was called too early
+    name: contact-first        # optional: tells two rules of one kind apart
+    tool: confirm_order
+    said: ['address is', 'number is']   # what the agent must have said
+    tools: [set_fees]                   # what must have succeeded
+  - rule: never_say
+    pattern: 'as an ai'
+  - rule: asked_again          # a question the caller had already answered
+    question: 'delivery fee[^.?!]*\?'
+    answer: 'delivery fee is \d'        # or answered_by: set_fees
 ```
+
+Patterns are Python regular expressions. Capitals, line breaks and curly quotes make no difference.
 
 `target` is a function that builds your agent:
 
@@ -53,7 +65,26 @@ def build(agent_inputs: dict, started_at: datetime) -> livekit.agents.Agent:
 A replay asks the agent's model for its next step, records the tool calls it asks for, and stops. **Your tools are
 never run**, so no test can place a real order.
 
-A test can also expect `tool_called` (with some of its arguments) or `tool_not_called`.
+A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called` and
+`not_said`.
+
+## Personal data
+
+`import` replaces phone numbers with `[phone-A]`, `[phone-B]` and so on before anything is stored, also when they were
+read out digit by digit or in words. Add your own patterns for the rest:
+
+```yaml
+redact:
+  patterns:
+    address: ['House \d+[^.?!]*Islamabad']
+```
+
+The same text always gets the same label. Write rules so that they match the label too (`'\[address-|House 12'`).
+`phones: false` turns the phone numbers off.
+
+It is a net with holes. A number split over two lines, an address the recogniser misheard, names, and the audio itself
+are not caught, and three prices in a row can look like a phone number. `import` prints what it replaced: read it, and
+read a call before you publish a test made from it.
 
 ## What it does not do yet
 
@@ -61,7 +92,7 @@ A test can also expect `tool_called` (with some of its arguments) or `tool_not_c
 - Record calls. You export them yourself; a recorder for LiveKit comes later.
 - Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
-- Remove personal data. Read a call before you publish a test made from it.
+- Find names, or addresses you gave no pattern for.
 
 Not every recorded failure can be replayed. Repeat a new test against the unfixed agent before you trust it: the first
 call tried here never failed again, because its record was incomplete

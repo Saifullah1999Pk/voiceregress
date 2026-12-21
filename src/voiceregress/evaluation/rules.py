@@ -127,7 +127,7 @@ class RequiredFirst:
                         for c in used
                         if (answer := answers.get(c.id)) is None or (answer.ok and answer.seq < event.seq)
                     }
-                    missing = [f"the agent had said {p!r}" for p in said if not any(says(p, t) for t in lines)]
+                    missing = [f"the agent had said '{p}'" for p in said if not any(says(p, t) for t in lines)]
                     missing += [f"{t} had succeeded" for t in self.tools if t not in done]
                     if missing:
                         findings.append(
