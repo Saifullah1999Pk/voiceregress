@@ -1,0 +1,92 @@
+"""The call record, version 1: what happened on one call, in order."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import AwareDatetime, Field, model_validator
+
+from voiceregress.schema.base import Model
+
+SafeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]  # it becomes a file name
+Speaker = Literal["caller", "agent"]
+
+
+class Source(Model):
+    framework: str
+    agent_name: str
+    agent_version: str | None = None
+    importer: str
+
+
+class CallEvent(Model):
+    seq: int
+    offset_ms: int = Field(ge=0, description="Milliseconds from the start of the call")
+
+
+class TurnEvent(CallEvent):
+    type: Literal["turn"] = "turn"
+    speaker: Speaker
+    text: str
+    recogniser: str | None = Field(default=None, description="What transcribed a caller's turn")
+
+
+class ToolCallEvent(CallEvent):
+    type: Literal["tool_call"] = "tool_call"
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+class ToolResultEvent(CallEvent):
+    type: Literal["tool_result"] = "tool_result"
+    call_id: str = Field(description="The id of the tool call it answers")
+    ok: bool
+    content: str = Field(description="Exactly what the agent's model was given")
+
+
+Event = Annotated[TurnEvent | ToolCallEvent | ToolResultEvent, Field(discriminator="type")]
+
+
+class AudioRef(Model):
+    channel: Speaker
+    file: str
+    sha256: str
+    sample_rate: int = Field(gt=0)
+    start_offset_ms: int = Field(ge=0)
+
+
+class Outcome(Model):
+    """The agent's own account of the call: a claim, not evidence."""
+
+    label: str
+    reason: str | None = None
+
+
+class CallRecord(Model):
+    schema_version: Literal[1]
+    call_id: SafeId
+    source: Source
+    started_at: AwareDatetime
+    ended_at: AwareDatetime
+    events: list[Event]
+    audio: list[AudioRef] = []
+    agent_inputs: dict[str, Any] = Field(default={}, description="What the agent was started with; not read here")
+    outcome: Outcome | None = None
+    gaps: list[str] = Field(default=[], description="What is known to be missing from this record")
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        last: int | None = None
+        calls: set[str] = set()
+        for i, event in enumerate(self.events):
+            if last is not None and event.seq <= last:
+                raise ValueError(f"events.{i}.seq: {event.seq} does not come after {last}")
+            last = event.seq
+            if isinstance(event, ToolCallEvent):
+                if event.id in calls:
+                    raise ValueError(f"events.{i}.id: {event.id!r} is already used by another tool call")
+                calls.add(event.id)
+            elif isinstance(event, ToolResultEvent) and event.call_id not in calls:
+                raise ValueError(f"events.{i}.call_id: no earlier tool call has the id {event.call_id!r}")
+        return self

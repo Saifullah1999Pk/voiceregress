@@ -1,0 +1,344 @@
+{
+  "$defs": {
+    "AudioRef": {
+      "additionalProperties": true,
+      "properties": {
+        "channel": {
+          "enum": [
+            "caller",
+            "agent"
+          ],
+          "title": "Channel",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "sample_rate": {
+          "exclusiveMinimum": 0,
+          "title": "Sample Rate",
+          "type": "integer"
+        },
+        "start_offset_ms": {
+          "minimum": 0,
+          "title": "Start Offset Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "channel",
+        "file",
+        "sha256",
+        "sample_rate",
+        "start_offset_ms"
+      ],
+      "title": "AudioRef",
+      "type": "object"
+    },
+    "Outcome": {
+      "additionalProperties": true,
+      "description": "The agent's own account of the call: a claim, not evidence.",
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "Outcome",
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": true,
+      "properties": {
+        "framework": {
+          "title": "Framework",
+          "type": "string"
+        },
+        "agent_name": {
+          "title": "Agent Name",
+          "type": "string"
+        },
+        "agent_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Version"
+        },
+        "importer": {
+          "title": "Importer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "framework",
+        "agent_name",
+        "importer"
+      ],
+      "title": "Source",
+      "type": "object"
+    },
+    "ToolCallEvent": {
+      "additionalProperties": true,
+      "properties": {
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "offset_ms": {
+          "description": "Milliseconds from the start of the call",
+          "minimum": 0,
+          "title": "Offset Ms",
+          "type": "integer"
+        },
+        "type": {
+          "const": "tool_call",
+          "default": "tool_call",
+          "title": "Type",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": true,
+          "title": "Arguments",
+          "type": "object"
+        }
+      },
+      "required": [
+        "seq",
+        "offset_ms",
+        "id",
+        "name",
+        "arguments"
+      ],
+      "title": "ToolCallEvent",
+      "type": "object"
+    },
+    "ToolResultEvent": {
+      "additionalProperties": true,
+      "properties": {
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "offset_ms": {
+          "description": "Milliseconds from the start of the call",
+          "minimum": 0,
+          "title": "Offset Ms",
+          "type": "integer"
+        },
+        "type": {
+          "const": "tool_result",
+          "default": "tool_result",
+          "title": "Type",
+          "type": "string"
+        },
+        "call_id": {
+          "description": "The id of the tool call it answers",
+          "title": "Call Id",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "content": {
+          "description": "Exactly what the agent's model was given",
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "offset_ms",
+        "call_id",
+        "ok",
+        "content"
+      ],
+      "title": "ToolResultEvent",
+      "type": "object"
+    },
+    "TurnEvent": {
+      "additionalProperties": true,
+      "properties": {
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "offset_ms": {
+          "description": "Milliseconds from the start of the call",
+          "minimum": 0,
+          "title": "Offset Ms",
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn",
+          "default": "turn",
+          "title": "Type",
+          "type": "string"
+        },
+        "speaker": {
+          "enum": [
+            "caller",
+            "agent"
+          ],
+          "title": "Speaker",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "recogniser": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What transcribed a caller's turn",
+          "title": "Recogniser"
+        }
+      },
+      "required": [
+        "seq",
+        "offset_ms",
+        "speaker",
+        "text"
+      ],
+      "title": "TurnEvent",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "call_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "title": "Call Id",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "title": "Ended At",
+      "type": "string"
+    },
+    "events": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "tool_call": "#/$defs/ToolCallEvent",
+            "tool_result": "#/$defs/ToolResultEvent",
+            "turn": "#/$defs/TurnEvent"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/TurnEvent"
+          },
+          {
+            "$ref": "#/$defs/ToolCallEvent"
+          },
+          {
+            "$ref": "#/$defs/ToolResultEvent"
+          }
+        ]
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "audio": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AudioRef"
+      },
+      "title": "Audio",
+      "type": "array"
+    },
+    "agent_inputs": {
+      "additionalProperties": true,
+      "default": {},
+      "description": "What the agent was started with; not read here",
+      "title": "Agent Inputs",
+      "type": "object"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Outcome"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "gaps": {
+      "default": [],
+      "description": "What is known to be missing from this record",
+      "items": {
+        "type": "string"
+      },
+      "title": "Gaps",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "call_id",
+    "source",
+    "started_at",
+    "ended_at",
+    "events"
+  ],
+  "title": "CallRecord",
+  "type": "object"
+}

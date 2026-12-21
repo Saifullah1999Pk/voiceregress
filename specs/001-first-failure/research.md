@@ -12,7 +12,7 @@ The agent confirmed 2,500 after the restaurant had corrected its total to 2,600.
 | --- | --- |
 | As saved | 0 of 18 |
 | With cut-off tool calls added before "2600 rupees" | 0 of 12 |
-| With cut-off tool calls added after "2600 rupees" | 0 of 20 |
+| With cut-off tool calls added after "2600 rupees" | 0 of 30 |
 | Without the final "2600 rupees" | 5 of 12 |
 
 The server log shows the reply was requested as "2600 rupees" arrived, and that an earlier reply was cut off at that

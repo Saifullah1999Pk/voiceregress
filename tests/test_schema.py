@@ -1,0 +1,80 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from voiceregress.schema.base import SchemaError, parse, unknown_fields
+from voiceregress.schema.calls import CallRecord
+from voiceregress.schema.cases import TestCase, content_hash
+from voiceregress.schema.export import json_schemas
+
+CASE: dict[str, Any] = {
+    "schema_version": 1,
+    "test_id": "t",
+    "mode": "transcript",
+    "origin": {"call_id": "call-1", "rule": "argument_said", "event_seq": 6},
+    "started_at": "2026-12-18T15:44:24+05:00",
+    "history": [{"type": "turn", "speaker": "agent", "text": "Hi"}],
+    "caller_lines": ["It’s 1,750 rupees."],
+    "expect": [{"check": "argument_said", "tool": "confirm", "argument": "minutes", "unit": "minutes"}],
+}
+
+
+def test_a_call_survives_a_save_and_reload(call_data):
+    call = parse(CallRecord, call_data)
+    assert parse(CallRecord, json.loads(call.model_dump_json())) == call
+    assert call.gaps == ["cut-off tool calls are not recorded"]
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        (lambda d: d.update(started_at="2026-12-18T15:44:24"), "started_at"),
+        (lambda d: d["events"][3].update(seq=2), "events.3.seq"),
+        (lambda d: d.update(schema_version=2), "schema_version"),
+        (lambda d: d.pop("schema_version"), "schema_version"),
+        (lambda d: d.update(call_id="../x"), "call_id"),
+        (lambda d: d["events"][2].update(call_id="nope"), "events.2.call_id"),
+        (lambda d: d["events"][5].update(id="t1"), "events.5.id"),
+        (lambda d: d["events"][0].update(type="noise"), "events.0"),
+    ],
+)
+def test_a_bad_record_is_refused_and_the_field_is_named(call_data, change, field):
+    change(call_data)
+    with pytest.raises(SchemaError) as caught:
+        parse(CallRecord, call_data)
+    assert field in str(caught.value)
+
+
+def test_unknown_fields_are_kept_and_listed(call_data):
+    call_data["mood"] = "good"
+    call_data["events"][0]["loudness"] = 3
+    call = parse(CallRecord, call_data)
+    assert unknown_fields(call) == ["mood", "events.0.loudness"]
+    assert json.loads(call.model_dump_json())["events"][0]["loudness"] == 3
+
+
+def test_a_case_survives_a_save_and_reload():
+    case = parse(TestCase, CASE)
+    assert parse(TestCase, json.loads(case.model_dump_json())) == case
+
+
+def test_a_case_needs_a_caller_line_and_an_expectation():
+    for field in ("caller_lines", "expect"):
+        with pytest.raises(SchemaError, match=field):
+            parse(TestCase, {**CASE, field: []})
+
+
+def test_the_hash_covers_everything_but_the_approval():
+    case = parse(TestCase, CASE)
+    approved = parse(TestCase, {**CASE, "approval": {"by": "A", "at": "2026-12-21T10:00:00Z", "content_hash": "x"}})
+    assert content_hash(approved) == content_hash(case)
+    assert content_hash(parse(TestCase, {**CASE, "caller_lines": ["It’s 1,750 rupee."]})) != content_hash(case)
+    assert content_hash(parse(TestCase, {**CASE, "note": "x"})) != content_hash(case)
+
+
+def test_the_published_json_schemas_are_current():
+    folder = Path(__file__).parent.parent / "schemas"
+    for name, schema in json_schemas().items():
+        assert json.loads((folder / name).read_text(encoding="utf-8")) == schema, f"run: python -m voiceregress.schema.export ({name})"

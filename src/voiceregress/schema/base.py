@@ -1,0 +1,50 @@
+"""Reading versioned documents: what is refused, and how it is explained."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+
+class SchemaError(ValueError):
+    """A document that cannot be used. The message names each field and what is wrong with it."""
+
+
+class Model(BaseModel):
+    """Unknown fields are kept, so a file from a newer version loses nothing (ADR-01).
+
+    A field added later must default to None: the content hash leaves None out, so old approvals stay valid.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+
+def parse[M: BaseModel](model: type[M], data: Any) -> M:
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise SchemaError("; ".join(_explain(e["loc"], e["msg"]) for e in exc.errors())) from exc
+
+
+def _explain(loc: tuple[int | str, ...], message: str) -> str:
+    message = message.removeprefix("Value error, ")
+    # A union adds the chosen kind to the path ("events", 3, "turn", "seq"); the reader's file has no such level.
+    path = [str(p) for i, p in enumerate(loc) if not (isinstance(p, str) and i and isinstance(loc[i - 1], int) and i < len(loc) - 1)]
+    return f"{'.'.join(path)}: {message}" if path else message
+
+
+def unknown_fields(model: BaseModel) -> list[str]:
+    """The path of every field this version does not know."""
+    return list(_unknown(model, ""))
+
+
+def _unknown(value: Any, path: str) -> Iterator[str]:
+    if isinstance(value, BaseModel):
+        yield from (f"{path}{name}" for name in value.model_extra or {})
+        for name in type(value).model_fields:
+            yield from _unknown(getattr(value, name), f"{path}{name}.")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from _unknown(item, f"{path}{i}.")

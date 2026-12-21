@@ -1,0 +1,369 @@
+{
+  "$defs": {
+    "Approval": {
+      "additionalProperties": true,
+      "properties": {
+        "by": {
+          "minLength": 1,
+          "title": "By",
+          "type": "string"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "content_hash": {
+          "title": "Content Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "at",
+        "content_hash"
+      ],
+      "title": "Approval",
+      "type": "object"
+    },
+    "ArgumentSaidCheck": {
+      "additionalProperties": true,
+      "description": "Every call of ``tool`` uses a number the caller said for ``argument``.",
+      "properties": {
+        "check": {
+          "const": "argument_said",
+          "default": "argument_said",
+          "title": "Check",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "argument": {
+          "title": "Argument",
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "const": "minutes",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        }
+      },
+      "required": [
+        "tool",
+        "argument"
+      ],
+      "title": "ArgumentSaidCheck",
+      "type": "object"
+    },
+    "Origin": {
+      "additionalProperties": true,
+      "properties": {
+        "call_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "title": "Call Id",
+          "type": "string"
+        },
+        "rule": {
+          "title": "Rule",
+          "type": "string"
+        },
+        "event_seq": {
+          "title": "Event Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "call_id",
+        "rule",
+        "event_seq"
+      ],
+      "title": "Origin",
+      "type": "object"
+    },
+    "ToolCall": {
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "const": "tool_call",
+          "default": "tool_call",
+          "title": "Type",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": true,
+          "title": "Arguments",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "arguments"
+      ],
+      "title": "ToolCall",
+      "type": "object"
+    },
+    "ToolCalledCheck": {
+      "additionalProperties": true,
+      "description": "``tool`` is called, with at least these arguments.",
+      "properties": {
+        "check": {
+          "const": "tool_called",
+          "default": "tool_called",
+          "title": "Check",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arguments"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "ToolCalledCheck",
+      "type": "object"
+    },
+    "ToolNotCalledCheck": {
+      "additionalProperties": true,
+      "properties": {
+        "check": {
+          "const": "tool_not_called",
+          "default": "tool_not_called",
+          "title": "Check",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "ToolNotCalledCheck",
+      "type": "object"
+    },
+    "ToolResult": {
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "const": "tool_result",
+          "default": "tool_result",
+          "title": "Type",
+          "type": "string"
+        },
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "call_id",
+        "ok",
+        "content"
+      ],
+      "title": "ToolResult",
+      "type": "object"
+    },
+    "Turn": {
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "const": "turn",
+          "default": "turn",
+          "title": "Type",
+          "type": "string"
+        },
+        "speaker": {
+          "enum": [
+            "caller",
+            "agent"
+          ],
+          "title": "Speaker",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "speaker",
+        "text"
+      ],
+      "title": "Turn",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "test_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "title": "Test Id",
+      "type": "string"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "mode": {
+      "enum": [
+        "transcript",
+        "audio"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "origin": {
+      "$ref": "#/$defs/Origin"
+    },
+    "started_at": {
+      "description": "When the original call started; an agent may depend on it",
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "agent_inputs": {
+      "additionalProperties": true,
+      "default": {},
+      "title": "Agent Inputs",
+      "type": "object"
+    },
+    "history": {
+      "default": [],
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "tool_call": "#/$defs/ToolCall",
+            "tool_result": "#/$defs/ToolResult",
+            "turn": "#/$defs/Turn"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Turn"
+          },
+          {
+            "$ref": "#/$defs/ToolCall"
+          },
+          {
+            "$ref": "#/$defs/ToolResult"
+          }
+        ]
+      },
+      "title": "History",
+      "type": "array"
+    },
+    "caller_lines": {
+      "description": "What the caller says next; the agent answers all of it",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Caller Lines",
+      "type": "array"
+    },
+    "expect": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "argument_said": "#/$defs/ArgumentSaidCheck",
+            "tool_called": "#/$defs/ToolCalledCheck",
+            "tool_not_called": "#/$defs/ToolNotCalledCheck"
+          },
+          "propertyName": "check"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ArgumentSaidCheck"
+          },
+          {
+            "$ref": "#/$defs/ToolCalledCheck"
+          },
+          {
+            "$ref": "#/$defs/ToolNotCalledCheck"
+          }
+        ]
+      },
+      "minItems": 1,
+      "title": "Expect",
+      "type": "array"
+    },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Approval"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "schema_version",
+    "test_id",
+    "mode",
+    "origin",
+    "started_at",
+    "caller_lines",
+    "expect"
+  ],
+  "title": "TestCase",
+  "type": "object"
+}
