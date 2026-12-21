@@ -214,3 +214,11 @@ def test_a_bad_redact_section_is_refused_before_anything_is_stored(project, caps
     assert run("import", "call.json") == 2
     assert "redact" in capsys.readouterr().err
     assert not (project / ".voiceregress").exists()
+
+
+def test_the_same_error_is_reported_once_with_its_count(capsys):
+    errors = [f"APIStatusError: quota, request_id={i:04x}, body=You exceeded your quota" for i in range(15)]
+    cli._report(cli.CaseResult("t", errors=errors))
+    out = capsys.readouterr().out
+    assert "could not run x15" in out
+    assert len(out.splitlines()) == 2

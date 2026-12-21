@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
 import traceback
 from collections import Counter
@@ -22,6 +23,7 @@ from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver
 from voiceregress.store.files import FileCallStore, JsonCallSource, StoreError, load_case, save_case
 from voiceregress.store.redact import has_phone, redact
 
+_ID = re.compile(r"\b(request_id|id)=[^,\s]+")  # differs on every attempt, so it would split one error into many
 PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, OSError)
 
 
@@ -149,7 +151,7 @@ def _report(result: CaseResult) -> None:
     models = f"  [{', '.join(sorted(result.models))}]" if result.models else ""
     print(f"{word} {result.test_id}  {result.passed}/{total} passed{models}")
     for label, reasons in (("failed", result.failures), ("could not run", result.errors)):
-        for reason, count in Counter(reasons).most_common():
+        for reason, count in Counter(_ID.sub(r"\1=...", r) for r in reasons).most_common():
             print(f"      {label} x{count}: {reason}")
 
 

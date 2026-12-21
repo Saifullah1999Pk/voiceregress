@@ -1,0 +1,47 @@
+# Research: A core others can trust
+
+## False alarms of every rule (SC-004)
+
+All of order-agent's saved reports, simulated and real, each conversation counted once: 224 usable (515 others hold no
+times or no restaurant lines). The rules, as order-agent would configure them:
+
+```yaml
+- {rule: argument_said, tool: confirm_order, argument: delivery_minutes, unit: minutes}
+- {rule: required_first, name: contact-first, tool: confirm_order, said: ['\[address-|House 12', '\[phone-|0 ?3 ?0 ?0']}
+- {rule: required_first, name: fees-first, tool: plan_order, tools: [set_fees]}
+- {rule: asked_again, name: fee-again, question: '^(?!.*\btotal\b).*delivery fee[^.?!]*\?',
+   answer: 'delivery (fee|charge|price)s?( is| of|:)? (Rs\.?|rupees)?[ -]*\d'}
+- {rule: asked_again, name: total-again, question: "(what is|what's|tell me|get|know) the total[^.?!]*\\?",
+   answer: 'total[^.?!]*\d'}
+- {rule: never_say, name: say-rupees, pattern: '\bPKR\b'}
+```
+
+| Rule | Findings | False alarms | How it was checked |
+| --- | --- | --- | --- |
+| argument_said | 9 | 0 | order-agent's own check refused all 9 (Milestone 1) |
+| contact-first | 120 | 0 | every agent line before each confirmation read for the address |
+| fees-first | 15 | 0 | the order of tool events is a fact; 7 were accepted by an older order-agent |
+| fee-again | 1 | 0 | read: the restaurant had said the fee was Rs 150 |
+| total-again | 7 | 0 | read: each time the restaurant had just said a total (twice garbled) |
+| say-rupees | 11 | 0 | read: the agent said "PKR" every time |
+
+Caveats:
+
+- The patterns were tuned on these same calls. The first wording of `contact-first` had 2 false alarms ("address,
+  it's House 12") and the first `fee-again` 7 of 8 ("the total including the delivery fee?"). A new project should
+  expect to tune its patterns the same way, and count again on calls it did not tune on.
+- In 4 of the 120 `contact-first` findings the agent gave the address in the same reply as the confirmation, within a
+  second. The restaurant had not heard it when the tool ran, so they count, but a reviewer may see them differently.
+- "Real" calls are few: 6 of the 224 were real people.
+
+## Redaction on the saved calls (SC-005)
+
+With phone numbers and one address pattern (`House 12\b[^.?!]*?(Islamabad|F-7/2)`): 147 phone numbers and 156
+addresses replaced, and every rule gave exactly the same findings as without redaction. One address was left: a
+recogniser wrote it as "House 12. Street 4-F7-slash-2. Islamabad", which the pattern does not match.
+
+## The second failure
+
+`contact-first` at 20261218-154424 event 29 and 20261217-123240 event 36: the agent confirmed before giving its address
+and number, although two tool results had told it to give them first. Drafted, verified and approved with the commands
+alone; schema, store and regression did not change for it.
