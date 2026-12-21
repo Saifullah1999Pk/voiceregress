@@ -55,8 +55,8 @@ class ArgumentSaid:
                 fresh = False
                 continue
             fresh = True
-            if not isinstance(event, ToolCallEvent) or event.name != self.tool:
-                continue
+            if not caller or not isinstance(event, ToolCallEvent) or event.name != self.tool:
+                continue  # with no caller line at all, the record cannot show what was never said
             number = never_said(event.arguments.get(self.argument), (t.text for t in caller), self.unit)
             if number is None or number in reported:
                 continue

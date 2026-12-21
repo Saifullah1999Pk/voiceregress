@@ -119,3 +119,8 @@ def test_tool_checks():
     never = case({"check": "tool_not_called", "tool": "confirm"})
     assert judge(never, called("other")) == []
     assert judge(never, called("confirm")) != []
+
+
+def test_a_record_without_the_callers_lines_accuses_nobody(call_data):
+    call_data["events"] = [e for e in call_data["events"] if e.get("speaker") != "caller"]
+    assert ArgumentSaid("confirm", "minutes").check(parse(CallRecord, call_data)) == []

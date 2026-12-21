@@ -52,6 +52,8 @@ def _check(config: Config, args: argparse.Namespace) -> int:
     findings = _findings(config, call)
     print(f"{call.call_id}: {len(findings)} finding{'' if len(findings) == 1 else 's'}")
     lines = {e.seq: f"{e.speaker}: {e.text}" for e in call.events if isinstance(e, TurnEvent)}
+    if not any(line.startswith("caller: ") for line in lines.values()):
+        print("  the record has no caller lines, so little can be checked")
     for number, finding in enumerate(findings, 1):
         print(f"{number}. [{finding.rule}] event {finding.event_seq}: {finding.message}")
         for seq in finding.evidence:

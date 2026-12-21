@@ -1,0 +1,77 @@
+# voiceregress
+
+Turn a voice agent's real failed calls into regression tests.
+
+When a voice agent gets a real call wrong, someone fixes the prompt and tries a few calls by hand. Nothing keeps the
+mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
+and makes a test that replays that moment against your agent.
+
+`voiceregress` is a working name. This is an early version: transcript replay on LiveKit Agents, one rule.
+
+## How it works
+
+1. **Import** a recorded call (`schemas/call-record-v1.json`).
+2. **Check** it. Rules are plain code; you name your own tools in the configuration.
+3. **Draft** a test from a finding. It holds the conversation up to the failure, so it runs without the call.
+4. **Verify** that the test fails on what the agent did on the original call. A test that passes there is useless.
+5. **Approve** it. A person's name and a hash of the content go into the file. Any later edit cancels the approval.
+6. **Run** it, as often as you like.
+
+```console
+voiceregress import call.json
+voiceregress check 20261218-154424
+voiceregress draft 20261218-154424 1
+voiceregress verify voice-tests/20261218-154424-25-argument-said.yaml
+voiceregress approve voice-tests/20261218-154424-25-argument-said.yaml --by "Your name"
+voiceregress run --repeat 20 --interval 5
+```
+
+`run` exits with 0 when everything passed, 1 when a test failed, and 2 when a test could not run (provider down, not
+approved, agent could not be built). CI can tell a regression from an outage.
+
+## Setting it up
+
+`voiceregress.yaml`, in your project:
+
+```yaml
+version: 1
+target: my_agent.replay:build
+rules:
+  - rule: argument_said        # the agent gave a tool a number the caller never said
+    tool: confirm_order
+    argument: delivery_minutes
+    unit: minutes              # "half an hour" counts as 30
+```
+
+`target` is a function that builds your agent:
+
+```python
+def build(agent_inputs: dict, started_at: datetime) -> livekit.agents.Agent:
+    return Agent(instructions=..., tools=[...], llm=...)
+```
+
+A replay asks the agent's model for its next step, records the tool calls it asks for, and stops. **Your tools are
+never run**, so no test can place a real order.
+
+A test can also expect `tool_called` (with some of its arguments) or `tool_not_called`.
+
+## What it does not do yet
+
+- Replay the caller's audio, so it cannot show mishearing, interruptions or timing.
+- Record calls. You export them yourself; a recorder for LiveKit comes later.
+- Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
+- Run the agent's own checks on a tool call. It tests what the model asks for.
+- Remove personal data. Read a call before you publish a test made from it.
+
+Not every recorded failure can be replayed. Repeat a new test against the unfixed agent before you trust it: the first
+call tried here never failed again, because its record was incomplete
+([research](specs/001-first-failure/research.md)).
+
+## Development
+
+```console
+uv sync --all-extras
+uv run pytest && uv run mypy && uv run ruff check . && uv run ruff format --check .
+```
+
+Decisions are in [docs/decisions](docs/decisions).
