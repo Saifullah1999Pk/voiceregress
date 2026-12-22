@@ -356,6 +356,19 @@
       },
       "title": "Gaps",
       "type": "array"
+    },
+    "steps_in_order": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "False: within one reply, the agent's words, tool calls and results may not be in the order the model took them, so only a reply's first step can be replayed",
+      "title": "Steps In Order"
     }
   },
   "required": [

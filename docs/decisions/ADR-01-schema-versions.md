@@ -4,7 +4,7 @@
 
 ## Decision
 
-A call record and a test case each carry `schema_version`. A new optional field keeps the version. Any other change raises it, and the new release still reads the previous version. Readers keep unknown fields and warn about them.
+A call record and a test case each carry `schema_version`. A new optional field keeps the version. Any other change raises it, and the new release still reads the previous version. Readers keep unknown fields and warn about them. Since ADR-09, a test with an unknown field is not approved and not run: the field may change what is replayed.
 
 ## Why
 

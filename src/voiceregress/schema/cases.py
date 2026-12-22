@@ -174,11 +174,22 @@ def _check_already_done(steps: list[Step]) -> None:
     if not isinstance(steps[-1], ToolResult):
         raise ValueError("already_done must end with a tool's result")
     calls = [s.id for s in steps if isinstance(s, ToolCall)]
-    results = [s.call_id for s in steps if isinstance(s, ToolResult)]
-    for missing in [c for c in calls if c not in results]:
+    made: set[str] = set()
+    answered: set[str] = set()
+    for step in steps:
+        if isinstance(step, ToolCall):
+            made.add(step.id)
+        elif isinstance(step, ToolResult):
+            if step.call_id in answered:
+                raise ValueError(f"already_done: tool call {step.call_id}: two results")
+            if step.call_id not in made:
+                known = step.call_id in calls
+                raise ValueError(
+                    f"already_done: tool result {step.call_id}: {'result before its call' if known else 'no call'}"
+                )
+            answered.add(step.call_id)
+    for missing in [c for c in calls if c not in answered]:
         raise ValueError(f"already_done: tool call {missing}: no result")
-    for extra in [r for r in results if r not in calls]:
-        raise ValueError(f"already_done: tool result {extra}: no call")
 
 
 def replay_steps(case: TestCase) -> list[Step]:

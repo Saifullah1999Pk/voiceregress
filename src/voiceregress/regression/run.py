@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from voiceregress.evaluation.checks import judge
 from voiceregress.regression.approval import is_approved
+from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.cases import TestCase
 from voiceregress.schema.contracts import CaseResult, Observation, ReplayDriver, Target
 
@@ -28,6 +29,9 @@ async def run_case(
     if not is_approved(case):
         edited = case.approval is not None
         result.errors.append("not approved: it was edited after its approval" if edited else "not approved")
+        return result
+    if unknown := unknown_fields(case):  # a newer release wrote it; this one could replay or judge the wrong thing
+        result.errors.append(f"it has fields this version does not know ({', '.join(unknown)}): upgrade voiceregress")
         return result
     if blockers := driver.blockers(case, target):
         result.errors += blockers

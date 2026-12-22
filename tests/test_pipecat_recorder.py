@@ -200,3 +200,12 @@ async def test_model_specific_messages_are_left_out_quietly(tmp_path):
     await rec.finish()
     loaded = RecordingSource().load(rec.folder)
     assert [e.type for e in loaded.events] == ["turn", "turn"] and loaded.gaps == []
+
+
+async def test_a_pipecat_call_says_its_steps_within_a_reply_may_be_out_of_order(tmp_path):
+    """Pipecat keeps each parallel call as its own message and a reply's words after its calls (review of M6)."""
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, USER, CALLS, *RESULTS, REPLY)
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    assert RecordingSource().load(rec.folder).steps_in_order is False

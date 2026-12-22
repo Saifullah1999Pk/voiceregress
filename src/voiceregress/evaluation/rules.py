@@ -68,7 +68,7 @@ def _just_said(call: CallRecord, seq: int) -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class ArgumentSaid:
-    """The agent gave ``tool`` a number for ``argument`` that the caller had not said."""
+    """The agent gave ``tool`` a number for ``argument`` that neither the caller nor a tool's result had said."""
 
     tool: str
     argument: str
@@ -79,12 +79,15 @@ class ArgumentSaid:
         findings: list[Finding] = []
         reported: set[Decimal] = set()
         caller: list[str] = []
+        told: list[str] = []  # what the agent's tools answered: a number from there is not invented
         for event in call.events:
             if isinstance(event, TurnEvent) and event.speaker == "caller":
                 caller.append(event.text)
+            elif isinstance(event, ToolResultEvent):
+                told.append(event.content)
             if not caller or not isinstance(event, ToolCallEvent) or event.name != self.tool:
                 continue  # with no caller line at all, the record cannot show what was never said
-            number = never_said(event.arguments.get(self.argument), caller, self.unit)
+            number = never_said(event.arguments.get(self.argument), caller + told, self.unit)
             if number is None or number in reported:
                 continue
             reported.add(number)

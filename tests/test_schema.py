@@ -198,3 +198,15 @@ def test_a_replay_feeds_history_then_the_caller_then_what_the_agent_already_did(
     assert steps[:3] == [case.history[0], Turn(speaker="caller", text="One."), Turn(speaker="caller", text="Two.")]
     assert steps[3:] == case.already_done
     assert replay_steps(parse(TestCase, CASE))[-1] == Turn(speaker="caller", text="It’s 1,750 rupees.")
+
+
+@pytest.mark.parametrize(
+    ("done", "message"),
+    [
+        ([DONE[3], DONE[1], DONE[2], DONE[4]], "b: result before its call"),
+        ([*DONE, DONE[4]], "a: two results"),
+    ],
+)
+def test_a_result_must_follow_its_call_once(done, message):
+    with pytest.raises(SchemaError, match=message):
+        parse(TestCase, {**CASE, "already_done": done})

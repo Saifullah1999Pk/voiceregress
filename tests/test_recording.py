@@ -223,3 +223,7 @@ def test_a_callers_wav_is_referenced_with_its_own_rate(folder):
 def test_a_folder_with_no_conversation_says_so(folder):
     path = folder(report=False, events=[], audio=False, framework="pipecat")
     assert any("no conversation" in g for g in RecordingSource().load(path).gaps)
+
+
+def test_a_livekit_call_does_not_say_its_steps_are_out_of_order(folder):
+    assert RecordingSource().load(folder()).steps_in_order is None

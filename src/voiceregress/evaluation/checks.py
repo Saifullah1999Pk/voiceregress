@@ -16,10 +16,13 @@ from voiceregress.schema.cases import (
     HeardCheck,
     HeardNumberCheck,
     NotSaidCheck,
+    Step,
     TestCase,
     ToolCall,
     ToolCalledCheck,
+    ToolResult,
     Turn,
+    replay_steps,
 )
 from voiceregress.schema.contracts import Observation
 
@@ -30,8 +33,15 @@ def judge(case: TestCase, seen: Observation) -> list[str]:
         return _hearing(case, seen.heard)
     if not seen.said.strip() and not seen.tool_calls:
         return ["the agent said nothing and called no tool"]
-    caller = [s.text for s in case.history if isinstance(s, Turn) and s.speaker == "caller"] + case.caller_lines
-    return [reason for expected in case.expect for reason in _judge(expected, seen, caller)]
+    given = [text for step in replay_steps(case) if (text := _given(step)) is not None]
+    return [reason for expected in case.expect for reason in _judge(expected, seen, given)]
+
+
+def _given(step: Step) -> str | None:
+    """Where a number may come from: the caller's lines and the results of the agent's tools."""
+    if isinstance(step, ToolResult):
+        return step.content
+    return step.text if isinstance(step, Turn) and step.speaker == "caller" else None
 
 
 def _hearing(case: TestCase, heard: str) -> list[str]:

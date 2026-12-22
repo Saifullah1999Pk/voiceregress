@@ -228,3 +228,30 @@ def test_two_numbers_said_apart_are_not_heard_as_one():
     case = heard_case({"check": "heard_number", "number": 1450})
     assert judge(case, Observation(heard="fourteen, fifty"))
     assert not judge(case, Observation(heard="karahi for 1,450"))
+
+
+def test_a_number_from_a_tools_result_counts_as_given():
+    from voiceregress.evaluation.checks import judge
+    from voiceregress.schema.cases import TestCase
+    from voiceregress.schema.cases import ToolCall as Call
+    from voiceregress.schema.contracts import Observation
+
+    case = parse(
+        TestCase,
+        {
+            "schema_version": 1,
+            "test_id": "t",
+            "mode": "transcript",
+            "origin": {"call_id": "c", "rule": "argument_said", "event_seq": 9},
+            "started_at": "2026-12-18T15:44:24+05:00",
+            "caller_lines": ["When will it come?"],
+            "already_done": [
+                {"type": "tool_call", "id": "e", "name": "eta", "arguments": {}},
+                {"type": "tool_result", "call_id": "e", "ok": True, "content": "Delivery takes 45 minutes."},
+            ],
+            "expect": [{"check": "argument_said", "tool": "confirm", "argument": "minutes", "unit": "minutes"}],
+        },
+    )
+    seen = Observation(tool_calls=(Call(id="c", name="confirm", arguments={"minutes": 45}),))
+    assert judge(case, seen) == []
+    assert judge(case, Observation(tool_calls=(Call(id="c", name="confirm", arguments={"minutes": 50}),))) != []

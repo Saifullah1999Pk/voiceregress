@@ -76,6 +76,11 @@ class CallRecord(Model):
     agent_inputs: dict[str, Any] = Field(default={}, description="What the agent was started with; not read here")
     outcome: Outcome | None = None
     gaps: list[str] = Field(default=[], description="What is known to be missing from this record")
+    steps_in_order: bool | None = Field(
+        default=None,
+        description="False: within one reply, the agent's words, tool calls and results may not be in the order the "
+        "model took them, so only a reply's first step can be replayed",
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:

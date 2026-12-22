@@ -49,7 +49,7 @@ version: 1
 driver: livekit                # or pipecat
 target: my_agent.replay:build
 rules:
-  - rule: argument_said        # the agent gave a tool a number the caller never said
+  - rule: argument_said        # a number given to a tool that neither the caller nor a tool's result said
     tool: confirm_order
     argument: delivery_minutes
     unit: minutes              # "half an hour" counts as 30
@@ -82,7 +82,9 @@ never run**, so no test can place a real order.
 
 When the failure came after one of the agent's tool calls returned, in the same reply, the test also keeps what the
 agent had already done (`already_done`: its words, tool calls and their recorded results) and judges the step after
-them ([ADR-09](docs/decisions/ADR-09-later-step.md)).
+them ([ADR-09](docs/decisions/ADR-09-later-step.md)). Such a test needs voiceregress 0.2 or later: 0.1.0 does not
+know `already_done`, and would replay the first step instead. From 0.2, a test with a field the release does not know
+is neither approved nor run.
 
 A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called` and
 `not_said`.
@@ -181,6 +183,8 @@ read a call before you publish a test made from it.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay audio on Pipecat.
+- Replay a later step of a reply recorded on Pipecat. Pipecat keeps a reply's parallel tool calls as separate messages
+  and its words after them, so the order of the steps is not known; `draft` refuses those.
 - See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
   logs a warning), so a `tool_not_called` test can pass on it.
 - Run the agent's own checks on a tool call. It tests what the model asks for.

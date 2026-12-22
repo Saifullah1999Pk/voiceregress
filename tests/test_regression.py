@@ -8,7 +8,7 @@ from voiceregress.regression.draft import DraftError, draft, recorded_response
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import parse
 from voiceregress.schema.calls import CallRecord
-from voiceregress.schema.cases import TestCase
+from voiceregress.schema.cases import Approval, TestCase, content_hash
 from voiceregress.schema.contracts import CaseResult, Observation
 
 NOW = datetime(2026, 12, 21, 10, tzinfo=UTC)
@@ -314,3 +314,37 @@ def test_an_audio_draft_holds_what_was_said_and_what_must_be_heard(call):
     assert verify(call, case)  # the call heard 1,750
     with pytest.raises(DraftError, match="what must be heard"):
         draft_audio(call, 5, said="x", heard=None, number=None, clip=clip)
+
+
+def test_a_later_step_is_refused_when_the_record_cannot_order_its_steps(call_data):
+    call_data["steps_in_order"] = False
+    call = _later_step(call_data, LOOK_UP, FOUND)
+    with pytest.raises(DraftError, match="order"):
+        draft(call, RULE.check(call)[0])
+    del call_data["events"][5:7]
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    first = parse(CallRecord, call_data)
+    assert draft(first, RULE.check(first)[0]).already_done is None  # a first step drafts as before
+
+
+def test_a_number_a_tool_gave_the_agent_is_not_invented(call_data):
+    told = {**FOUND, "content": "Delivery takes 45 minutes."}
+    call = _later_step(call_data, LOOK_UP, told)
+    assert RULE.check(call) == []
+
+
+def test_a_test_with_a_field_this_version_does_not_know_is_not_approved(call, case):
+    newer = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "replay_from": 3})
+    with pytest.raises(ApprovalError, match="replay_from"):
+        approve(call, newer, "Saif", NOW)
+
+
+async def test_a_test_with_a_field_this_version_does_not_know_does_not_run(call, case):
+    newer = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "replay_from": 3})
+    newer.approval = Approval(by="a newer release", at=NOW, content_hash=content_hash(newer))
+    assert is_approved(newer)
+    driver = FakeDriver(ASKS)
+    result = await run(newer, driver)
+    assert driver.runs == 0
+    assert any("replay_from" in e for e in result.errors)

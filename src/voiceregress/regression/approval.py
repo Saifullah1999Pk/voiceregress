@@ -32,8 +32,8 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
 
 
 def approve(call: CallRecord, case: TestCase, by: str, at: datetime, *, listened: bool = False) -> TestCase:
-    if unknown := [name for expected in case.expect for name in unknown_fields(expected)]:
-        raise ApprovalError(f"an expectation has a field this version does not know: {', '.join(unknown)}")
+    if unknown := unknown_fields(case):
+        raise ApprovalError(f"the test has a field this version does not know: {', '.join(unknown)}")
     if not verify(call, case):
         raise ApprovalError("the test passes on the original call, so it does not detect the problem")
     if not by.strip():

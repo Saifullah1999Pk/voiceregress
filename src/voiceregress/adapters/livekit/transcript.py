@@ -127,18 +127,23 @@ def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
     ctx.add_message(role="system", content=str(agent.instructions))
     ctx.items += agent.chat_ctx.copy().items
     names: dict[str, str] = {}
+    group = ""
     for step in replay_steps(case):
         if isinstance(step, Turn):
             ctx.add_message(role="user" if step.speaker == "caller" else "assistant", content=step.text)
         elif isinstance(step, ToolCall):
             names[step.id] = step.name
-            ctx.items.append(llm.FunctionCall(call_id=step.id, name=step.name, arguments=json.dumps(step.arguments)))
+            group = group or f"step-{step.id}"  # calls made together are one step of the model's
+            arguments = json.dumps(step.arguments)
+            ctx.items.append(llm.FunctionCall(call_id=step.id, name=step.name, arguments=arguments, group_id=group))
+            continue
         else:
             # A refusal is an answer the agent reads, not a crashed tool, so is_error stays False.
             name = names.get(step.call_id, "")
             ctx.items.append(
                 llm.FunctionCallOutput(call_id=step.call_id, name=name, output=step.content, is_error=False)
             )
+        group = ""
     return ctx
 
 

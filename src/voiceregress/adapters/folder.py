@@ -246,5 +246,7 @@ class RecordingSource:
                 "audio": audio,
                 "agent_inputs": meta.agent_inputs,
                 "gaps": gaps,
+                # Pipecat keeps each of a reply's parallel calls as its own message, and the reply's words after them.
+                "steps_in_order": False if meta.framework == "pipecat" else None,
             },
         )

@@ -36,3 +36,19 @@ caller line with none kept. Pipecat's Gemini adapter already sends Google's plac
 on unsigned calls (1.17 and 1.19); LiveKit's Google plugin sends only the signatures it keeps by call id, so the LiveKit
 driver adds the placeholder there for the calls in `already_done` (earlier turns are sent as before). Checked offline on
 LiveKit's real Google plugin: the three calls go out with the placeholder.
+
+## Independent review
+
+2 important, 4 minor, each confirmed with a probe (scratchpad `review006/`). Fixed test-first:
+
+| Finding | Fix |
+| --- | --- |
+| Pipecat recordings do not keep a reply's step order (parallel calls as separate messages; words after the calls), so later steps were drafted from things that never happened | `CallRecord.steps_in_order` (false for Pipecat folders); `draft` refuses a later step from such a record; README limit |
+| 0.1.0 keeps `already_done` as an unknown field, the hash still matches, and it replays the first step | from 0.2 a test with an unknown field is neither approved nor run (ADR-01, ADR-09); version 0.2.0; README |
+| LiveKit context split parallel calls into separate steps | consecutive calls share a `group_id` |
+| The signature workaround relies on a private store and can fail quietly | documented in ADR-09: it can only make a test not run, never pass wrongly |
+| `already_done` accepted a result before its call, and two results | refused |
+| `argument_said` took a number from a tool's result as invented | the rule and the check count tool results as given |
+
+After the fixes: the 224 conversations give the same 163 findings, all drafted and verified; the ten tests on disk keep
+their hashes; 343 tests pass.

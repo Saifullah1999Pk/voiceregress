@@ -67,6 +67,11 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
         raise DraftError(
             f"the result of {', '.join(late)} came after the caller had spoken; that cannot be replayed yet"
         )
+    if done and call.steps_in_order is False:
+        raise DraftError(
+            "the failure came after a tool's result, and this recording does not keep the order of the agent's steps "
+            "within a reply, so the step cannot be replayed"
+        )
     if waiting := [e.name for e in done if isinstance(e, ToolCallEvent) and e.id not in answered]:
         raise DraftError(f"{', '.join(waiting)} had no result yet when the agent went on; that step cannot be replayed")
     first = start

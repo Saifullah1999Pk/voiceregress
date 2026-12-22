@@ -220,3 +220,19 @@ async def test_calls_in_the_replayed_turn_carry_googles_placeholder_signature(ca
     first = FakeGemini(calls('{"minutes": 45}'))
     await TranscriptDriver().run(case, target(first))
     assert first._thought_signatures == {"q2": b"real"}  # earlier turns are sent as before
+
+
+async def test_calls_made_together_stay_one_step(case):
+    done = [
+        {"type": "tool_call", "id": "b1", "name": "quote", "arguments": {}},
+        {"type": "tool_call", "id": "b2", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "b1", "ok": True, "content": "a"},
+        {"type": "tool_result", "call_id": "b2", "ok": True, "content": "b"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    b1, b2 = model.asked.items[-4:-2]
+    alone = next(i for i in model.asked.items if i.type == "function_call")  # the history's one call
+    assert b1.group_id is not None and b1.group_id == b2.group_id
+    assert alone.group_id != b1.group_id
