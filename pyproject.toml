@@ -1,8 +1,9 @@
 [project]
 name = "voiceregress"
-version = "0.0.1"
+version = "0.1.0"
 description = "Turn a voice agent's real failed calls into regression tests"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = ["pydantic>=2.9", "pyyaml>=6"]
 
