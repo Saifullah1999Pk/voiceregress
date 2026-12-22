@@ -51,6 +51,7 @@ def test_the_whole_path_from_a_call_to_a_passing_test(project, capsys):
     assert run("check", "call-1") == 0
     out = capsys.readouterr().out
     assert "1 finding" in out
+    assert "replay: transcript yes; audio no (no caller audio)" in out
     assert "It’s 1,750 rupees." in out
     assert run("draft", "call-1", "1") == 0
     assert (project / TEST).exists()

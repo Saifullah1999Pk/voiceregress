@@ -28,6 +28,20 @@
           "minimum": 0,
           "title": "Start Offset Ms",
           "type": "integer"
+        },
+        "track": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The channel in a file that holds several",
+          "title": "Track"
         }
       },
       "required": [
@@ -233,6 +247,19 @@
           "default": null,
           "description": "What transcribed a caller's turn",
           "title": "Recogniser"
+        },
+        "interrupted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The line was cut off before it was finished",
+          "title": "Interrupted"
         }
       },
       "required": [

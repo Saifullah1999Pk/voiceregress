@@ -15,6 +15,7 @@ from pathlib import Path
 from voiceregress.cli.config import Config, ConfigError, load_config, load_target
 from voiceregress.regression.approval import ApprovalError, approve, verify
 from voiceregress.regression.draft import DraftError, draft
+from voiceregress.regression.modes import describe, replay_modes
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
 from voiceregress.schema.calls import CallRecord, Event, ToolCallEvent, TurnEvent
@@ -56,6 +57,7 @@ def _import(config: Config, args: argparse.Namespace) -> int:
         print("warning: the call id looks like it holds a phone number; it was kept", file=sys.stderr)
     FileCallStore(config.store).put(call)
     print(f"Imported {call.call_id}: {len(call.events)} events")
+    print(f"  replay: {describe(replay_modes(call))}")
     for gap in call.gaps:
         print(f"  known gap: {gap}")
     return 0
@@ -77,6 +79,7 @@ def _check(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
     findings = _findings(config, call)
     print(f"{call.call_id}: {len(findings)} finding{'' if len(findings) == 1 else 's'}")
+    print(f"  replay: {describe(replay_modes(call))}")
     lines = {e.seq: _describe(e) for e in call.events}
     if not any(isinstance(e, TurnEvent) and e.speaker == "caller" for e in call.events):
         print("  the record has no caller lines, so little can be checked")

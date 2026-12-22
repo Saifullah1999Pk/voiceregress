@@ -29,6 +29,7 @@ class TurnEvent(CallEvent):
     speaker: Speaker
     text: str
     recogniser: str | None = Field(default=None, description="What transcribed a caller's turn")
+    interrupted: bool | None = Field(default=None, description="The line was cut off before it was finished")
 
 
 class ToolCallEvent(CallEvent):
@@ -54,6 +55,7 @@ class AudioRef(Model):
     sha256: str
     sample_rate: int = Field(gt=0)
     start_offset_ms: int = Field(ge=0)
+    track: int | None = Field(default=None, ge=0, description="The channel in a file that holds several")
 
 
 class Outcome(Model):
