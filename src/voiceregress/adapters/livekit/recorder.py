@@ -10,6 +10,7 @@ option would also send the audio to LiveKit Cloud. Any error is logged and writt
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -59,10 +60,8 @@ class _Recorder:
     def error(self, where: str, exc: BaseException) -> None:
         logger.warning(f"voiceregress recorder: {where}: {type(exc).__name__}: {exc}")
         self.meta["errors"].append(f"{where}: {type(exc).__name__}: {exc}"[:300])
-        try:
+        with contextlib.suppress(Exception):
             self._write_meta()
-        except Exception:
-            pass
 
     def write(self, items: Iterable[Any]) -> None:
         with (self.folder / "events.jsonl").open("a", encoding="utf-8") as file:
