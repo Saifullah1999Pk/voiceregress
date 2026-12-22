@@ -8,4 +8,4 @@ Each task: write the tests, see them fail, write the code, see everything pass, 
 - [x] T004 [US2] `AudioDriver` (LiveKit) and `recogniser` in the configuration; `run` reports each mode apart (SC-002)
 - [x] T005 In order-agent: `build_stt` in the replay target
 - [x] T006 [LIVE] The 18 December clip: 10 runs on 67bc25c~1, 10 on feat/voiceregress (SC-001); the test for Saif to approve, in `first-voice-test/voice-tests/`
-- [ ] T007 README, review, findings fixed
+- [x] T007 README, review, findings fixed
