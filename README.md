@@ -6,8 +6,9 @@ When a voice agent gets a real call wrong, someone fixes the prompt and tries a 
 mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
 and makes a test that replays that moment against your agent.
 
-`voiceregress` is a working name. This is an early version: transcript and audio replay on LiveKit Agents, a recorder for LiveKit calls, four kinds
-of rule.
+`voiceregress` is a working name. This is an early version: transcript replay on LiveKit Agents and Pipecat, audio
+replay on LiveKit, recorders for both, four kinds of rule. To plug in your own agent, read
+[docs/new-agent.md](docs/new-agent.md) and the small example in [examples/clinic](examples/clinic).
 
 ## How it works
 
@@ -37,6 +38,7 @@ approved, agent could not be built). CI can tell a regression from an outage.
 
 ```yaml
 version: 1
+driver: livekit                # or pipecat
 target: my_agent.replay:build
 rules:
   - rule: argument_said        # the agent gave a tool a number the caller never said
@@ -64,13 +66,16 @@ def build(agent_inputs: dict, started_at: datetime) -> livekit.agents.Agent:
     return Agent(instructions=..., tools=[...], llm=...)
 ```
 
+On Pipecat, `target` returns `ReplayAgent(llm=..., context=...)`: a new model service and the `LLMContext` a call
+starts with ([guide](docs/new-agent.md)).
+
 A replay asks the agent's model for its next step, records the tool calls it asks for, and stops. **Your tools are
 never run**, so no test can place a real order.
 
 A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called` and
 `not_said`.
 
-## Recording calls (LiveKit)
+## Recording calls
 
 Start the recorder right after `session.start(...)` and before the agent says anything, in your entrypoint:
 
@@ -93,6 +98,16 @@ the `livekit` extra; importing a folder does not.
 - A session with no audio input or output is recorded without audio.
 - A folder holds the call as it happened, with real numbers and voices. Keep `recordings/` out of git: redaction
   happens on `import`.
+
+On Pipecat, add the recorder as an observer; it sees every frame without being in the pipeline:
+
+```python
+from voiceregress.adapters.pipecat.recorder import CallRecorder
+
+task = PipelineTask(pipeline, observers=[CallRecorder(Path("recordings"), agent_name="my-agent", agent_inputs={...})])
+```
+
+It writes the same kind of folder (the model's context as it grows, and the caller's audio), so `import` reads both.
 
 `import` and `check` say how a call can be replayed: `transcript` needs the caller's lines, `audio` needs the caller's
 audio.
@@ -152,7 +167,8 @@ read a call before you publish a test made from it.
 
 - Show interruptions or timing: an audio test plays one clip into the recogniser and judges the words.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
-- Record calls from frameworks other than LiveKit. You export those yourself.
+- Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
+- Replay audio on Pipecat.
 - Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
