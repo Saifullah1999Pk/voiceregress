@@ -22,7 +22,7 @@ from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
 from voiceregress.schema.calls import CallRecord, Event, ToolCallEvent, TurnEvent
 from voiceregress.schema.cases import AudioClip, TestCase
-from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver
+from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver, Target
 from voiceregress.store.audio import Audio, AudioError, cut, read_wav, wav_bytes
 from voiceregress.store.files import FileCallStore, JsonCallSource, StoreError, load_case, save_case
 from voiceregress.store.redact import has_phone, redact
@@ -31,11 +31,18 @@ _ID = re.compile(r"\b(request_id|id)=[^,\s]+")  # differs on every attempt, so i
 PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, AudioError, OSError)
 
 
-def build_driver(config: Config) -> ReplayDriver:
+MODES = ("transcript", "audio")
+
+
+def build_driver(config: Config, mode: str, folders: dict[str, Path]) -> ReplayDriver:
+    """``folders``: where each test's file is, for the clips of audio tests."""
     try:
+        from voiceregress.adapters.livekit.audio import AudioDriver
         from voiceregress.adapters.livekit.transcript import TranscriptDriver
     except ImportError as exc:
         raise ConfigError(f"the livekit driver needs: pip install 'voiceregress[livekit]' ({exc})") from exc
+    if mode == "audio":
+        return AudioDriver(folders, timeout=config.timeout)
     return TranscriptDriver(timeout=config.timeout)
 
 
@@ -184,23 +191,41 @@ def _run(config: Config, args: argparse.Namespace) -> int:
     if not paths:
         raise ConfigError(f"there are no tests in {config.tests}")
     cases: list[TestCase] = []
+    folders: dict[str, Path] = {}
     unread: list[CaseResult] = []
     for path in paths:
         if args.tests and not path.exists():
             raise ConfigError(f"no test file {path}")
         try:
             cases.append(_load_test(path))
+            folders[cases[-1].test_id] = path.parent
         except SchemaError as exc:  # the other tests still run: one of them may have found a failure
             unread.append(CaseResult(path.name, errors=[str(exc)]))
-    target, driver = load_target(config), build_driver(config)
+    options = {"repeat": args.repeat, "interval": args.interval, "retries": args.retries}
 
-    async def replay() -> list[CaseResult]:
-        options = {"repeat": args.repeat, "interval": args.interval, "retries": args.retries}
-        return [await run_case(case, driver, target, **options) for case in cases]
+    async def replay(group: list[TestCase], driver: ReplayDriver, target: Target) -> list[CaseResult]:
+        return [await run_case(case, driver, target, **options) for case in group]
 
-    results = unread + asyncio.run(replay())
-    for result in results:
+    for result in unread:
         _report(result)
+    results = list(unread)
+    for mode in MODES:  # each mode's results apart: one never stands in for the other (ADR-08)
+        group = [case for case in cases if case.mode == mode]
+        if not group:
+            continue
+        print(f"{mode} tests")
+        try:
+            target = load_target(config, "target" if mode == "transcript" else "recogniser")
+            done = asyncio.run(replay(group, build_driver(config, mode, folders), target))
+        except ConfigError as exc:
+            if mode == "transcript":
+                raise
+            done = [CaseResult(case.test_id, errors=[str(exc)]) for case in group]
+        for result in done:
+            _report(result)
+        passed = sum(1 for r in done if r.passed and not r.failures and not r.errors)
+        print(f"  {passed} of {len(done)} passed")
+        results += done
     return exit_code(results)
 
 

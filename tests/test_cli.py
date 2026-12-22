@@ -25,6 +25,17 @@ class FakeDriver:
         return self.said
 
 
+class FakeAudio:
+    mode = "audio"
+    heard = Observation(heard="It's 1,450 rupees.", model="fake-nova")
+
+    def blockers(self, case, target):
+        return []
+
+    async def run(self, case, target):
+        return self.heard
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch, call_data):
     module = f"agent_{tmp_path.name.replace('-', '_')}"
@@ -33,7 +44,8 @@ def project(tmp_path, monkeypatch, call_data):
     (tmp_path / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setattr(cli, "build_driver", lambda config: FakeDriver())
+    drivers = {"transcript": FakeDriver, "audio": FakeAudio}
+    monkeypatch.setattr(cli, "build_driver", lambda config, mode, folders: drivers[mode]())
     return tmp_path
 
 
@@ -169,7 +181,7 @@ def test_the_configured_timeout_reaches_the_driver(project):
 
     text = (project / "voiceregress.yaml").read_text(encoding="utf-8")
     (project / "voiceregress.yaml").write_text(text + "timeout: 7\n", encoding="utf-8")
-    assert REAL_DRIVER(load_config(project / "voiceregress.yaml"))._timeout == 7
+    assert REAL_DRIVER(load_config(project / "voiceregress.yaml"), "transcript", {})._timeout == 7
 
 
 def configure(project, extra):
@@ -272,3 +284,46 @@ def test_an_audio_draft_needs_the_callers_audio(project, capsys):
     capsys.readouterr()
     assert run("draft-audio", "call-1", "5", "--said", "x", "--heard", "x") == 2
     assert "--audio" in capsys.readouterr().err
+
+
+def audio_project(project, capsys, recogniser=True):
+    import wave
+    from array import array
+
+    with wave.open(str(project / "call.wav"), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(16000)
+        out.writeframes(array("h", [7] * 32000).tobytes())
+    if recogniser:
+        config = project / "voiceregress.yaml"
+        target = config.read_text(encoding="utf-8").split("target: ")[1].split()[0]
+        config.write_text(config.read_text(encoding="utf-8") + f"recogniser: {target}\n", encoding="utf-8")
+    audio = ["draft-audio", "call-1", "5", "--said", "It's 1,450 rupees.", "--number", "1450", "--audio", "call.wav"]
+    for step in (["import", "call.json"], ["draft", "call-1", "1"], ["approve", TEST, "--by", "S"], audio):
+        assert run(*step) == 0
+    assert run("approve", "voice-tests/call-1-5-heard.yaml", "--by", "S", "--listened") == 0
+    capsys.readouterr()
+
+
+def test_transcript_and_audio_results_are_reported_apart(project, capsys):
+    audio_project(project, capsys)
+    assert run("run", "--repeat", "2") == 0
+    out = capsys.readouterr().out
+    transcript, audio = out.split("audio tests")
+    assert "transcript tests" in transcript and "call-1-6-argument-said-minutes" in transcript
+    assert "1 of 1 passed" in transcript
+    assert "call-1-5-heard  2/2 passed  [fake-nova]" in audio and "1 of 1 passed" in audio
+
+
+def test_an_audio_test_without_a_recogniser_cannot_run_and_the_others_still_do(project, capsys):
+    audio_project(project, capsys, recogniser=False)
+    assert run("run") == 2
+    out = capsys.readouterr().out
+    assert "PASS  call-1-6-argument-said-minutes" in out
+    assert "recogniser:" in out
+
+
+def test_a_misheard_clip_fails(project, monkeypatch, capsys):
+    audio_project(project, capsys)
+    monkeypatch.setattr(FakeAudio, "heard", Observation(heard="Could I For 14, 15?"))
+    assert run("run") == 1
+    assert "does not hold the number 1450" in capsys.readouterr().out

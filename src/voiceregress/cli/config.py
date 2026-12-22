@@ -26,6 +26,9 @@ class _File(Model):
 
     version: Literal[1]
     target: str = Field(pattern=r"^[\w.]+:\w+$", description="package.module:function that builds the agent")
+    recogniser: str | None = Field(
+        default=None, pattern=r"^[\w.]+:\w+$", description="package.module:function that builds the recogniser"
+    )
     driver: Literal["livekit"] = "livekit"
     store: str = ".voiceregress/calls"
     tests: str = "voice-tests"
@@ -38,6 +41,7 @@ class _File(Model):
 class Config:
     folder: Path
     target: str
+    recogniser: str | None
     driver: str
     store: Path
     tests: Path
@@ -62,6 +66,7 @@ def load_config(path: Path) -> Config:
     return Config(
         folder=folder,
         target=file.target,
+        recogniser=file.recogniser,
         driver=file.driver,
         store=folder / file.store,
         tests=folder / file.tests,
@@ -71,15 +76,19 @@ def load_config(path: Path) -> Config:
     )
 
 
-def load_target(config: Config) -> Target:
-    module, _, name = config.target.partition(":")
+def load_target(config: Config, what: str = "target") -> Target:
+    """``what``: the setting naming the function, ``target`` (the agent) or ``recogniser``."""
+    spec = config.target if what == "target" else config.recogniser
+    if spec is None:
+        raise ConfigError(f"voiceregress.yaml names no {what}: add {what}: package.module:function")
+    module, _, name = spec.partition(":")
     if (folder := str(config.folder.resolve())) not in sys.path:
         sys.path.insert(0, folder)  # an agent beside its configuration, as pytest does
     try:
         found = getattr(importlib.import_module(module), name)
     except (Exception, SystemExit) as exc:
-        raise ConfigError(f"target {config.target} could not be loaded: {type(exc).__name__}: {exc}") from exc
+        raise ConfigError(f"{what} {spec} could not be loaded: {type(exc).__name__}: {exc}") from exc
     if not callable(found):
-        raise ConfigError(f"target {config.target} is not a function")
+        raise ConfigError(f"{what} {spec} is not a function")
     target: Target = found
     return target
