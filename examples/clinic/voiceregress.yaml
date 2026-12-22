@@ -1,0 +1,11 @@
+version: 1
+driver: pipecat
+target: clinic_agent:replay
+store: .voiceregress/calls
+tests: voice-tests
+timeout: 45
+rules:
+  - rule: required_first        # booked before checking the time was free
+    name: check-first
+    tool: book_appointment
+    tools: [check_availability]

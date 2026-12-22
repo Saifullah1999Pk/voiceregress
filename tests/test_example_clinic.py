@@ -1,0 +1,65 @@
+"""The clinic example builds without a network: its replay target, its tools and its configuration."""
+
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("pipecat.services.google.llm")
+CLINIC = Path(__file__).parent.parent / "examples" / "clinic"
+
+
+@pytest.fixture
+def clinic(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.syspath_prepend(str(CLINIC))
+    import clinic_agent
+
+    yield clinic_agent
+    sys.modules.pop("clinic_agent", None)
+
+
+def test_the_replay_target_builds_a_pipecat_agent_with_both_tools(clinic):
+    from voiceregress.adapters.pipecat.transcript import ReplayAgent, TranscriptDriver
+
+    agent = clinic.replay({}, datetime(2026, 12, 22, 10, tzinfo=UTC))
+    assert isinstance(agent, ReplayAgent)
+    assert "Tuesday 22 December 2026" in agent.context.get_messages()[0]["content"]
+    case = {"check": "tool_not_called", "tool": "book_appointment"}
+    from voiceregress.schema.base import parse
+    from voiceregress.schema.cases import TestCase
+
+    test = parse(
+        TestCase,
+        {
+            "schema_version": 1,
+            "test_id": "t",
+            "mode": "transcript",
+            "origin": {"call_id": "c", "rule": "check-first", "event_seq": 3},
+            "started_at": "2026-12-22T10:00:00Z",
+            "caller_lines": ["Friday at 3."],
+            "expect": [case],
+        },
+    )
+    assert TranscriptDriver().blockers(test, clinic.replay) == []
+
+
+async def test_its_tools_answer_like_a_clinic(clinic):
+    answers = []
+
+    class Params:
+        arguments = {"day": "Friday"}
+
+        async def result_callback(self, result):
+            answers.append(result)
+
+    await clinic.check_availability(Params())
+    assert answers == [{"day": "friday", "free": ["10:00", "11:30", "16:00"]}]
+
+
+def test_its_configuration_loads():
+    from voiceregress.cli.config import load_config
+
+    config = load_config(CLINIC / "voiceregress.yaml")
+    assert config.driver == "pipecat" and [r.id for r in config.rules] == ["check-first"]
