@@ -62,4 +62,4 @@ def test_its_configuration_loads():
     from voiceregress.cli.config import load_config
 
     config = load_config(CLINIC / "voiceregress.yaml")
-    assert config.driver == "pipecat" and [r.id for r in config.rules] == ["check-first"]
+    assert config.driver == "pipecat" and [r.id for r in config.rules] == ["check-first", "argument_said"]
