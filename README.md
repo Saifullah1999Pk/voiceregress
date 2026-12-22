@@ -80,6 +80,10 @@ starts with ([guide](docs/new-agent.md)).
 A replay asks the agent's model for its next step, records the tool calls it asks for, and stops. **Your tools are
 never run**, so no test can place a real order.
 
+When the failure came after one of the agent's tool calls returned, in the same reply, the test also keeps what the
+agent had already done (`already_done`: its words, tool calls and their recorded results) and judges the step after
+them ([ADR-09](docs/decisions/ADR-09-later-step.md)).
+
 A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called` and
 `not_said`.
 
@@ -179,7 +183,6 @@ read a call before you publish a test made from it.
 - Replay audio on Pipecat.
 - See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
   logs a warning), so a `tool_not_called` test can pass on it.
-- Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 
