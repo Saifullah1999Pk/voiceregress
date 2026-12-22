@@ -157,6 +157,8 @@ class RecordingSource:
             items = _written_during(folder)
             if meta.framework == "livekit" or missing != "no session report":  # only LiveKit writes one
                 gaps.append(f"{missing}: built from what was written during the call")
+        if not items:
+            gaps.append("no conversation was written")
         unreadable = [i for i in items if not _readable(i)]
         items = [i for i in items if _readable(i)]
         if unreadable:

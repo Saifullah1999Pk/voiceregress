@@ -1,7 +1,7 @@
 # Plugging in a new agent
 
 voiceregress needs three things from your project: recorded calls, a function that builds your agent for a replay,
-and rules that name your tools. The clinic example (`examples/clinic/`) does all three in about 150 lines; read it
+and rules that name your tools. The clinic example (`examples/clinic/`) does all three in under 200 lines; read it
 beside this guide.
 
 ## 1. Record calls

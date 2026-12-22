@@ -129,3 +129,24 @@ def test_the_driver_is_chosen_by_the_configuration():
 def test_it_never_runs_in_a_real_event_loop_forever():
     seen = asyncio.run(TranscriptDriver(timeout=0.5).run(CASE, lambda i, s: agent(FakeLLM("hang"))))
     assert seen.error is not None
+
+
+async def test_tool_calls_from_an_extension_are_recorded_and_never_run():
+    """Pipecat 1.19: an extension's calls go past run_function_calls; they must not reach the real tool either."""
+    extensions = pytest.importorskip("pipecat.services.base_llm_extension")
+    if not hasattr(extensions.BaseLLMExtension, "run_function_calls"):
+        pytest.skip("extensions cannot call tools in this Pipecat version (1.17)")
+
+    class Delegate(extensions.BaseLLMExtension):
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if isinstance(frame, LLMContextFrame):
+                calls = [FunctionCallFromLLM("book_appointment", "x1", {"day": "Monday"}, frame.context)]
+                await self.run_function_calls(calls)
+
+    llm = FakeLLM()
+    llm.add_extension(Delegate())
+    seen = await TranscriptDriver(timeout=3).run(CASE, lambda i, s: agent(llm))
+    await asyncio.sleep(0.2)
+    assert llm.ran == []
+    assert "x1" in [c.id for c in seen.tool_calls]

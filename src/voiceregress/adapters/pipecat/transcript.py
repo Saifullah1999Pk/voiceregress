@@ -3,7 +3,8 @@
 The target returns a ``ReplayAgent``: the agent's model service and its starting context (system messages and tools).
 The conversation up to the failure and the caller's next lines are added to that context, and the model takes one
 step in a pipeline of three processors. Pipecat services hand every tool call to ``run_function_calls`` before they
-end their reply; on this copy of the service that method only records the calls, so no tool code runs (ADR-03).
+end their reply; on this copy of the service that method only records the calls, and so do the two later steps an
+extension's calls take in Pipecat 1.19, so no tool code runs (ADR-03).
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ class ReplayAgent:
 
 
 def _reason(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {exc}"
+    return f"{type(exc).__name__}: {exc}"[:300]
 
 
 def _tools(context: LLMContext) -> dict[str, set[str]]:
@@ -94,7 +95,7 @@ class _Errors(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, ErrorFrame) and direction == FrameDirection.UPSTREAM:
-            self.errors.append(str(frame.error))
+            self.errors.append(str(frame.error)[:300])
             self.done.set()
         await self.push_frame(frame, direction)
 
@@ -102,14 +103,18 @@ class _Errors(FrameProcessor):
 class _Reply(FrameProcessor):
     """After the model: its words, until the end of its reply."""
 
-    def __init__(self, done: asyncio.Event) -> None:
+    def __init__(self, done: asyncio.Event, errors: list[str]) -> None:
         super().__init__()
         self.words: list[str] = []
         self.done = done
+        self.errors = errors
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        if isinstance(frame, LLMTextFrame):
+        if isinstance(frame, ErrorFrame):  # no service sends errors downstream today; one that did is still an error
+            self.errors.append(str(frame.error)[:300])
+            self.done.set()
+        elif isinstance(frame, LLMTextFrame):
             self.words.append(frame.text)
         elif isinstance(frame, LLMFullResponseEndFrame):
             self.done.set()
@@ -159,27 +164,37 @@ class TranscriptDriver:
             async def record(function_calls: Sequence[FunctionCallFromLLM]) -> None:
                 asked.extend(function_calls)  # recorded, never run
 
+            async def record_one(item: Any) -> None:
+                asked.append(FunctionCallFromLLM(item.function_name, item.tool_call_id, item.arguments, item.context))
+
             agent.llm.run_function_calls = record
+            if hasattr(agent.llm, "_run_function_calls_past_extensions"):  # Pipecat 1.19: where extensions' calls go
+                agent.llm._run_function_calls_past_extensions = record
+            agent.llm._run_function_call = record_one  # the last step of every path to a tool
             messages: list[Any] = [*agent.context.get_messages(), *_messages(case)]
-            context = LLMContext(messages=messages, tools=agent.context.tools)
+            context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
             errors = _Errors()
-            reply = _Reply(errors.done)
+            reply = _Reply(errors.done, errors.errors)
             task = PipelineTask(Pipeline([errors, agent.llm, reply]))
             runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
             try:
                 await task.queue_frame(LLMContextFrame(context=context))
-                await asyncio.wait_for(errors.done.wait(), self._timeout)
+                try:
+                    await asyncio.wait_for(errors.done.wait(), self._timeout)
+                except TimeoutError:
+                    return Observation(error=f"no answer from the model within {self._timeout:g} s")
             finally:
                 await task.cancel()
                 await asyncio.wait_for(runner, 10)
         except TimeoutError:
-            return Observation(error=f"no answer from the model within {self._timeout:g} s")
+            return Observation(error="the replay's pipeline did not stop within 10 s")
         except Exception as exc:
             return Observation(error=_reason(exc))
         model = getattr(getattr(agent.llm, "_settings", None), "model", None)
         if errors.errors:
             return Observation(error="; ".join(errors.errors), model=model)
+        unique = {c.tool_call_id: c for c in asked}.values()  # a call may be recorded at two of its steps
         calls = tuple(
-            ToolCall(id=c.tool_call_id, name=c.function_name, arguments=dict(c.arguments or {})) for c in asked
+            ToolCall(id=c.tool_call_id, name=c.function_name, arguments=dict(c.arguments or {})) for c in unique
         )
         return Observation(said="".join(reply.words).strip(), tool_calls=calls, model=model)

@@ -48,6 +48,7 @@ async def test_a_pipecat_call_is_imported_whole(tmp_path):
     await show(rec, SYSTEM, USER)
     await show(rec, SYSTEM, USER, CALLS, *RESULTS, REPLY)  # the context grows: only what is new is written
     await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
     call = RecordingSource().load(rec.folder)
     assert [e.type for e in call.events] == [
         "turn",
@@ -79,7 +80,7 @@ async def test_a_trimmed_context_writes_nothing_twice(tmp_path):
     call = RecordingSource().load(rec.folder)
     assert [e.type for e in call.events].count("tool_result") == 2
     assert call.events[-1].text == "Friday at 3 is free."
-    assert any("context" in g for g in call.gaps)
+    assert call.gaps == []  # what was dropped from the context had been written already
 
 
 async def test_the_callers_audio_is_kept(tmp_path):
@@ -129,3 +130,73 @@ async def test_it_records_a_real_pipeline(tmp_path):
     await asyncio.wait_for(PipelineRunner(handle_sigint=False).run(task), 10)
     call = RecordingSource().load(rec.folder)
     assert [e.type for e in call.events] == ["turn", "turn"] and call.gaps == []
+
+
+async def frame(rec, context):
+    await rec.on_push_frame(pushed(LLMContextFrame(context=context)))
+
+
+async def test_the_last_reply_after_the_end_of_the_call_is_kept(tmp_path):
+    """The EndFrame is first pushed at the start of the pipeline while the last reply still drains behind it."""
+    rec = recorder(tmp_path)
+    context = LLMContext(messages=[dict(SYSTEM), dict(USER)])
+    await frame(rec, context)
+    await rec.on_push_frame(pushed(EndFrame()))
+    context.add_message({"role": "assistant", "content": "Goodbye, see you Friday."})  # the aggregator, later
+    await rec.cleanup()  # Pipecat calls it once the pipeline has stopped
+    call = RecordingSource().load(rec.folder)
+    assert call.events[-1].text == "Goodbye, see you Friday." and call.gaps == []
+
+
+async def test_a_tool_result_filled_in_later_is_written_once_with_its_result(tmp_path):
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    result = {"role": "tool", "tool_call_id": "c1", "content": "IN_PROGRESS"}
+    context = LLMContext(messages=[dict(SYSTEM), dict(USER), call, result])
+    await frame(rec, context)
+    result["content"] = '{"free": ["15:00"]}'  # Pipecat settles the placeholder in place
+    context.add_message({"role": "assistant", "content": "15:00 is free."})
+    await frame(rec, context)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    results = [e for e in loaded.events if e.type == "tool_result"]
+    assert [r.content for r in results] == ['{"free": ["15:00"]}'] and loaded.gaps == []
+    assert [e.type for e in loaded.events] == ["turn", "tool_call", "tool_result", "turn"]
+
+
+async def test_a_repeated_yes_after_a_trim_is_kept(tmp_path):
+    rec = recorder(tmp_path)
+    first_yes = {"role": "user", "content": "yes"}
+    context = LLMContext(messages=[dict(SYSTEM), first_yes, {"role": "assistant", "content": "Friday?"}])
+    await frame(rec, context)
+    kept = context.get_messages()[1:]
+    context.set_messages([context.get_messages()[0], kept[1], {"role": "user", "content": "yes"}])  # trimmed
+    await frame(rec, context)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [e.text for e in loaded.events] == ["yes", "Friday?", "yes"]
+
+
+async def test_a_summary_of_the_conversation_is_not_a_caller_line(tmp_path):
+    rec = recorder(tmp_path)
+    reply = {"role": "assistant", "content": "Friday at 16:00 is booked."}
+    context = LLMContext(messages=[dict(SYSTEM), dict(USER), reply])
+    await frame(rec, context)
+    summary = {"role": "user", "content": "Summary: the caller wants Friday at 15:00."}
+    context.set_messages([context.get_messages()[0], summary, reply])  # Pipecat's summariser
+    await frame(rec, context)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert "Summary" not in " ".join(e.text for e in loaded.events if e.type == "turn")
+    assert any("summar" in g for g in loaded.gaps)
+
+
+async def test_model_specific_messages_are_left_out_quietly(tmp_path):
+    from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+
+    rec = recorder(tmp_path)
+    special = LLMSpecificMessage(llm="google", message={"thought_signature": "abc"})
+    await show(rec, SYSTEM, USER, special, REPLY)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [e.type for e in loaded.events] == ["turn", "turn"] and loaded.gaps == []

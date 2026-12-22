@@ -169,6 +169,8 @@ read a call before you publish a test made from it.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay audio on Pipecat.
+- See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
+  logs a warning), so a `tool_not_called` test can pass on it.
 - Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.

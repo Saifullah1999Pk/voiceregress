@@ -1,1 +1,3 @@
 .voiceregress/
+recordings/*
+!recordings/call-20261222-140928/

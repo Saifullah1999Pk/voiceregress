@@ -218,3 +218,8 @@ def test_a_callers_wav_is_referenced_with_its_own_rate(folder):
     (path / "recording.json").write_text(json.dumps({**meta, "audio_started_at": T0 + 2}), encoding="utf-8")
     [ref] = RecordingSource().load(path).audio
     assert (ref.channel, ref.sample_rate, ref.track, ref.start_offset_ms) == ("caller", 16000, None, 2000)
+
+
+def test_a_folder_with_no_conversation_says_so(folder):
+    path = folder(report=False, events=[], audio=False, framework="pipecat")
+    assert any("no conversation" in g for g in RecordingSource().load(path).gaps)

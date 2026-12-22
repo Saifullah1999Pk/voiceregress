@@ -4,9 +4,12 @@
     task = PipelineTask(pipeline, observers=[recorder])
 
 An observer sees every frame without being in the pipeline, so the recorder cannot hold a frame up. Each time the
-model's context passes, the messages not yet written go to ``events.jsonl`` (as the LiveKit recorder writes them);
-the caller's audio goes to ``caller.wav``; the call ends with an ``EndFrame`` or ``CancelFrame`` (or ``finish()``).
-Nothing is uploaded. Any error is logged and written down, never raised into the pipeline.
+model's context passes, the messages it has not seen go to ``events.jsonl`` (as the LiveKit recorder writes them).
+A message is known by the object Pipecat appended, so a trimmed context loses nothing and a line said twice is written
+twice; a message put before ones already written is a rewrite (a summary) and is left out. A tool's result is written
+once it is no longer Pipecat's placeholder. The caller's audio goes to ``caller.wav``. An ``EndFrame`` or
+``CancelFrame`` marks the end; the last reply still drains after it, so the folder is finished when Pipecat cleans
+up the observer (or by ``finish()``). Nothing is uploaded. Any error is logged and written down, never raised.
 """
 
 from __future__ import annotations
@@ -15,7 +18,6 @@ import json
 import logging
 import time
 import wave
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +38,22 @@ def _text(content: Any) -> str:
     return ""
 
 
-def _fingerprint(message: Any) -> str:
-    return json.dumps(message, sort_keys=True, default=str)
+def _async_tool(content: Any) -> dict[str, Any] | None:
+    """Pipecat's message for a tool that runs in the background (``async_tool``): its state and result."""
+    if not isinstance(content, str) or "async_tool" not in content:
+        return None
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) and payload.get("type") == "async_tool" else None
+
+
+def _placeholder(message: dict[str, Any]) -> bool:
+    """A tool's result Pipecat has not filled in yet."""
+    content = message.get("content")
+    started = _async_tool(content)
+    return content == "IN_PROGRESS" or (started is not None and started.get("status") == "running")
 
 
 class CallRecorder(BaseObserver):
@@ -53,8 +69,10 @@ class CallRecorder(BaseObserver):
         super().__init__(observe_every_push=False)  # each frame once, however many processors it passes
         self.folder: Path | None = None
         self._writer: FolderWriter | None = None
-        self._written: Counter[str] = Counter()
-        self._last: list[str] = []
+        self._known: list[Any] = []  # every message seen, kept so that its id is never reused
+        self._known_ids: set[int] = set()
+        self._pending: dict[str, tuple[dict[str, Any], float]] = {}  # tool_call_id: placeholder, when first seen
+        self._context: Any = None
         self._items = 0
         self._wav: wave.Wave_write | None = None
         self._format: tuple[int, int] | None = None
@@ -88,33 +106,36 @@ class CallRecorder(BaseObserver):
         frame = data.frame
         try:
             if isinstance(frame, LLMContextFrame):
-                self._context(frame.context)
+                self._context_frame(frame.context)
             elif isinstance(frame, InputAudioRawFrame):
                 self._audio(frame)
             elif isinstance(frame, EndFrame | CancelFrame):
-                await self.finish()
+                pass  # the call is ending; its last reply still drains behind this frame (see cleanup)
         except Exception as exc:
             self._error(f"recording a {type(frame).__name__}", exc)
 
-    def _item(self, kind: str, **fields: Any) -> dict[str, Any]:
+    def _item(self, kind: str, at: float | None = None, **fields: Any) -> dict[str, Any]:
         self._items += 1
-        return {"id": f"item_{self._items}", "type": kind, "created_at": time.time(), **fields}
+        return {"id": f"item_{self._items}", "type": kind, "created_at": at or time.time(), **fields}
 
-    def _items_of(self, message: Any) -> list[dict[str, Any]]:
-        if not isinstance(message, dict):
-            self._once("a message in a model-specific format was left out")
-            return []
+    def _result(self, call_id: str, output: Any, at: float | None = None) -> dict[str, Any]:
+        text = output if isinstance(output, str) else json.dumps(output, default=str)
+        return self._item("function_call_output", at, call_id=call_id, output=text, is_error=False)
+
+    def _items_of(self, message: dict[str, Any]) -> list[dict[str, Any]]:
         role = message.get("role")
         if role == "tool":
-            output = message.get("content")
-            return [
-                self._item(
-                    "function_call_output",
-                    call_id=str(message.get("tool_call_id")),
-                    output=output if isinstance(output, str) else json.dumps(output, default=str),
-                    is_error=False,
-                )
-            ]
+            call_id = str(message.get("tool_call_id"))
+            if _placeholder(message):
+                self._pending[call_id] = (message, time.time())  # written when Pipecat fills it in
+                return []
+            return [self._result(call_id, message.get("content"))]
+        if (finished := _async_tool(message.get("content"))) is not None:  # a background tool's result, later
+            call_id = str(finished.get("tool_call_id"))
+            if finished.get("status") == "running" or call_id not in self._pending:
+                return []
+            _, at = self._pending.pop(call_id)
+            return [self._result(call_id, finished.get("result"), at)]
         items = []
         if text := _text(message.get("content")).strip():
             items.append(self._item("message", role=role, content=[text]))
@@ -130,22 +151,28 @@ class CallRecorder(BaseObserver):
             )
         return items
 
-    def _context(self, context: Any) -> None:
-        """Writes the messages not written yet: a message seen twice in the context is written twice, once each."""
+    def _context_frame(self, context: Any) -> None:
+        """Writes the messages not seen before, and the tool results Pipecat has filled in since."""
         assert self._writer is not None
+        self._context = context
         messages = list(context.get_messages())
-        prints = [_fingerprint(m) for m in messages]
-        if prints[: len(self._last)] != self._last:
-            self._once("the model's context was changed during the call: messages it dropped are kept as written")
-        self._last = prints
-        seen: Counter[str] = Counter()
-        new = []
-        for message, print_ in zip(messages, prints, strict=True):
-            seen[print_] += 1
-            if seen[print_] > self._written[print_]:
-                self._written[print_] += 1
-                new.append(message)
-        items = [item for message in new for item in self._items_of(message)]
+        last_known = max((i for i, m in enumerate(messages) if id(m) in self._known_ids), default=-1)
+        items: list[dict[str, Any]] = []
+        for i, message in enumerate(messages):
+            if id(message) in self._known_ids:
+                call_id = str(message.get("tool_call_id")) if isinstance(message, dict) else ""
+                if call_id in self._pending and self._pending[call_id][0] is message and not _placeholder(message):
+                    _, at = self._pending.pop(call_id)  # filled in place: written once, where it first appeared
+                    items.append(self._result(call_id, message.get("content"), at))
+                continue
+            self._known.append(message)
+            self._known_ids.add(id(message))
+            if not isinstance(message, dict):
+                continue  # a model's own format (Gemini's thought signatures): not part of the conversation
+            if i < last_known:
+                self._once("the model's context was summarised or rewritten during the call: the rewrite was left out")
+                continue
+            items += self._items_of(message)
         if items:
             self._writer.write(items)
 
@@ -166,10 +193,29 @@ class CallRecorder(BaseObserver):
         if self._wav is not None:
             self._wav.writeframes(frame.audio)  # the header is patched on every write
 
+    def _context_once_more(self) -> None:
+        assert self._writer is not None
+        self._context_frame(self._context)
+        for call_id, (message, at) in self._pending.items():
+            self._once(f"the result of tool call {call_id} never arrived: it is kept as Pipecat's placeholder")
+            self._writer.write([self._result(call_id, message.get("content"), at)])
+        self._pending.clear()
+
+    async def cleanup(self) -> None:
+        """Pipecat calls this once the pipeline has stopped: the last reply is in the context by now."""
+        await super().cleanup()  # type: ignore[no-untyped-call]  # Pipecat's method has no hints
+        await self.finish()
+
     async def finish(self) -> None:
-        """The end of the call: closes the audio and marks the folder finished. Called once; later calls do nothing."""
+        """The end of the call: the context's last messages, then the audio closed and the folder marked finished.
+        Called once; later calls do nothing."""
         if self._writer is None or self._finished:
             return
+        if self._context is not None:
+            try:
+                self._context_once_more()
+            except Exception as exc:
+                self._error("reading the context at the end", exc)
         self._finished = True
         if self._wav is not None:
             try:
