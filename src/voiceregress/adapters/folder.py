@@ -155,7 +155,8 @@ class RecordingSource:
             items: list[Any] = report.get("chat_history", {}).get("items", [])
         else:
             items = _written_during(folder)
-            gaps.append(f"{missing}: built from what was written during the call")
+            if meta.framework == "livekit" or missing != "no session report":  # only LiveKit writes one
+                gaps.append(f"{missing}: built from what was written during the call")
         unreadable = [i for i in items if not _readable(i)]
         items = [i for i in items if _readable(i)]
         if unreadable:
