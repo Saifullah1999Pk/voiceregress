@@ -6,7 +6,8 @@ When a voice agent gets a real call wrong, someone fixes the prompt and tries a 
 mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
 and makes a test that replays that moment against your agent.
 
-`voiceregress` is a working name. This is an early version: transcript replay on LiveKit Agents, a recorder for LiveKit calls, four kinds of rule.
+`voiceregress` is a working name. This is an early version: transcript and audio replay on LiveKit Agents, a recorder for LiveKit calls, four kinds
+of rule.
 
 ## How it works
 
@@ -94,7 +95,39 @@ the `livekit` extra; importing a folder does not.
   happens on `import`.
 
 `import` and `check` say how a call can be replayed: `transcript` needs the caller's lines, `audio` needs the caller's
-audio. Only transcript replay exists so far.
+audio.
+
+## Audio tests: when the agent misheard
+
+A transcript test starts from the words that were heard, so it cannot catch a mishearing. An audio test can: it plays
+the caller's own audio into your agent's recogniser and checks what it hears. It never runs the rest of the agent.
+
+```console
+voiceregress draft-audio 20261218-154424 16 --said "Yeah, the chicken tikka was for 600 rupees." --heard tikka
+voiceregress approve voice-tests/20261218-154424-16-heard.yaml --by "Your name" --listened
+```
+
+`draft-audio` cuts the line from the call's audio (from the event before it to the moment it was heard; `--from-ms`
+and `--to-ms` change that) into `voice-tests/clips/`, and writes the test beside it. `--said` is what the caller really
+said; `--heard` is a pattern that must be heard, `--number` a number. It checks the draft at once against what the call
+heard, at no cost. For a call whose record has no audio, name the file: `--audio call.wav --audio-at-ms 0`.
+
+Listen to the clip before you approve: only a person who heard it can say what was said, so `approve` needs
+`--listened`. A clip is the caller's voice: keep it out of public repositories.
+
+Name the function that builds your recogniser, as your calls use it:
+
+```yaml
+recogniser: my_agent.replay:build_stt   # (agent_inputs, started_at) -> livekit.agents.stt.STT
+```
+
+`run` reports transcript and audio tests apart, each with its own count. A recogniser that fails or does not answer is
+"could not run", not a failed test. LiveKit's free plan allows few recognisers open at once: give `--interval` more
+seconds than a clip takes.
+
+Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on the call, and again in 10 of 10 replays
+with the call's settings and with today's; local Whisper heard it right 10 of 10
+([research](specs/004-audio-replay/research.md)).
 
 ## Personal data
 
@@ -117,7 +150,8 @@ read a call before you publish a test made from it.
 
 ## What it does not do yet
 
-- Replay the caller's audio, so it cannot show mishearing, interruptions or timing.
+- Show interruptions or timing: an audio test plays one clip into the recogniser and judges the words.
+- Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit. You export those yourself.
 - Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
