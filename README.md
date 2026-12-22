@@ -71,12 +71,12 @@ A test expects one or more of `argument_said`, `tool_called` (with some of its a
 
 ## Recording calls (LiveKit)
 
-Start the recorder right after `session.start(...)`, in your entrypoint:
+Start the recorder right after `session.start(...)` and before the agent says anything, in your entrypoint:
 
 ```python
 from voiceregress.adapters.livekit.recorder import record
 
-await session.start(agent=..., room=ctx.room)
+await session.start(agent=..., room=ctx.room, record=False)
 await record(ctx, session, Path("recordings"), agent_name="my-agent", agent_inputs={...}, agent_version="1.4.0")
 ```
 
@@ -85,9 +85,11 @@ it happens; the audio, the caller on the left channel and the agent on the right
 LiveKit's session report when the call ends. `voiceregress import recordings/<folder>` reads it. The recorder needs
 the `livekit` extra; importing a folder does not.
 
-- **Nothing is sent anywhere.** LiveKit's own `record=` option also uploads the audio to LiveKit Cloud; this does not.
+- **Nothing is sent anywhere.** LiveKit's own recording also uploads the audio to LiveKit Cloud, and may be on by
+  your project's setting: `record=False` turns it off.
 - **The recorder never breaks a call.** An error is logged and written into the folder, and `import` lists the record
   as incomplete. If the process stops mid-call, what was said up to then is on disk.
+- A session with no audio input or output is recorded without audio.
 - A folder holds the call as it happened, with real numbers and voices. Keep `recordings/` out of git: redaction
   happens on `import`.
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Iterable
@@ -24,8 +25,17 @@ from livekit.agents import llm
 from livekit.agents.voice.recorder_io import RecorderIO
 
 from voiceregress.adapters.livekit.recording import AUDIO, RECORDER
+from voiceregress.store.redact import has_phone
 
 logger = logging.getLogger("voiceregress.recorder")
+MAX_ERRORS = 20
+
+
+def _write_json(path: Path, value: Any) -> None:
+    """Whole or not at all: a crash while writing leaves the previous file."""
+    part = path.with_name(path.name + ".part")
+    part.write_text(json.dumps(value, indent=2), encoding="utf-8")
+    os.replace(part, path)
 
 
 def _item(item: Any) -> dict[str, Any]:
@@ -35,7 +45,8 @@ def _item(item: Any) -> dict[str, Any]:
 
 
 def _folder_for(root: Path, room: str) -> Path:
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", room).strip("-._") or "call"
+    # rooms for inbound phone calls are named after the caller's number: it must not become the call id
+    name = "call" if has_phone(room) else re.sub(r"[^A-Za-z0-9._-]+", "-", room).strip("-._") or "call"
     stem = f"{name}-{datetime.now(UTC):%Y%m%d-%H%M%S}"
     for n in range(1, 1000):
         folder = root / (stem if n == 1 else f"{stem}-{n}")
@@ -55,13 +66,23 @@ class _Recorder:
         self._write_meta()
 
     def _write_meta(self) -> None:
-        (self.folder / "recording.json").write_text(json.dumps(self.meta, indent=2), encoding="utf-8")
+        _write_json(self.folder / "recording.json", self.meta)
+
+    def note(self, text: str) -> None:
+        """Written down once per kind of error at most, and no more than ``MAX_ERRORS`` in all."""
+        errors: list[str] = self.meta["errors"]
+        if len(errors) < MAX_ERRORS:
+            errors.append(text[:300])
+        elif len(errors) == MAX_ERRORS:
+            errors.append("and more errors after these: see the agent's log")
+        else:
+            return
+        with contextlib.suppress(Exception):
+            self._write_meta()
 
     def error(self, where: str, exc: BaseException) -> None:
         logger.warning(f"voiceregress recorder: {where}: {type(exc).__name__}: {exc}")
-        self.meta["errors"].append(f"{where}: {type(exc).__name__}: {exc}"[:300])
-        with contextlib.suppress(Exception):
-            self._write_meta()
+        self.note(f"{where}: {type(exc).__name__}: {exc}")
 
     def write(self, items: Iterable[Any]) -> None:
         with (self.folder / "events.jsonl").open("a", encoding="utf-8") as file:
@@ -89,8 +110,7 @@ class _Recorder:
             except Exception as exc:
                 self.error("closing the audio", exc)
         try:
-            report = ctx.make_session_report(session).to_dict()
-            (self.folder / "session_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            _write_json(self.folder / "session_report.json", ctx.make_session_report(session).to_dict())
         except Exception as exc:
             self.error("writing the session report", exc)
         self.meta["finished"] = True
@@ -98,6 +118,33 @@ class _Recorder:
             self._write_meta()
         except Exception as exc:
             self.error("finishing", exc)
+
+
+async def _record_audio(recorder: _Recorder, session: Any, path: Path, recorder_io: Any) -> None:
+    try:
+        heard, played = session.input.audio, session.output.audio
+    except Exception as exc:
+        recorder.error("reading the call's audio", exc)
+        return
+    if heard is None or played is None:
+        # as LiveKit itself does: a recorder with nothing after it never reports the end of a reply
+        recorder.note("no audio recorded: the session has no audio input or no audio output")
+        return
+    try:
+        rec = recorder_io(agent_session=session)
+        session.input.audio = rec.record_input(heard)
+        session.output.audio = rec.record_output(played)
+        await rec.start(output_path=path)
+        recorder.audio = rec
+        recorder.meta["audio_started_at"] = rec.recording_started_at
+        recorder._write_meta()  # so the audio is found if the process stops mid-call
+    except Exception as exc:
+        recorder.error("starting the audio", exc)
+        if recorder.audio is None:
+            try:
+                session.input.audio, session.output.audio = heard, played  # the call's audio as it was
+            except Exception as restore:
+                recorder.error("putting the call's audio back", restore)
 
 
 async def record(
@@ -136,16 +183,7 @@ async def record(
     except Exception as exc:
         recorder.error("attaching to the session", exc)
     if audio:
-        heard, played = session.input.audio, session.output.audio
-        try:
-            rec = _recorder_io(agent_session=session)
-            session.input.audio = rec.record_input(heard)
-            session.output.audio = rec.record_output(played)
-            await rec.start(output_path=target / AUDIO)
-            recorder.audio = rec
-        except Exception as exc:
-            session.input.audio, session.output.audio = heard, played  # the call's audio as it was
-            recorder.error("starting the audio", exc)
+        await _record_audio(recorder, session, target / AUDIO, _recorder_io)
 
     async def finish() -> None:
         await recorder.finish(ctx, session)

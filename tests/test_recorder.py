@@ -190,3 +190,75 @@ def test_audio_that_cannot_be_recorded_is_left_as_it_was(tmp_path):
     call = RecordingSource().load(folder)
     assert call.audio == []
     assert any("no encoder" in g for g in call.gaps)
+
+
+class StartedRecorderIO:
+    def __init__(self, agent_session):
+        self.recording_started_at = None
+
+    def record_input(self, audio):
+        return ("recorded", audio)
+
+    def record_output(self, audio):
+        return ("recorded", audio)
+
+    async def start(self, output_path):
+        self.recording_started_at = 1797933501.0
+        output_path.write_bytes(b"OggS")
+
+    async def aclose(self):
+        pass
+
+
+def test_a_session_without_audio_is_left_alone(tmp_path):
+    # the real RecorderIO: wrapping a missing output makes every reply wait for a playout that never comes
+    session = FakeSession()
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a"))
+    assert (session.input.audio, session.output.audio) == (None, None)
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert any("no audio" in e for e in errors)
+
+
+def test_the_audio_is_found_when_the_process_stops_mid_call(tmp_path):
+    session = FakeSession()
+    session.input.audio, session.output.audio = "mic", "speaker"
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", _recorder_io=StartedRecorderIO))
+    call = RecordingSource().load(folder)  # no job.end(): the process stopped
+    assert [a.channel for a in call.audio] == ["caller", "agent"]
+
+
+def test_reading_the_audio_streams_cannot_raise_into_the_call(tmp_path):
+    class Unreadable:
+        @property
+        def audio(self):
+            raise RuntimeError("closed")
+
+        @audio.setter
+        def audio(self, value):
+            raise RuntimeError("closed")
+
+    session = FakeSession()
+    session.input = Unreadable()
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", _recorder_io=StartedRecorderIO))
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert any("closed" in e for e in errors)
+
+
+def test_a_phone_number_in_the_room_name_stays_out_of_the_call_id(tmp_path):
+    from voiceregress.store.redact import has_phone
+
+    session = FakeSession()
+    job = FakeJob(session)
+    job.room.name = "call-_+923001234567_aB3x"  # LiveKit's room names for inbound phone calls
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    assert not has_phone(folder.name)
+    assert "923001234567" not in (folder / "recording.json").read_text(encoding="utf-8")
+
+
+def test_the_errors_written_down_are_capped(tmp_path):
+    session, _, folder = a_call(tmp_path)
+    for _ in range(500):
+        session.emit("conversation_item_added", object())
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert len(errors) <= 21
+    assert "more" in errors[-1]

@@ -163,3 +163,39 @@ def test_the_importer_needs_no_livekit():
         a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
     }
     assert not any(str(name).startswith("livekit") for name in names)
+
+
+@pytest.mark.parametrize("report", ['{"chat_history": {"items": [', "[1, 2]"])
+def test_a_damaged_report_falls_back_to_what_was_written_during_the_call(folder, report):
+    path = folder()
+    (path / "session_report.json").write_text(report, encoding="utf-8")
+    call = RecordingSource().load(path)
+    assert len(call.events) == len(RecordingSource().load(folder()).events)
+    assert any("session report could not be read" in g for g in call.gaps)
+
+
+def test_items_that_cannot_be_read_are_skipped_and_listed(folder):
+    broken = [
+        say("user", "Hello.", 1),
+        item("function_call", 2, name="confirm", arguments="{}"),  # no call_id
+        {"id": "x", "type": "message", "role": "user", "content": ["Later."], "created_at": None},
+        "not an item",
+        say("assistant", "Hi.", 3),
+    ]
+    call = RecordingSource().load(folder(report=False, events=broken))
+    assert [e.text for e in call.events if isinstance(e, TurnEvent)] == ["Hello.", "Later.", "Hi."]
+    assert any("could not be read" in g for g in call.gaps)
+
+
+def test_a_newer_recording_is_refused_by_its_format_name(folder):
+    path = folder()
+    (path / "recording.json").write_text(json.dumps({"recorder": "voiceregress 9", "renamed": 1}), encoding="utf-8")
+    with pytest.raises(SchemaError, match="voiceregress 9"):
+        RecordingSource().load(path)
+
+
+def test_lines_said_before_the_recorder_started_keep_their_place(folder):
+    call = RecordingSource().load(folder(started_at=T0 + 5))
+    offsets = [e.offset_ms for e in call.events]
+    assert offsets == sorted(offsets)
+    assert offsets[0] < offsets[1]
