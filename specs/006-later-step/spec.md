@@ -2,7 +2,7 @@
 
 **Feature Branch**: `006-later-step`
 **Created**: 2026-12-22
-**Status**: Accepted (Milestone 6, after the first release)
+**Status**: Built (Milestone 6, after the first release). SC-001 and SC-003 met; SC-002 not met: the two failures tried do not replay from their reports (research.md)
 **Input**: `draft` refuses a failure that comes after a tool's result in the same reply. On order-agent's 224 saved
 conversations that is 20 of 163 findings, and 4 of the 7 `total-again` ones: the agent asks for a total right after a
 tool told it the total.
