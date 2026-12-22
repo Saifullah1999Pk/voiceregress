@@ -30,6 +30,7 @@ class Observation:
 
     said: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
+    heard: str = ""  # audio replay: what the recogniser heard
     model: str | None = None
     error: str | None = None
 

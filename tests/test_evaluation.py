@@ -179,3 +179,46 @@ def test_arguments_that_could_not_be_read_fail():
 def test_a_value_written_as_text_is_found_in_a_call(call_data):
     call_data["events"][5]["arguments"]["minutes"] = "45 minutes"
     assert len(ArgumentSaid("confirm", "minutes").check(parse(CallRecord, call_data))) == 1
+
+
+def heard_case(*checks):
+    return parse(
+        TestCase,
+        {
+            "schema_version": 1,
+            "test_id": "a",
+            "mode": "audio",
+            "origin": {"call_id": "call-1", "rule": "heard", "event_seq": 5},
+            "started_at": "2026-12-18T15:44:24+05:00",
+            "clip": {"file": "clips/a.wav", "sha256": "ab" * 32, "sample_rate": 16000, "from_ms": 20, "to_ms": 990},
+            "caller_lines": ["We have chicken karahi for 1450."],
+            "expect": list(checks),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("heard", "reasons"),
+    [
+        ("We have chicken karahi for 1,450.", 0),
+        ("We have chicken Karahi for fourteen fifty.", 0),
+        ("Could I For 14, 15?", 2),
+        ("chicken karahi for 14 and 15", 1),
+    ],
+)
+def test_what_was_heard_is_judged(heard, reasons):
+    case = heard_case({"check": "heard", "pattern": "karahi"}, {"check": "heard_number", "number": 1450})
+    assert len(judge(case, Observation(heard=heard))) == reasons
+
+
+def test_a_mishearing_is_reported_with_what_was_heard():
+    case = heard_case({"check": "heard", "pattern": "karahi"}, {"check": "heard_number", "number": 1450})
+    assert judge(case, Observation(heard="Could I For 14, 15?")) == [
+        "heard 'Could I For 14, 15?', which does not match 'karahi'",
+        "heard 'Could I For 14, 15?', which does not hold the number 1450",
+    ]
+
+
+def test_hearing_nothing_fails():
+    case = heard_case({"check": "heard", "pattern": "karahi"})
+    assert judge(case, Observation(heard="  ")) == ["the recogniser heard nothing"]

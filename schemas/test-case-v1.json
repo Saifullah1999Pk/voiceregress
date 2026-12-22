@@ -16,6 +16,19 @@
         "content_hash": {
           "title": "Content Hash",
           "type": "string"
+        },
+        "listened": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Audio tests: the person listened to the clip",
+          "title": "Listened"
         }
       },
       "required": [
@@ -63,6 +76,88 @@
         "argument"
       ],
       "title": "ArgumentSaidCheck",
+      "type": "object"
+    },
+    "AudioClip": {
+      "additionalProperties": true,
+      "description": "The caller's audio for an audio test: a WAV file next to the test, and where it was in the call.",
+      "properties": {
+        "file": {
+          "description": "A WAV file, relative to the test's folder",
+          "pattern": "^[\\w./-]+\\.wav$",
+          "title": "File",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "sample_rate": {
+          "exclusiveMinimum": 0,
+          "title": "Sample Rate",
+          "type": "integer"
+        },
+        "from_ms": {
+          "minimum": 0,
+          "title": "From Ms",
+          "type": "integer"
+        },
+        "to_ms": {
+          "title": "To Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "sha256",
+        "sample_rate",
+        "from_ms",
+        "to_ms"
+      ],
+      "title": "AudioClip",
+      "type": "object"
+    },
+    "HeardCheck": {
+      "additionalProperties": true,
+      "description": "Audio tests: what the recogniser heard matches ``pattern``, a regular expression.",
+      "properties": {
+        "check": {
+          "const": "heard",
+          "default": "heard",
+          "title": "Check",
+          "type": "string"
+        },
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "HeardCheck",
+      "type": "object"
+    },
+    "HeardNumberCheck": {
+      "additionalProperties": true,
+      "description": "Audio tests: the recogniser heard ``number`` (in digits or in words).",
+      "properties": {
+        "check": {
+          "const": "heard_number",
+          "default": "heard_number",
+          "title": "Check",
+          "type": "string"
+        },
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "number"
+      ],
+      "title": "HeardNumberCheck",
       "type": "object"
     },
     "NotSaidCheck": {
@@ -343,6 +438,8 @@
         "discriminator": {
           "mapping": {
             "argument_said": "#/$defs/ArgumentSaidCheck",
+            "heard": "#/$defs/HeardCheck",
+            "heard_number": "#/$defs/HeardNumberCheck",
             "not_said": "#/$defs/NotSaidCheck",
             "tool_called": "#/$defs/ToolCalledCheck",
             "tool_not_called": "#/$defs/ToolNotCalledCheck"
@@ -361,12 +458,30 @@
           },
           {
             "$ref": "#/$defs/NotSaidCheck"
+          },
+          {
+            "$ref": "#/$defs/HeardCheck"
+          },
+          {
+            "$ref": "#/$defs/HeardNumberCheck"
           }
         ]
       },
       "minItems": 1,
       "title": "Expect",
       "type": "array"
+    },
+    "clip": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AudioClip"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Audio tests only"
     },
     "approval": {
       "anyOf": [

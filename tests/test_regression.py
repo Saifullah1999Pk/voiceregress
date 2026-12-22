@@ -227,3 +227,38 @@ async def test_a_test_edited_after_its_approval_is_not_replayed(call, case):
     assert driver.runs == 0
     assert "edited after its approval" in result.errors[0]
     assert exit_code([result]) == 2
+
+
+def audio_test(event_seq=5, number=1450):
+    return parse(
+        TestCase,
+        {
+            "schema_version": 1,
+            "test_id": "call-1-5-heard",
+            "mode": "audio",
+            "origin": {"call_id": "call-1", "rule": "heard", "event_seq": event_seq},
+            "started_at": "2026-12-18T15:44:24+05:00",
+            "clip": {"file": "clips/a.wav", "sha256": "ab" * 32, "sample_rate": 16000, "from_ms": 20, "to_ms": 990},
+            "caller_lines": ["It's 1,450 rupees."],
+            "expect": [{"check": "heard_number", "number": number}],
+        },
+    )
+
+
+def test_an_audio_test_is_verified_on_what_was_heard_on_the_call(call):
+    assert verify(call, audio_test()) == ["heard 'It’s 1,750 rupees.', which does not hold the number 1450"]
+    assert verify(call, audio_test(number=1750)) == []
+
+
+def test_an_audio_test_must_come_from_a_caller_line(call):
+    with pytest.raises(ApprovalError, match="caller"):
+        verify(call, audio_test(event_seq=1))
+
+
+def test_an_audio_test_is_approved_only_by_someone_who_listened(call):
+    at = datetime(2026, 12, 22, tzinfo=UTC)
+    with pytest.raises(ApprovalError, match="listen"):
+        approve(call, audio_test(), "Saif", at)
+    approved = approve(call, audio_test(), "Saif", at, listened=True)
+    assert approved.approval is not None and approved.approval.listened is True
+    assert is_approved(approved)

@@ -16,6 +16,8 @@ from livekit.agents import Agent, APIConnectOptions, llm
 from voiceregress.schema.cases import (
     INVALID_JSON,
     ArgumentSaidCheck,
+    HeardCheck,
+    HeardNumberCheck,
     NotSaidCheck,
     TestCase,
     ToolCall,
@@ -48,7 +50,7 @@ class TranscriptDriver:
         found = [] if isinstance(agent.llm, llm.LLM) else ["the agent has no model (Agent.llm)"]
         # A check on a tool or an argument the agent lost would pass without testing anything.
         for expected in case.expect:
-            if isinstance(expected, NotSaidCheck):
+            if isinstance(expected, NotSaidCheck | HeardCheck | HeardNumberCheck):
                 continue
             if expected.tool not in tools:
                 found.append(f"the agent has no tool named {expected.tool}")

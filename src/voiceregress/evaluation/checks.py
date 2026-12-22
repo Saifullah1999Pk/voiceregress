@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
+from voiceregress.evaluation.numbers import said_numbers
 from voiceregress.evaluation.phrases import found
 from voiceregress.evaluation.rules import argument_numbers, as_number, never_said, unsaid
 from voiceregress.schema.cases import (
     INVALID_JSON,
     ArgumentSaidCheck,
     Expectation,
+    HeardCheck,
+    HeardNumberCheck,
     NotSaidCheck,
     TestCase,
     ToolCall,
@@ -21,13 +25,30 @@ from voiceregress.schema.contracts import Observation
 
 def judge(case: TestCase, seen: Observation) -> list[str]:
     """Why the response fails; empty when it passes."""
+    if case.mode == "audio":
+        return _hearing(case, seen.heard)
     if not seen.said.strip() and not seen.tool_calls:
         return ["the agent said nothing and called no tool"]
     caller = [s.text for s in case.history if isinstance(s, Turn) and s.speaker == "caller"] + case.caller_lines
     return [reason for expected in case.expect for reason in _judge(expected, seen, caller)]
 
 
+def _hearing(case: TestCase, heard: str) -> list[str]:
+    """Audio tests judge what the recogniser heard, nothing the agent did (ADR-08)."""
+    if not heard.strip():
+        return ["the recogniser heard nothing"]
+    reasons = []
+    for expected in case.expect:
+        if isinstance(expected, HeardCheck) and found(expected.pattern, heard) is None:
+            reasons.append(f"heard {heard!r}, which does not match {expected.pattern!r}")
+        elif isinstance(expected, HeardNumberCheck) and Decimal(expected.number) not in said_numbers(heard):
+            reasons.append(f"heard {heard!r}, which does not hold the number {expected.number}")
+    return reasons
+
+
 def _judge(expected: Expectation, seen: Observation, caller: list[str]) -> list[str]:
+    if isinstance(expected, HeardCheck | HeardNumberCheck):  # the schema keeps them out of transcript tests
+        return [f"the check {expected.check} belongs in an audio test"]
     if isinstance(expected, NotSaidCheck):
         words = found(expected.pattern, seen.said)
         return [] if words is None else [f"the agent said {words!r} and must not"]

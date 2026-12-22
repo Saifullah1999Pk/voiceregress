@@ -88,3 +88,64 @@ def test_the_published_json_schemas_are_current():
         assert json.loads((folder / name).read_text(encoding="utf-8")) == schema, (
             f"run: python -m voiceregress.schema.export ({name})"
         )
+
+
+AUDIO: dict[str, Any] = {
+    "schema_version": 1,
+    "test_id": "a",
+    "mode": "audio",
+    "origin": {"call_id": "call-1", "rule": "heard", "event_seq": 4},
+    "started_at": "2026-12-18T15:44:24+05:00",
+    "clip": {"file": "clips/a.wav", "sha256": "ab" * 32, "sample_rate": 16000, "from_ms": 19100, "to_ms": 28900},
+    "caller_lines": ["We have chicken karahi for 1450."],
+    "expect": [{"check": "heard", "pattern": "karahi"}, {"check": "heard_number", "number": 1450}],
+}
+
+
+def test_an_audio_case_survives_a_save_and_reload():
+    case = parse(TestCase, AUDIO)
+    assert parse(TestCase, json.loads(case.model_dump_json())) == case
+    assert case.clip is not None and case.clip.to_ms == 28900
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda d: d.pop("clip"), "clip"),
+        (lambda d: d.update(expect=[{"check": "not_said", "pattern": "as an ai"}]), "not_said"),
+        (lambda d: d["clip"].update(to_ms=19100), "to_ms"),
+        (lambda d: d["clip"].update(file="../a.wav"), "file"),
+        (lambda d: d["clip"].update(file="C:/a.wav"), "file"),
+    ],
+)
+def test_a_bad_audio_case_is_refused(change, message):
+    data = json.loads(json.dumps(AUDIO))
+    change(data)
+    with pytest.raises(SchemaError, match=message):
+        parse(TestCase, data)
+
+
+def test_a_transcript_case_takes_no_clip_and_no_hearing_checks():
+    with pytest.raises(SchemaError, match="clip"):
+        parse(TestCase, {**CASE, "clip": AUDIO["clip"]})
+    with pytest.raises(SchemaError, match="heard"):
+        parse(TestCase, {**CASE, "expect": [{"check": "heard", "pattern": "karahi"}]})
+
+
+def test_a_changed_clip_cancels_the_approval():
+    other = json.loads(json.dumps(AUDIO))
+    other["clip"]["sha256"] = "cd" * 32
+    assert content_hash(parse(TestCase, other)) != content_hash(parse(TestCase, AUDIO))
+
+
+def test_an_approval_says_whether_the_clip_was_heard():
+    approval = {"by": "A", "at": "2026-12-22T10:00:00Z", "content_hash": "x", "listened": True}
+    case = parse(TestCase, {**AUDIO, "approval": approval})
+    assert case.approval is not None and case.approval.listened is True
+    assert content_hash(case) == content_hash(parse(TestCase, AUDIO))
+
+
+def test_an_older_release_refuses_the_hearing_checks_by_name():
+    """ADR-07: the discriminator names the kind it does not know."""
+    with pytest.raises(SchemaError, match="heard_loudly"):
+        parse(TestCase, {**AUDIO, "expect": [{"check": "heard_loudly", "pattern": "x"}]})

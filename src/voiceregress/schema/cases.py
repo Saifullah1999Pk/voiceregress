@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from voiceregress.schema.base import Model, Pattern
 from voiceregress.schema.calls import SafeId, Speaker
@@ -68,9 +68,48 @@ class NotSaidCheck(Model):
     pattern: Pattern
 
 
+class HeardCheck(Model):
+    """Audio tests: what the recogniser heard matches ``pattern``, a regular expression."""
+
+    check: Literal["heard"] = "heard"
+    pattern: Pattern
+
+
+class HeardNumberCheck(Model):
+    """Audio tests: the recogniser heard ``number`` (in digits or in words)."""
+
+    check: Literal["heard_number"] = "heard_number"
+    number: int
+
+
 Expectation = Annotated[
-    ArgumentSaidCheck | ToolCalledCheck | ToolNotCalledCheck | NotSaidCheck, Field(discriminator="check")
+    ArgumentSaidCheck | ToolCalledCheck | ToolNotCalledCheck | NotSaidCheck | HeardCheck | HeardNumberCheck,
+    Field(discriminator="check"),
 ]
+HEARING = ("heard", "heard_number")  # the checks of audio tests; the others judge what the agent did
+
+
+class AudioClip(Model):
+    """The caller's audio for an audio test: a WAV file next to the test, and where it was in the call."""
+
+    file: str = Field(pattern=r"^[\w./-]+\.wav$", description="A WAV file, relative to the test's folder")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    sample_rate: int = Field(gt=0)
+    from_ms: int = Field(ge=0)
+    to_ms: int
+
+    @field_validator("file")
+    @classmethod
+    def _inside_the_folder(cls, file: str) -> str:
+        if file.startswith("/") or ".." in file.split("/"):
+            raise ValueError(f"{file} must be inside the test's folder")
+        return file
+
+    @model_validator(mode="after")
+    def _ends_after_it_starts(self) -> AudioClip:
+        if self.to_ms <= self.from_ms:
+            raise ValueError(f"to_ms ({self.to_ms}) must come after from_ms ({self.from_ms})")
+        return self
 
 
 class Origin(Model):
@@ -83,6 +122,7 @@ class Approval(Model):
     by: str = Field(min_length=1)
     at: AwareDatetime
     content_hash: str
+    listened: bool | None = Field(default=None, description="Audio tests: the person listened to the clip")
 
 
 class TestCase(Model):
@@ -98,7 +138,20 @@ class TestCase(Model):
     history: list[Step] = []
     caller_lines: list[str] = Field(min_length=1, description="What the caller says next; the agent answers all of it")
     expect: list[Expectation] = Field(min_length=1)
+    clip: AudioClip | None = Field(default=None, description="Audio tests only")
     approval: Approval | None = None
+
+    @model_validator(mode="after")
+    def _fits_its_mode(self) -> TestCase:
+        audio = self.mode == "audio"
+        if audio and self.clip is None:
+            raise ValueError("an audio test needs a clip")
+        if not audio and self.clip is not None:
+            raise ValueError("a transcript test takes no clip")
+        for check in self.expect:
+            if (check.check in HEARING) != audio:
+                raise ValueError(f"the check {check.check} does not belong in a {self.mode} test")
+        return self
 
 
 def content_hash(case: TestCase) -> str:
