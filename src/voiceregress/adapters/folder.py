@@ -1,0 +1,247 @@
+"""A recording folder (format "voiceregress 1", written by the LiveKit or the Pipecat recorder) as a call record.
+
+Plain JSON and WAV: no framework and no agent is imported. The conversation is what the model was given, with every
+tool call and result: LiveKit's session report when there is one, otherwise the items written during the call (the
+Pipecat recorder writes only those). Items have LiveKit's chat-item shape. The caller's audio is ``audio.ogg`` (LiveKit:
+48 kHz, the caller on channel 0) or ``caller.wav`` (mono).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import wave
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import ConfigDict
+
+from voiceregress.schema.base import Model, SchemaError, parse
+from voiceregress.schema.calls import CallRecord, SafeId
+from voiceregress.schema.cases import INVALID_JSON
+
+AUDIO = "audio.ogg"
+AUDIO_RATE = 48000  # LiveKit's RecorderIO: Ogg Opus, channel 0 the caller, channel 1 the agent
+CALLER_WAV = "caller.wav"  # the Pipecat recorder: the caller only, 16-bit mono
+RECORDER = "voiceregress 1"  # the folder's format
+
+
+class Recording(Model):
+    """``recording.json``: written when the call starts and again when it ends."""
+
+    model_config = ConfigDict(extra="allow")
+
+    recorder: str
+    framework: str = "livekit"  # folders written before the field came from the LiveKit recorder
+    call_id: SafeId
+    agent_name: str
+    agent_version: str | None = None
+    agent_inputs: dict[str, Any] = {}
+    started_at: float
+    audio_started_at: float | None = None
+    finished: bool = False
+    errors: list[str] = []
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise SchemaError(f"{path.parent.name} is not a recording: it has no {path.name}") from None
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise SchemaError(f"{path.name} is not a JSON file: {exc}") from exc
+
+
+def _written_during(folder: Path) -> list[dict[str, Any]]:
+    items: dict[str, dict[str, Any]] = {}
+    path = folder / "events.jsonl"
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue  # the last line of a call that stopped mid-write
+            if isinstance(item, dict):
+                items.setdefault(str(item.get("id", len(items))), item)
+    return sorted(items.values(), key=_in_order(0.0))
+
+
+def _in_order(start: float) -> Any:
+    """A sort key by time; an item with no time keeps its place after the one before it (sorts are stable)."""
+    last = start
+
+    def key(item: Any) -> float:
+        nonlocal last
+        last = _time(item, last) if isinstance(item, dict) else last
+        return last
+
+    return key
+
+
+def _time(item: dict[str, Any], default: float) -> float:
+    try:
+        return float(item.get("created_at", default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _report(folder: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """LiveKit's report, or why it cannot be used."""
+    path = folder / "session_report.json"
+    if not path.exists():
+        return None, "no session report"
+    try:
+        report = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "the session report could not be read"
+    if not isinstance(report, dict) or not isinstance(report.get("chat_history", {}).get("items", []), list):
+        return None, "the session report could not be read"
+    return report, None
+
+
+def _readable(item: Any) -> bool:
+    """An item the importer can use: tool calls and results need their ids, messages a list of content."""
+    if not isinstance(item, dict):
+        return False
+    kind = item.get("type")
+    if kind == "function_call":
+        return isinstance(item.get("call_id"), str) and isinstance(item.get("name"), str)
+    if kind == "function_call_output":
+        return isinstance(item.get("call_id"), str)
+    if kind == "message":
+        return isinstance(item.get("content", []), list)
+    return True
+
+
+def _ok(output: dict[str, Any]) -> bool:
+    """A tool that raised failed; so did one that answered ``{"ok": false}`` or ``{"success": false}``."""
+    if output.get("is_error"):
+        return False
+    try:
+        content = json.loads(str(output.get("output", "")))
+    except ValueError:
+        return True
+    return not (isinstance(content, dict) and (content.get("ok") is False or content.get("success") is False))
+
+
+def _arguments(text: Any) -> dict[str, Any]:
+    try:
+        value = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        value = None
+    return value if isinstance(value, dict) else {INVALID_JSON: text}
+
+
+def _at(seconds: float) -> datetime:
+    return datetime.fromtimestamp(seconds, UTC)
+
+
+class RecordingSource:
+    """Reads a recording folder. Refuses one it cannot read; lists what is missing in ``gaps``."""
+
+    def load(self, folder: Path) -> CallRecord:
+        raw = _read_json(folder / "recording.json")
+        recorder = raw.get("recorder") if isinstance(raw, dict) else None
+        if recorder != RECORDER:  # before the fields: a newer format may have other ones
+            raise SchemaError(f"recorder: {recorder!r} is not a format this version reads ({RECORDER!r})")
+        meta = parse(Recording, raw)
+        gaps = [f"recorder error: {error}" for error in meta.errors]
+        if not meta.finished:
+            gaps.append("the recorder did not finish: the call may go on after the last event")
+        report, missing = _report(folder)
+        if report is not None:
+            items: list[Any] = report.get("chat_history", {}).get("items", [])
+        else:
+            items = _written_during(folder)
+            gaps.append(f"{missing}: built from what was written during the call")
+        unreadable = [i for i in items if not _readable(i)]
+        items = [i for i in items if _readable(i)]
+        if unreadable:
+            gaps.append(f"{len(unreadable)} conversation item(s) could not be read and were left out")
+        # lines said before the recorder was attached come before its start time: the call starts at the first
+        started = min([meta.started_at, *(_time(i, meta.started_at) for i in items)])
+        ended = meta.started_at
+        if report is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                ended = float(report.get("timestamp", ended))
+        events: list[dict[str, Any]] = []
+        answered = {i.get("call_id") for i in items if i.get("type") == "function_call_output"}
+
+        when = _in_order(started)
+
+        def add(kind: str, item: dict[str, Any], **fields: Any) -> None:
+            offset = max(0, round((when(item) - started) * 1000))
+            events.append({"type": kind, "seq": len(events) + 1, "offset_ms": offset, **fields})
+
+        for item in items:
+            kind = item.get("type")
+            if kind == "message" and item.get("role") in ("user", "assistant"):
+                text = " ".join(part for part in item.get("content", []) if isinstance(part, str))
+                speaker = "caller" if item["role"] == "user" else "agent"
+                add("turn", item, speaker=speaker, text=text, interrupted=bool(item.get("interrupted")) or None)
+            elif kind == "function_call":
+                add(
+                    "tool_call",
+                    item,
+                    id=item["call_id"],
+                    name=item["name"],
+                    arguments=_arguments(item.get("arguments")),
+                )
+                if item["call_id"] not in answered:
+                    gaps.append(f"the tool call {item['name']} ({item['call_id']}) has no result")
+            elif kind == "function_call_output" and any(e.get("id") == item.get("call_id") for e in events):
+                add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=str(item.get("output", "")))
+            ended = max(ended, _time(item, ended))
+        audio = []
+        if meta.audio_started_at is not None and (folder / AUDIO).exists():
+            digest = hashlib.sha256((folder / AUDIO).read_bytes()).hexdigest()
+            start = max(0, round((meta.audio_started_at - started) * 1000))
+            for track, channel in enumerate(("caller", "agent")):
+                audio.append(
+                    {
+                        "channel": channel,
+                        "file": (folder / AUDIO).resolve().as_posix(),
+                        "sha256": digest,
+                        "sample_rate": AUDIO_RATE,
+                        "start_offset_ms": start,
+                        "track": track,
+                    }
+                )
+        elif meta.audio_started_at is not None and (folder / CALLER_WAV).exists():
+            path = folder / CALLER_WAV
+            try:
+                with wave.open(str(path), "rb") as file:
+                    rate = file.getframerate()
+            except (OSError, EOFError, wave.Error) as exc:
+                gaps.append(f"the caller's audio could not be read: {exc}")
+            else:
+                audio.append(
+                    {
+                        "channel": "caller",
+                        "file": path.resolve().as_posix(),
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                        "sample_rate": rate,
+                        "start_offset_ms": max(0, round((meta.audio_started_at - started) * 1000)),
+                    }
+                )
+        return parse(
+            CallRecord,
+            {
+                "schema_version": 1,
+                "call_id": meta.call_id,
+                "source": {
+                    "framework": meta.framework,
+                    "agent_name": meta.agent_name,
+                    "agent_version": meta.agent_version,
+                    "importer": "voiceregress.adapters.folder",
+                },
+                "started_at": _at(started),
+                "ended_at": _at(ended),
+                "events": events,
+                "audio": audio,
+                "agent_inputs": meta.agent_inputs,
+                "gaps": gaps,
+            },
+        )

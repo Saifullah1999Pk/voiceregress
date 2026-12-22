@@ -24,7 +24,7 @@ from typing import Any
 from livekit.agents import llm
 from livekit.agents.voice.recorder_io import RecorderIO
 
-from voiceregress.adapters.livekit.recording import AUDIO, RECORDER
+from voiceregress.adapters.folder import AUDIO, RECORDER
 from voiceregress.store.redact import has_phone
 
 logger = logging.getLogger("voiceregress.recorder")

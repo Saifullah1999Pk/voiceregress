@@ -29,7 +29,7 @@ class _File(Model):
     recogniser: str | None = Field(
         default=None, pattern=r"^[\w.]+:\w+$", description="package.module:function that builds the recogniser"
     )
-    driver: Literal["livekit"] = "livekit"
+    driver: Literal["livekit", "pipecat"] = "livekit"
     store: str = ".voiceregress/calls"
     tests: str = "voice-tests"
     timeout: float = Field(default=45.0, gt=0)

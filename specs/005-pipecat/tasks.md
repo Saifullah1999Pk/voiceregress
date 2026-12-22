@@ -2,7 +2,7 @@
 
 Each task: write the tests, see them fail, write the code, see everything pass, commit.
 
-- [ ] T001 Move the folder reader to `adapters/folder.py`; `Recording.framework`; `driver: pipecat` in the configuration
+- [x] T001 Move the folder reader to `adapters/folder.py`; `Recording.framework`; `driver: pipecat` in the configuration
 - [ ] T002 [US1] Pipecat recorder (observer): context messages as items, caller audio, errors written down (SC-003)
 - [ ] T003 [US2] Pipecat transcript driver: one model step, tools captured, never run
 - [ ] T004 [US3] The clinic example: agent, scripted caller with the recorder, configuration

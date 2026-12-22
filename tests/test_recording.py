@@ -156,13 +156,13 @@ def test_the_importer_needs_no_livekit():
     import ast
     from pathlib import Path
 
-    import voiceregress.adapters.livekit.recording as module
+    import voiceregress.adapters.folder as module
 
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | {
         a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
     }
-    assert not any(str(name).startswith("livekit") for name in names)
+    assert not any(str(name).startswith(("livekit", "pipecat")) for name in names)
 
 
 @pytest.mark.parametrize("report", ['{"chat_history": {"items": [', "[1, 2]"])
@@ -199,3 +199,22 @@ def test_lines_said_before_the_recorder_started_keep_their_place(folder):
     offsets = [e.offset_ms for e in call.events]
     assert offsets == sorted(offsets)
     assert offsets[0] < offsets[1]
+
+
+def test_a_folder_names_its_framework(folder):
+    call = RecordingSource().load(folder(framework="pipecat", audio=False))
+    assert call.source.framework == "pipecat"
+    assert RecordingSource().load(folder()).source.framework == "livekit"  # folders written before the field
+
+
+def test_a_callers_wav_is_referenced_with_its_own_rate(folder):
+    import wave
+
+    path = folder(audio=False, framework="pipecat")
+    with wave.open(str(path / "caller.wav"), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(16000)
+        out.writeframes(b"\0\0" * 1600)
+    meta = json.loads((path / "recording.json").read_text(encoding="utf-8"))
+    (path / "recording.json").write_text(json.dumps({**meta, "audio_started_at": T0 + 2}), encoding="utf-8")
+    [ref] = RecordingSource().load(path).audio
+    assert (ref.channel, ref.sample_rate, ref.track, ref.start_offset_ms) == ("caller", 16000, None, 2000)

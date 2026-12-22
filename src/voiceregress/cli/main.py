@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from voiceregress.adapters.livekit.recording import RecordingSource
+from voiceregress.adapters.folder import RecordingSource
 from voiceregress.cli.config import Config, ConfigError, load_config, load_target
 from voiceregress.regression.approval import ApprovalError, approve, verify
 from voiceregress.regression.draft import DraftError, caller_audio, clip_bounds, draft, draft_audio

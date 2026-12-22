@@ -8,6 +8,7 @@ dependencies = ["pydantic>=2.9", "pyyaml>=6"]
 
 [project.optional-dependencies]
 livekit = ["livekit-agents>=1.9,<2"]
+pipecat = ["pipecat-ai[google]>=1.17,<2"]
 
 [project.scripts]
 voiceregress = "voiceregress.cli.main:entry"
