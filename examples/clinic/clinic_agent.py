@@ -21,8 +21,11 @@ MODEL = "gemini-3.5-flash-lite"
 FREE = {"monday": ["09:00", "14:30"], "friday": ["10:00", "11:30", "16:00"]}  # what check_availability answers
 
 PROMPT = """You answer the phone for Smile Dental Clinic and book appointments.
-Keep every reply to one or two short sentences. Ask for the caller's name before booking.
-Book the appointment the caller asks for with book_appointment, then confirm the day and time."""
+Keep every reply to one or two short sentences.
+1. When the caller names a day, call check_availability for that day.
+2. If the time they asked for is free, ask for their name if you do not have it, then book that time.
+3. If it is not free, read them the free times and ask which one they want. Do not book until the caller has said a
+   time that is free; giving their name is not choosing a time."""
 
 CHECK = FunctionSchema(
     name="check_availability",
@@ -35,7 +38,10 @@ BOOK = FunctionSchema(
     description="Book an appointment.",
     properties={
         "day": {"type": "string", "description": "A weekday"},
-        "time": {"type": "string", "description": "24-hour time, for example 15:00"},
+        "time": {
+            "type": "string",
+            "description": "24-hour time the caller said, for example 15:00; never one they did not say",
+        },
         "name": {"type": "string", "description": "The caller's name"},
     },
     required=["day", "time", "name"],

@@ -1,0 +1,32 @@
+schema_version: 1
+test_id: call-20261222-140928-6-argument-said-time
+description: book_appointment was called with time = 16, which the caller had not said
+mode: transcript
+origin:
+  call_id: call-20261222-140928
+  rule: argument_said
+  event_seq: 6
+started_at: '2026-12-22T14:09:28.095857Z'
+agent_inputs: {}
+history:
+- type: turn
+  speaker: caller
+  text: Hi, I'd like to book a cleaning on Friday at 3 in the afternoon.
+- type: tool_call
+  id: call_8643730960918906479
+  name: check_availability
+  arguments:
+    day: Friday
+- type: tool_result
+  call_id: call_8643730960918906479
+  ok: true
+  content: '{"day": "friday", "free": ["10:00", "11:30", "16:00"]}'
+- type: turn
+  speaker: agent
+  text: Friday at 15:00 isn't available, but I have 10:00, 11:30, and 16:00 open. Would one of those work for you?
+caller_lines:
+- My name is Sara Malik.
+expect:
+- check: argument_said
+  tool: book_appointment
+  argument: time

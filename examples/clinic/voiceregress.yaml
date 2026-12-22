@@ -9,3 +9,6 @@ rules:
     name: check-first
     tool: book_appointment
     tools: [check_availability]
+  - rule: argument_said         # booked a time the caller never said
+    tool: book_appointment
+    argument: time

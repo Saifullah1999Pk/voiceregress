@@ -1,0 +1,14 @@
+{
+  "recorder": "voiceregress 1",
+  "framework": "pipecat",
+  "call_id": "call-20261222-140928",
+  "agent_name": "clinic",
+  "agent_version": "da99b30",
+  "agent_inputs": {},
+  "started_at": 1797948568.0958574,
+  "audio_started_at": null,
+  "finished": true,
+  "errors": [
+    "a message in a model-specific format was left out"
+  ]
+}
