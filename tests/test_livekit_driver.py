@@ -171,3 +171,27 @@ def test_a_check_on_words_needs_no_tool(case):
     driver = TranscriptDriver()
     assert driver.blockers(case, target(model)) == []
     assert judge(case, asyncio.run(driver.run(case, target(model)))) != []
+
+
+async def test_a_later_step_goes_on_from_what_the_agent_already_did(case):
+    done = [
+        {"type": "turn", "speaker": "agent", "text": "One moment."},
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {"n": 2}},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "total 1750"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    items = model.asked.items[-4:]
+    assert [(i.type, getattr(i, "role", None)) for i in items] == [
+        ("message", "user"),
+        ("message", "assistant"),
+        ("function_call", None),
+        ("function_call_output", None),
+    ]
+    assert (items[2].name, items[2].arguments, items[3].name, items[3].output) == (
+        "quote",
+        '{"n": 2}',
+        "quote",
+        "total 1750",
+    )

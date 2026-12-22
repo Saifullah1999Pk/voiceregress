@@ -40,6 +40,7 @@ from voiceregress.schema.cases import (
     ToolCalledCheck,
     ToolResult,
     Turn,
+    replay_steps,
 )
 from voiceregress.schema.contracts import Observation, Target
 
@@ -64,7 +65,7 @@ def _tools(context: LLMContext) -> dict[str, set[str]]:
 def _messages(case: TestCase) -> list[dict[str, Any]]:
     """The test's conversation in the OpenAI message format Pipecat's context uses."""
     messages: list[dict[str, Any]] = []
-    for step in case.history:
+    for step in replay_steps(case):
         if isinstance(step, Turn):
             messages.append({"role": "user" if step.speaker == "caller" else "assistant", "content": step.text})
         elif isinstance(step, ToolCall):
@@ -80,7 +81,6 @@ def _messages(case: TestCase) -> list[dict[str, Any]]:
                 messages.append({"role": "assistant", "tool_calls": [call]})
         elif isinstance(step, ToolResult):
             messages.append({"role": "tool", "tool_call_id": step.call_id, "content": step.content})
-    messages += [{"role": "user", "content": line} for line in case.caller_lines]
     return messages
 
 

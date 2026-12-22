@@ -23,6 +23,7 @@ from voiceregress.schema.cases import (
     ToolCall,
     ToolCalledCheck,
     Turn,
+    replay_steps,
 )
 from voiceregress.schema.contracts import Observation, Target
 
@@ -109,7 +110,7 @@ def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
     ctx.add_message(role="system", content=str(agent.instructions))
     ctx.items += agent.chat_ctx.copy().items
     names: dict[str, str] = {}
-    for step in case.history:
+    for step in replay_steps(case):
         if isinstance(step, Turn):
             ctx.add_message(role="user" if step.speaker == "caller" else "assistant", content=step.text)
         elif isinstance(step, ToolCall):
@@ -121,8 +122,6 @@ def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
             ctx.items.append(
                 llm.FunctionCallOutput(call_id=step.call_id, name=name, output=step.content, is_error=False)
             )
-    for line in case.caller_lines:
-        ctx.add_message(role="user", content=line)
     return ctx
 
 
