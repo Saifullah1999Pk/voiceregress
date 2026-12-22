@@ -262,3 +262,24 @@ def test_an_audio_test_is_approved_only_by_someone_who_listened(call):
     approved = approve(call, audio_test(), "Saif", at, listened=True)
     assert approved.approval is not None and approved.approval.listened is True
     assert is_approved(approved)
+
+
+def test_a_clip_runs_from_the_event_before_the_line_to_when_it_was_heard(call):
+    from voiceregress.regression.draft import clip_bounds
+
+    assert clip_bounds(call, 5) == (900, 990)
+    assert clip_bounds(call, 5, from_ms=850) == (850, 990)
+    with pytest.raises(DraftError, match="caller line"):
+        clip_bounds(call, 6)
+
+
+def test_an_audio_draft_holds_what_was_said_and_what_must_be_heard(call):
+    from voiceregress.regression.draft import draft_audio
+    from voiceregress.schema.cases import AudioClip
+
+    clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=900, to_ms=990)
+    case = draft_audio(call, 5, said="It's 1,450 rupees.", heard=None, number=1450, clip=clip)
+    assert (case.mode, case.test_id, case.caller_lines) == ("audio", "call-1-5-heard", ["It's 1,450 rupees."])
+    assert verify(call, case)  # the call heard 1,750
+    with pytest.raises(DraftError, match="what must be heard"):
+        draft_audio(call, 5, said="x", heard=None, number=None, clip=clip)

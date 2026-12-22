@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
-from voiceregress.schema.calls import CallRecord, Event, ToolCallEvent, ToolResultEvent, TurnEvent
-from voiceregress.schema.cases import Origin, Step, TestCase, ToolCall, ToolResult, Turn
+from voiceregress.schema.calls import AudioRef, CallRecord, Event, ToolCallEvent, ToolResultEvent, TurnEvent
+from voiceregress.schema.cases import (
+    AudioClip,
+    Expectation,
+    HeardCheck,
+    HeardNumberCheck,
+    Origin,
+    Step,
+    TestCase,
+    ToolCall,
+    ToolResult,
+    Turn,
+)
 from voiceregress.schema.contracts import Finding, Observation
 
 
@@ -85,3 +96,54 @@ def recorded_response(call: CallRecord, event_seq: int) -> Observation:
         elif isinstance(event, ToolCallEvent):
             tools.append(ToolCall(id=event.id, name=event.name, arguments=event.arguments))
     return Observation(said=" ".join(said), tool_calls=tuple(tools))
+
+
+def _caller_line(call: CallRecord, event_seq: int) -> int:
+    at = next((i for i, e in enumerate(call.events) if e.seq == event_seq), None)
+    if at is None or not _caller(call.events[at]):
+        raise DraftError(f"event {event_seq} of call {call.call_id} is not a caller line")
+    return at
+
+
+def caller_audio(call: CallRecord) -> AudioRef:
+    ref = next((a for a in call.audio if a.channel == "caller"), None)
+    if ref is None:
+        raise DraftError(f"call {call.call_id} has no caller audio: name the file with --audio")
+    return ref
+
+
+def clip_bounds(
+    call: CallRecord, event_seq: int, *, from_ms: int | None = None, to_ms: int | None = None
+) -> tuple[int, int]:
+    """Where in the call the caller's line is: from the event before it to the moment it was heard."""
+    at = _caller_line(call, event_seq)
+    start = call.events[at - 1].offset_ms if at > 0 else 0
+    end = call.events[at].offset_ms
+    return (start if from_ms is None else from_ms), (end if to_ms is None else to_ms)
+
+
+def draft_audio(
+    call: CallRecord, event_seq: int, *, said: str, heard: str | None, number: int | None, clip: AudioClip
+) -> TestCase:
+    """An audio test from a caller line: ``said`` is what the person heard in the clip, by ear."""
+    _caller_line(call, event_seq)
+    expect: list[Expectation] = []
+    if heard:
+        expect.append(HeardCheck(pattern=heard))
+    if number is not None:
+        expect.append(HeardNumberCheck(number=number))
+    if not expect:
+        raise DraftError("say what must be heard: --heard <pattern>, --number <n>, or both")
+    if not said.strip():
+        raise DraftError("say what the caller really said (--said), as you hear it in the clip")
+    return TestCase(
+        schema_version=1,
+        test_id=f"{call.call_id}-{event_seq}-heard",
+        mode="audio",
+        origin=Origin(call_id=call.call_id, rule="heard", event_seq=event_seq),
+        started_at=call.started_at,
+        agent_inputs=call.agent_inputs,
+        caller_lines=[said.strip()],
+        expect=expect,
+        clip=clip,
+    )

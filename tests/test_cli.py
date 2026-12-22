@@ -243,3 +243,32 @@ def test_import_takes_a_livekit_recording_folder(project, capsys):
     assert "no session report" in out
     assert "audio no (no caller audio)" in out
     assert "[phone-A]" in (project / ".voiceregress/calls/room-1.json").read_text(encoding="utf-8")
+
+
+def test_a_mishearing_becomes_an_approved_audio_test(project, capsys):
+    import wave
+    from array import array
+
+    with wave.open(str(project / "call.wav"), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(16000)
+        out.writeframes(array("h", [7] * 32000).tobytes())
+    assert run("import", "call.json") == 0
+    capsys.readouterr()
+    argv = ["draft-audio", "call-1", "5", "--said", "It's 1,450 rupees.", "--number", "1450", "--audio", "call.wav"]
+    assert run(*argv) == 0
+    out = capsys.readouterr().out
+    test = "voice-tests/call-1-5-heard.yaml"
+    assert (project / test).exists() and (project / "voice-tests/clips/call-1-5-heard.wav").exists()
+    assert "listen" in out.lower() and "public" in out
+    assert "fails on the original call" in out  # the call heard 1,750
+    assert run(*argv) == 2  # never overwritten
+    assert run("approve", test, "--by", "Saif") == 2
+    assert "listen" in capsys.readouterr().err.lower()
+    assert run("approve", test, "--by", "Saif", "--listened") == 0
+
+
+def test_an_audio_draft_needs_the_callers_audio(project, capsys):
+    assert run("import", "call.json") == 0
+    capsys.readouterr()
+    assert run("draft-audio", "call-1", "5", "--said", "x", "--heard", "x") == 2
+    assert "--audio" in capsys.readouterr().err

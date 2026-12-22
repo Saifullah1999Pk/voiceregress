@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import re
 import sys
 import traceback
@@ -15,18 +16,19 @@ from pathlib import Path
 from voiceregress.adapters.livekit.recording import RecordingSource
 from voiceregress.cli.config import Config, ConfigError, load_config, load_target
 from voiceregress.regression.approval import ApprovalError, approve, verify
-from voiceregress.regression.draft import DraftError, draft
+from voiceregress.regression.draft import DraftError, caller_audio, clip_bounds, draft, draft_audio
 from voiceregress.regression.modes import describe, replay_modes
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
 from voiceregress.schema.calls import CallRecord, Event, ToolCallEvent, TurnEvent
-from voiceregress.schema.cases import TestCase
+from voiceregress.schema.cases import AudioClip, TestCase
 from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver
+from voiceregress.store.audio import Audio, AudioError, cut, read_wav, wav_bytes
 from voiceregress.store.files import FileCallStore, JsonCallSource, StoreError, load_case, save_case
 from voiceregress.store.redact import has_phone, redact
 
 _ID = re.compile(r"\b(request_id|id)=[^,\s]+")  # differs on every attempt, so it would split one error into many
-PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, OSError)
+PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, AudioError, OSError)
 
 
 def build_driver(config: Config) -> ReplayDriver:
@@ -106,6 +108,57 @@ def _draft(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_audio(path: Path, track: int | None) -> Audio:
+    if path.suffix.lower() == ".wav":
+        return read_wav(path, track)
+    try:
+        from voiceregress.adapters.livekit.audio_file import read_audio
+    except ImportError as exc:
+        raise ConfigError(f"reading {path.suffix} audio needs: pip install 'voiceregress[livekit]' ({exc})") from exc
+    return read_audio(path, track)
+
+
+def _draft_audio(config: Config, args: argparse.Namespace) -> int:
+    call = FileCallStore(config.store).get(args.call_id)
+    if args.audio:
+        source, at, track = Path(args.audio), args.audio_at_ms, None
+    else:
+        ref = caller_audio(call)
+        source, at, track = Path(ref.file), ref.start_offset_ms, ref.track
+    start, end = clip_bounds(call, args.event, from_ms=args.from_ms, to_ms=args.to_ms)
+    audio = _read_audio(source, track)
+    try:
+        clip = cut(audio, start - at, end - at)
+    except AudioError as exc:
+        raise DraftError(
+            f"the clip ({start} to {end} ms of the call) is not inside the caller's audio, which covers "
+            f"{at} to {at + audio.ms} ms; give --from-ms and --to-ms ({exc})"
+        ) from exc
+    data = wav_bytes(clip)
+    test_id = f"{call.call_id}-{args.event}-heard"
+    file = f"clips/{test_id}.wav"
+    found = AudioClip(
+        file=file, sha256=hashlib.sha256(data).hexdigest(), sample_rate=clip.rate, from_ms=start, to_ms=end
+    )
+    case = draft_audio(call, args.event, said=args.said, heard=args.heard, number=args.number, clip=found)
+    path, clip_path = config.tests / f"{case.test_id}.yaml", config.tests / file
+    for existing in (path, clip_path):
+        if existing.exists():
+            raise DraftError(f"{existing} already exists")
+    clip_path.parent.mkdir(parents=True, exist_ok=True)
+    clip_path.write_bytes(data)
+    save_case(path, case)
+    print(f"Wrote {path} and {clip_path} ({start} to {end} ms of the call).")
+    print("The clip is the caller's voice: keep it out of public repositories.")
+    print("Listen to it, check that --said is what the caller said, then approve it with --listened.")
+    reasons = verify(call, case)
+    if reasons:
+        print(f"Good: the test fails on the original call: {'; '.join(reasons)}")
+    else:
+        print("Not useful yet: the test passes on what the call heard, so it does not detect the mishearing.")
+    return 0
+
+
 def _verify(config: Config, args: argparse.Namespace) -> int:
     case = _load_test(Path(args.test))
     reasons = verify(FileCallStore(config.store).get(case.origin.call_id), case)
@@ -119,7 +172,8 @@ def _verify(config: Config, args: argparse.Namespace) -> int:
 def _approve(config: Config, args: argparse.Namespace) -> int:
     path = Path(args.test)
     case = _load_test(path)
-    approved = approve(FileCallStore(config.store).get(case.origin.call_id), case, args.by, datetime.now(UTC))
+    store = FileCallStore(config.store)
+    approved = approve(store.get(case.origin.call_id), case, args.by, datetime.now(UTC), listened=args.listened)
     save_case(path, approved)
     print(f"Approved by {args.by}: {case.test_id}")
     return 0
@@ -187,6 +241,17 @@ def _parser() -> argparse.ArgumentParser:
     sub = command("approve", _approve, "record who approved a test, and exactly what they approved")
     sub.add_argument("test")
     sub.add_argument("--by", required=True, help="the approver's name")
+    sub.add_argument("--listened", action="store_true", help="audio tests: you listened to the clip")
+    sub = command("draft-audio", _draft_audio, "write a draft audio test from a caller line the agent misheard")
+    sub.add_argument("call_id")
+    sub.add_argument("event", type=int, help="the caller line's event number")
+    sub.add_argument("--said", required=True, help="what the caller really said, as you hear it in the clip")
+    sub.add_argument("--heard", help="a pattern the recogniser must hear")
+    sub.add_argument("--number", type=int, help="a number the recogniser must hear")
+    sub.add_argument("--from-ms", type=int, help="where the clip starts in the call (default: the event before)")
+    sub.add_argument("--to-ms", type=int, help="where it ends (default: when the line was heard)")
+    sub.add_argument("--audio", help="the caller's audio, for a call whose record has none")
+    sub.add_argument("--audio-at-ms", type=int, default=0, help="where that audio starts in the call")
     sub = command("run", _run, "replay approved tests; exits 0 passed, 1 failed, 2 could not run")
     sub.add_argument("tests", nargs="*", help="test files (default: every one in the tests folder)")
     sub.add_argument("--repeat", type=_positive, default=1, help="replays of each test")
