@@ -85,6 +85,7 @@ class TranscriptDriver:
     async def _next_step(self, case: TestCase, agent: Agent, model: llm.LLM[Any]) -> Observation:
         said, calls = "", []
         options = APIConnectOptions(max_retry=0, timeout=self._timeout)  # retrying is the caller's decision
+        _sign_this_turn(case, model)
         async with model.chat(
             chat_ctx=_conversation(case, agent), tools=llm.ToolContext(agent.tools).flatten(), conn_options=options
         ) as stream:
@@ -97,6 +98,22 @@ class TranscriptDriver:
                     for c in chunk.delta.tool_calls
                 ]
         return Observation(said=said, tool_calls=tuple(calls), model=model.model)
+
+
+# Gemini 3 refuses a function call of the current turn that carries no thought signature, and a recording keeps none.
+# Google's placeholder skips that check; Pipecat's Gemini adapter sends the same one.
+GOOGLE_PLACEHOLDER_SIGNATURE = b"skip_thought_signature_validator"
+
+
+def _sign_this_turn(case: TestCase, model: llm.LLM[Any]) -> None:
+    """LiveKit's Google plugin sends the signatures it keeps by call id (``_thought_signatures``, not public): the calls
+    the agent already made in this turn get the placeholder. Other models have no such store and are left alone."""
+    signatures = getattr(model, "_thought_signatures", None)
+    if not isinstance(signatures, dict):
+        return
+    for step in case.already_done or []:
+        if isinstance(step, ToolCall):
+            signatures.setdefault(step.id, GOOGLE_PLACEHOLDER_SIGNATURE)
 
 
 def _parameters(agent: Agent) -> dict[str, set[str]]:

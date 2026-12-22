@@ -195,3 +195,28 @@ async def test_a_later_step_goes_on_from_what_the_agent_already_did(case):
         "quote",
         "total 1750",
     )
+
+
+class FakeGemini(FakeLLM):
+    """LiveKit's Google plugin keeps thought signatures by tool call id and sends them with those calls."""
+
+    def __init__(self, *steps: Any) -> None:
+        super().__init__(*steps)
+        self._thought_signatures: dict[str, bytes] = {"q2": b"real"}
+
+
+async def test_calls_in_the_replayed_turn_carry_googles_placeholder_signature(case):
+    """Gemini 3 refuses a function call of the current turn with no thought signature; a recording keeps none."""
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}},
+        {"type": "tool_call", "id": "q2", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+        {"type": "tool_result", "call_id": "q2", "ok": True, "content": "b"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeGemini(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    assert model._thought_signatures == {"q1": b"skip_thought_signature_validator", "q2": b"real"}
+    first = FakeGemini(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(case, target(first))
+    assert first._thought_signatures == {"q2": b"real"}  # earlier turns are sent as before
