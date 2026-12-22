@@ -35,21 +35,52 @@ def test_a_draft_holds_the_conversation_up_to_the_failure(call, case):
     assert case.approval is None
 
 
-def test_a_failure_in_a_later_step_of_the_reply_is_refused(call_data):
-    look_up = {
-        "type": "tool_call",
-        "seq": 100,
-        "offset_ms": 1100,
-        "id": "t9",
-        "name": "look_up",
-        "arguments": {},
-    }
-    found = {"type": "tool_result", "seq": 0, "offset_ms": 1150, "call_id": "t9", "ok": True, "content": "x"}
-    call_data["events"][5:5] = [look_up, found]
+def _later_step(call_data, *steps):
+    """Steps the agent took after the caller's lines and before the failing confirm (event 6)."""
+    call_data["events"][5:5] = [{"seq": 0, **s} for s in steps]
     for i, event in enumerate(call_data["events"]):
         event["seq"] = i + 1
-    call = parse(CallRecord, call_data)
-    with pytest.raises(DraftError, match="look_up"):
+    return parse(CallRecord, call_data)
+
+
+LOOK_UP = {"type": "tool_call", "offset_ms": 1100, "id": "t9", "name": "look_up", "arguments": {}}
+FOUND = {"type": "tool_result", "offset_ms": 1150, "call_id": "t9", "ok": True, "content": "x"}
+
+
+def test_a_failure_in_the_first_step_has_nothing_already_done(case):
+    assert case.already_done is None
+
+
+def test_a_failure_in_a_later_step_keeps_what_the_agent_already_did(call_data):
+    call = _later_step(
+        call_data, {"type": "turn", "offset_ms": 1000, "speaker": "agent", "text": "One moment."}, LOOK_UP, FOUND
+    )
+    case = draft(call, RULE.check(call)[0])
+    assert case.caller_lines == ["Let me see.", "It’s 1,750 rupees."]
+    assert [s.type for s in case.history] == ["turn", "tool_call", "tool_result"]
+    assert [s.type for s in case.already_done or []] == ["turn", "tool_call", "tool_result"]
+    assert verify(call, case)  # it fails on the call's own step after the result
+
+
+def test_the_recorded_response_of_a_later_step_starts_after_the_last_result(call_data):
+    said = {"type": "turn", "offset_ms": 1000, "speaker": "agent", "text": "Forty-five minutes, PKR."}
+    call = _later_step(call_data, said, LOOK_UP, FOUND)
+    seen = recorded_response(call, 9)
+    assert seen.said == ""
+    assert [c.name for c in seen.tool_calls] == ["confirm"]
+
+
+def test_a_later_step_after_parallel_calls_keeps_both(call_data):
+    other = {**LOOK_UP, "id": "t8", "name": "fees"}
+    call = _later_step(call_data, LOOK_UP, other, {**FOUND, "call_id": "t8"}, FOUND)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.already_done or []] == ["tool_call", "tool_call", "tool_result", "tool_result"]
+
+
+def test_a_tool_still_waiting_for_its_result_is_refused(call_data):
+    other = {**LOOK_UP, "id": "t8", "name": "fees"}
+    call = _later_step(call_data, LOOK_UP, other, FOUND)
+    with pytest.raises(DraftError, match="fees"):
         draft(call, RULE.check(call)[0])
 
 
