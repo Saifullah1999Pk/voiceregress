@@ -1,0 +1,165 @@
+"""A LiveKit recording folder becomes a call record, with no agent code."""
+
+import json
+
+import pytest
+
+from voiceregress.adapters.livekit.recording import RECORDER, RecordingSource
+from voiceregress.schema.base import SchemaError
+from voiceregress.schema.calls import ToolCallEvent, ToolResultEvent, TurnEvent
+
+T0 = 1797933500.0
+
+
+def item(kind, at, **fields):
+    return {"id": f"item_{at}_{kind}", "type": kind, "created_at": T0 + at, **fields}
+
+
+def say(role, text, at, **fields):
+    return item("message", at, **{"role": role, "content": [text], "interrupted": False, "extra": {}, **fields})
+
+
+ITEMS = [
+    say("system", "You are a customer.", 0),
+    say("user", "Bundu Khan, hello.", 2.5, transcript_confidence=0.9),
+    say("assistant", "I'd like to order.", 3, interrupted=True),
+    item("function_call", 4, call_id="c1", name="confirm", arguments='{"total": 1750}'),
+    item(
+        "function_call_output",
+        4.2,
+        call_id="c1",
+        name="confirm",
+        output='{"ok": false, "message": "Not done"}',
+        is_error=False,
+    ),
+    item("function_call", 5, call_id="c2", name="add", arguments="{not json"),
+    item("function_call_output", 5.1, call_id="c2", name="add", output="boom", is_error=True),
+    item("function_call", 6, call_id="c3", name="note", arguments="{}"),
+    item("function_call_output", 6.1, call_id="c3", name="note", output="done", is_error=False),
+    item("agent_handoff", 7, old_agent_id=None, new_agent_id="a"),
+    say("user", "It is 1,750.", 8),
+]
+
+
+@pytest.fixture
+def folder(tmp_path):
+    def write(*, report=True, events=None, audio=True, **recording):
+        path = tmp_path / "room-1-20261222-150000"
+        path.mkdir(exist_ok=True)
+        meta = {
+            "recorder": RECORDER,
+            "call_id": "room-1-20261222-150000",
+            "agent_name": "order-agent",
+            "agent_version": "fc56223",
+            "agent_inputs": {"job_id": "x"},
+            "started_at": T0,
+            "audio_started_at": T0 + 1 if audio else None,
+            "finished": True,
+            "errors": [],
+            **recording,
+        }
+        (path / "recording.json").write_text(json.dumps(meta), encoding="utf-8")
+        if report:
+            body = {"room": "room-1", "timestamp": T0 + 9, "chat_history": {"items": ITEMS}, "events": []}
+            (path / "session_report.json").write_text(json.dumps(body), encoding="utf-8")
+        lines = ITEMS if events is None else events
+        (path / "events.jsonl").write_text("".join(json.dumps(i) + "\n" for i in lines), encoding="utf-8")
+        if audio:
+            (path / "audio.ogg").write_bytes(b"OggS fake")
+        return path
+
+    return write
+
+
+def test_a_recording_becomes_a_call_record(folder):
+    call = RecordingSource().load(folder())
+    assert call.call_id == "room-1-20261222-150000"
+    assert call.source.framework == "livekit"
+    assert call.source.agent_name == "order-agent"
+    assert call.source.agent_version == "fc56223"
+    assert call.agent_inputs == {"job_id": "x"}
+    kinds = [(e.type, getattr(e, "speaker", None) or getattr(e, "name", None)) for e in call.events]
+    assert kinds[0] == ("turn", "caller")
+    assert [k for k, _ in kinds] == ["turn", "turn", "tool_call", "tool_result"] * 1 + [
+        "tool_call",
+        "tool_result",
+        "tool_call",
+        "tool_result",
+        "turn",
+    ]
+    assert call.events[0].offset_ms == 2500
+    assert call.events[1].interrupted is True
+    assert call.ended_at.timestamp() == pytest.approx(T0 + 9)
+    assert call.gaps == []
+
+
+def test_tool_results_say_honestly_whether_the_tool_succeeded(folder):
+    events = RecordingSource().load(folder()).events
+    calls = [e for e in events if isinstance(e, ToolCallEvent)]
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+    assert calls[0].arguments == {"total": 1750}
+    assert calls[1].arguments == {"invalid_json": "{not json"}
+    assert [r.ok for r in results] == [False, False, True]  # a refusal ({"ok": false}) and an error both fail
+    assert results[0].content == '{"ok": false, "message": "Not done"}'
+
+
+def test_the_callers_audio_is_referenced_with_its_place_in_the_call(folder):
+    call = RecordingSource().load(folder())
+    caller, agent = call.audio
+    assert (caller.channel, caller.track, agent.channel, agent.track) == ("caller", 0, "agent", 1)
+    assert caller.start_offset_ms == 1000
+    assert caller.sample_rate == 48000
+    assert len(caller.sha256) == 64
+    assert caller.file.endswith("audio.ogg")
+
+
+def test_without_audio_the_record_says_so(folder):
+    call = RecordingSource().load(folder(audio=False))
+    assert call.audio == []
+
+
+def test_without_the_report_the_lines_written_during_the_call_are_used(folder):
+    call = RecordingSource().load(folder(report=False, finished=False, errors=["RuntimeError: disk full"]))
+    assert [e.type for e in call.events][:2] == ["turn", "turn"]
+    assert any("session report" in g for g in call.gaps)
+    assert any("did not finish" in g for g in call.gaps)
+    assert any("disk full" in g for g in call.gaps)
+
+
+def test_an_item_written_twice_during_the_call_counts_once(folder):
+    call = RecordingSource().load(folder(report=False, events=[*ITEMS, ITEMS[1]]))
+    assert sum(isinstance(e, TurnEvent) and e.speaker == "caller" for e in call.events) == 2
+
+
+def test_a_tool_call_without_its_output_has_no_result(folder):
+    call = RecordingSource().load(folder(report=False, events=ITEMS[:4]))
+    assert call.events[-1].type == "tool_call"
+    assert any("no result" in g for g in call.gaps)
+
+
+@pytest.mark.parametrize("damage", ["missing", "not json", "newer"])
+def test_a_folder_that_is_not_a_recording_is_refused(folder, damage):
+    path = folder()
+    if damage == "missing":
+        (path / "recording.json").unlink()
+    elif damage == "not json":
+        (path / "recording.json").write_text("{", encoding="utf-8")
+    else:
+        (path / "recording.json").write_text(
+            json.dumps({"recorder": "voiceregress 9", "call_id": "../x"}), encoding="utf-8"
+        )
+    with pytest.raises(SchemaError):
+        RecordingSource().load(path)
+
+
+def test_the_importer_needs_no_livekit():
+    import ast
+    from pathlib import Path
+
+    import voiceregress.adapters.livekit.recording as module
+
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | {
+        a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
+    }
+    assert not any(str(name).startswith("livekit") for name in names)

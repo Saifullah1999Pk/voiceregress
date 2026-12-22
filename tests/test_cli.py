@@ -223,3 +223,23 @@ def test_the_same_error_is_reported_once_with_its_count(capsys):
     out = capsys.readouterr().out
     assert "could not run x15" in out
     assert len(out.splitlines()) == 2
+
+
+def test_import_takes_a_livekit_recording_folder(project, capsys):
+    from voiceregress.adapters.livekit.recording import RECORDER
+
+    folder = project / "rec"
+    folder.mkdir()
+    meta = {"recorder": RECORDER, "call_id": "room-1", "agent_name": "a", "started_at": 1797933500.0, "finished": True}
+    (folder / "recording.json").write_text(json.dumps(meta), encoding="utf-8")
+    lines = [
+        {"id": "1", "type": "message", "role": "user", "content": ["Call 0300-1234567."], "created_at": 1797933501.0},
+        {"id": "2", "type": "message", "role": "assistant", "content": ["Okay."], "created_at": 1797933502.0},
+    ]
+    (folder / "events.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    assert run("import", "rec") == 0
+    out = capsys.readouterr().out
+    assert "Imported room-1: 2 events" in out
+    assert "no session report" in out
+    assert "audio no (no caller audio)" in out
+    assert "[phone-A]" in (project / ".voiceregress/calls/room-1.json").read_text(encoding="utf-8")

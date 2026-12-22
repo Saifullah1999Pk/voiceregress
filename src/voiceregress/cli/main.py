@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from voiceregress.adapters.livekit.recording import RecordingSource
 from voiceregress.cli.config import Config, ConfigError, load_config, load_target
 from voiceregress.regression.approval import ApprovalError, approve, verify
 from voiceregress.regression.draft import DraftError, draft
@@ -48,7 +49,8 @@ def _load_test(path: Path) -> TestCase:
 
 
 def _import(config: Config, args: argparse.Namespace) -> int:
-    call = JsonCallSource().load(Path(args.file))
+    path = Path(args.file)
+    call = (RecordingSource() if path.is_dir() else JsonCallSource()).load(path)
     _warn_unknown(args.file, call)
     call, replaced = redact(call, config.redact)
     if replaced and call.audio:
@@ -174,7 +176,9 @@ def _parser() -> argparse.ArgumentParser:
         sub.set_defaults(action=action)
         return sub
 
-    command("import", _import, "check a call record and store it").add_argument("file")
+    command(
+        "import", _import, "check a call record (a JSON file or a LiveKit recording folder) and store it"
+    ).add_argument("file")
     command("check", _check, "find problems in a stored call").add_argument("call_id")
     sub = command("draft", _draft, "write a draft test from a finding")
     sub.add_argument("call_id")
