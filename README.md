@@ -6,11 +6,12 @@ When a voice agent gets a real call wrong, someone fixes the prompt and tries a 
 mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
 and makes a test that replays that moment against your agent.
 
-`voiceregress` is a working name. This is an early version: transcript replay on LiveKit Agents, four kinds of rule.
+`voiceregress` is a working name. This is an early version: transcript replay on LiveKit Agents, a recorder for LiveKit calls, four kinds of rule.
 
 ## How it works
 
-1. **Import** a recorded call (`schemas/call-record-v1.json`). Phone numbers are taken out first.
+1. **Import** a recorded call: a folder from the recorder below, or a file in the call format
+   (`schemas/call-record-v1.json`). Phone numbers are taken out first.
 2. **Check** it. Rules are plain code; you name your own tools in the configuration.
 3. **Draft** a test from a finding. It holds the conversation up to the failure, so it runs without the call.
 4. **Verify** that the test fails on what the agent did on the original call. A test that passes there is useless.
@@ -68,6 +69,31 @@ never run**, so no test can place a real order.
 A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called` and
 `not_said`.
 
+## Recording calls (LiveKit)
+
+Start the recorder right after `session.start(...)`, in your entrypoint:
+
+```python
+from voiceregress.adapters.livekit.recorder import record
+
+await session.start(agent=..., room=ctx.room)
+await record(ctx, session, Path("recordings"), agent_name="my-agent", agent_inputs={...}, agent_version="1.4.0")
+```
+
+Each call gets its own folder: the conversation as the model saw it (also tool calls the caller cut off), written as
+it happens; the audio, the caller on the left channel and the agent on the right; what the agent was started with; and
+LiveKit's session report when the call ends. `voiceregress import recordings/<folder>` reads it. The recorder needs
+the `livekit` extra; importing a folder does not.
+
+- **Nothing is sent anywhere.** LiveKit's own `record=` option also uploads the audio to LiveKit Cloud; this does not.
+- **The recorder never breaks a call.** An error is logged and written into the folder, and `import` lists the record
+  as incomplete. If the process stops mid-call, what was said up to then is on disk.
+- A folder holds the call as it happened, with real numbers and voices. Keep `recordings/` out of git: redaction
+  happens on `import`.
+
+`import` and `check` say how a call can be replayed: `transcript` needs the caller's lines, `audio` needs the caller's
+audio. Only transcript replay exists so far.
+
 ## Personal data
 
 `import` replaces phone numbers with `[phone-A]`, `[phone-B]` and so on before anything is stored, also when they were
@@ -90,7 +116,7 @@ read a call before you publish a test made from it.
 ## What it does not do yet
 
 - Replay the caller's audio, so it cannot show mishearing, interruptions or timing.
-- Record calls. You export them yourself; a recorder for LiveKit comes later.
+- Record calls from frameworks other than LiveKit. You export those yourself.
 - Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
