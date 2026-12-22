@@ -227,3 +227,11 @@ def test_a_folder_with_no_conversation_says_so(folder):
 
 def test_a_livekit_call_does_not_say_its_steps_are_out_of_order(folder):
     assert RecordingSource().load(folder()).steps_in_order is None
+
+
+def test_messages_the_agents_code_added_are_named_as_a_gap(folder):
+    """order-agent adds a developer message when the agent said nothing; a replay without it may never fail again."""
+    nudge = say("developer", "You said nothing. Continue the call.", 6)
+    call = RecordingSource().load(folder(events=[*ITEMS[:5], nudge, *ITEMS[5:]], report=False))
+    assert any("1 message(s) the agent's own code added" in g for g in call.gaps)
+    assert "You said nothing" not in " ".join(e.text for e in call.events if e.type == "turn")

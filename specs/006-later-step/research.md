@@ -52,3 +52,33 @@ LiveKit's real Google plugin: the three calls go out with the placeholder.
 
 After the fixes: the 224 conversations give the same 163 findings, all drafted and verified; the ten tests on disk keep
 their hashes; 343 tests pass.
+
+## The proof, measured (SC-002: not met)
+
+Gemini's quota was back the same evening. One replay on today's agent passed with the replayed turn's calls signed, so
+the placeholder works against the live API. Then, 10 replays each, `--interval 4.5`:
+
+| Call | Agent | Model | Passed |
+| --- | --- | --- | --- |
+| 20261216-151449 event 22 | 881e04a (the call's code) | gemini-3.5-flash-lite (first of the hedged pair) | 10/10 |
+| 20261216-151449 event 22 | 881e04a | gemini-2.5-flash (the pair's other model) | 10/10 |
+| 20261213-161545 event 17 (`happy_path` eval, Pipecat head) | 1bebd72 (the run's code), scratch target for its fixed-list brief | gemini-3.5-flash-lite | 10/10 |
+
+Neither failure comes back, so neither test can be trusted (ADR-06), and today's agent was not measured on them. What
+the replays say:
+
+- 16 Dec: exactly the line `add_item` told it to say ("I'd like one half chicken karahi for delivery, please."). On the
+  call the agent spoke 19 s after the result. order-agent (881e04a) sends a developer message when a turn comes back
+  empty ("You said nothing. Continue the call: ..."), and neither the empty turn nor that message is in its report.
+  With both added (scratch probe, 5 runs) the agent also gave its address and number (2/5), as on the call, but never
+  asked for the total.
+- 13 Dec: the address and number, as on the call, but never "the total again?". Replayed as a first step instead (the
+  words in the same response as the calls), it called `set_fees` and said nothing (3/3).
+
+So the reports do not hold everything the model saw: empty turns, nudges, and on the Pipecat head the step structure.
+This is the Milestone 1 lesson again (a record's gaps decide whether a failure replays). What follows:
+
+- The recording reader now names, as a gap, messages the agent's own code added mid-call (developer or system); it
+  used to drop them silently. A test cannot hold them yet.
+- A proof needs a call recorded by the LiveKit recorder (Milestone 3's T005, Saif's live calls), whose items are the
+  model's own context.

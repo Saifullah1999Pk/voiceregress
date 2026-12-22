@@ -178,8 +178,11 @@ class RecordingSource:
             offset = max(0, round((when(item) - started) * 1000))
             events.append({"type": kind, "seq": len(events) + 1, "offset_ms": offset, **fields})
 
+        added = 0  # messages the agent's code put in mid-call (a nudge, a note): no step of the test can hold them
         for item in items:
             kind = item.get("type")
+            if kind == "message" and item.get("role") not in ("user", "assistant"):
+                added += any(e["type"] == "turn" for e in events)  # the instructions before the call are expected
             if kind == "message" and item.get("role") in ("user", "assistant"):
                 text = " ".join(part for part in item.get("content", []) if isinstance(part, str))
                 speaker = "caller" if item["role"] == "user" else "agent"
@@ -197,6 +200,11 @@ class RecordingSource:
             elif kind == "function_call_output" and any(e.get("id") == item.get("call_id") for e in events):
                 add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=str(item.get("output", "")))
             ended = max(ended, _time(item, ended))
+        if added:
+            gaps.append(
+                f"{added} message(s) the agent's own code added during the call (developer or system) are left out: "
+                "a replay after one does not see it"
+            )
         audio = []
         if meta.audio_started_at is not None and (folder / AUDIO).exists():
             digest = hashlib.sha256((folder / AUDIO).read_bytes()).hexdigest()

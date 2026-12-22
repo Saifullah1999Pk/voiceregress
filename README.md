@@ -183,6 +183,7 @@ read a call before you publish a test made from it.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay audio on Pipecat.
+- Replay a message the agent's own code added during the call (a nudge, a note). `import` names them as a gap.
 - Replay a later step of a reply recorded on Pipecat. Pipecat keeps a reply's parallel tool calls as separate messages
   and its words after them, so the order of the steps is not known; `draft` refuses those.
 - See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
