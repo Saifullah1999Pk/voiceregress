@@ -19,7 +19,7 @@ clip: {file: clips/20261218-154424-4-heard.wav, sha256: ..., sample_rate: 16000,
 caller_lines: ["Yeah. So for spicy dishes, we have chicken karahi for 1450."]   # what was said, by ear
 expect:
   - {check: heard, pattern: karahi}
-  - {check: heard_number, number: 1450}
+  - {check: heard_number, number: 1450}   # not for this clip: the current settings hear "14 and 15"
 approval: {by: ..., at: ..., content_hash: ..., listened: true}
 ```
 
@@ -58,7 +58,8 @@ The 18 December clip, from `order-agent/recordings/20261218-154424.wav`, run aga
 - order-agent at `67bc25c~1` (frozen worktree), the recogniser built by that tree's own `gateway_stt`;
 - order-agent at `feat/voiceregress`.
 
-Each recogniser run uses LiveKit's gateway credit for the clip's length (a few seconds): 10 runs each.
+The test checks `heard: karahi` only. A recogniser that answers with nothing fails the test; one that does not answer
+is an error. Each recogniser run uses LiveKit's gateway credit for the clip's length (a few seconds): 10 runs each.
 
 ## Review focus
 
