@@ -1,0 +1,44 @@
+# Research: Original-audio replay
+
+## The 18 December call (20261218-154424), measured 2026-12-22
+
+The caller's audio is order-agent's own copy (16 kHz mono, 113.7 s; the server's copy is the same size). Its time
+matches the call's: the server's per-line log shows each final transcript at the same second as the call record.
+On the call the recogniser was Deepgram Nova-3 through LiveKit's gateway (the server's log names it on every line), and
+the server ran order-agent `e73dd31` (its git reflog: checked out 2026-12-17 14:34 UTC, replaced 2026-12-18 12:26 UTC;
+the call was at 10:44 UTC). "At the call" below is that commit, in a frozen worktree, its recogniser built by its own
+`gateway_stt` (hint words: the restaurant's dish names). "Now" is `feat/voiceregress` (`replay_target.build_stt`: the same
+plus 25 common dish words, added 18 minutes after the call because of it).
+
+| Clip (call time) | Said (local Whisper, to be confirmed by ear) | Heard on the call | At the call | Now | Local Whisper |
+| --- | --- | --- | --- | --- | --- |
+| event 16, 55.7-61.3 s | the chicken **tikka** was for 600 rupees | the chicken **pickup** | 0/10 heard "tikka" | 0/10 | 10/10 |
+| event 21, 68.0-72.6 s | so for chicken **karahi** only | for chicken **thigh** only | 0/10 heard "karahi" | 0/10 | 10/10 |
+
+Every Deepgram run heard exactly what the call heard, word for word: the replay reproduces the call's mishearings.
+The 25 common dish words did not fix either. order-agent's local Whisper (its other setting) hears both right.
+
+## What did not reproduce
+
+The planned clip, event 4 ("chicken karahi for 1450", heard on the call as "we have chicken. Could I For 14, 15?"),
+is heard today as "chicken karahi for 14 and 15" by the call's own settings, every time (10/10), streamed fast or in
+real time. Same code, same audio, same model name: the cause is outside what a replay controls (the live audio path, or
+a change on Deepgram's side). As the plan says, another mishearing was chosen. The final review of spec 013 credited
+the common dish words with this change; the measurement shows the call's own settings already hear "karahi".
+
+## Tried on the Deepgram side (one run each, both clips)
+
+| Setting | Event 16 | Event 21 |
+| --- | --- | --- |
+| `language: en-IN` | pickup | thigh |
+| `language: multi` | pickup | "try" |
+
+Not tried: other models or providers through the gateway (AssemblyAI, Speechmatics, Cartesia). Choosing a recogniser
+is order-agent's decision, outside this milestone.
+
+## Lessons
+
+- LiveKit's free plan limits how many gateway recognisers are open at once: repeats started 1 s apart overlapped and got
+  `429 MaxConcurrentGatewaySTT` (retried). `--interval 8` (longer than a clip's run) gave none.
+- Pushing the clip as fast as possible and in real time gave the same words on every clip tried.
+- Gateway audio used for this research: about 7 minutes of LiveKit's free credit.
