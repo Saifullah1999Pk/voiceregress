@@ -55,3 +55,22 @@ number getting two labels; patterns that match almost anything; curly quotes in 
 Left as known limits (README): fillers inside a spoken number ("zero three, uh, ..."), the regular expression shown in
 `required_first` messages, and ten spoken digits taken for a phone number. After the fixes the counts above are
 unchanged: 120, 9, 15, 1, 7 and 11 findings, and redaction still changes no finding.
+
+## Before and after the fix (SC-002, SC-003)
+
+Same unedited test files, `gemini-3.5-flash-lite`, 20 replays each, one started every 4.5 s.
+
+| Test | order-agent before (7fe3ff2, frozen copy) | after (fc56223) |
+| --- | --- | --- |
+| 20261218-154424-29-contact-first | 0 of 20 passed | 20 of 20 passed |
+| 20261217-123240-36-contact-first | 0 of 20 passed | 20 of 20 passed |
+| 20261218-154424-25-argument-said-delivery-minutes (Milestone 1) | 3 of 20 passed (before its own fix) | 20 of 20 passed |
+
+The tool description alone was not enough (1 and 11 of 20 passed); a step in the prompt's order of steps was. One
+2026-12-22 run of the first and third tests could not finish: Gemini's free daily quota ran out, and `run` exited with
+2 and listed every attempt as "could not run", none as failed.
+
+Seen while fixing, not fixed: on the 18 December test the fixed agent gives its address but often asks "How long will
+delivery take?" again, although the restaurant has just said it. The cause is an older refusal in the recorded history
+("Ask them how long delivery will take"): with that sentence taken out of a copy, 6 of 6 replies were clean. A replay
+keeps the recorded tool results, so a change to the wording of order-agent's refusals cannot be tested this way.
