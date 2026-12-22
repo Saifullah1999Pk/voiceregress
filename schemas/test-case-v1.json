@@ -484,6 +484,40 @@
       "default": null,
       "description": "Required in an audio test, refused in a transcript test"
     },
+    "already_done": {
+      "anyOf": [
+        {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "tool_call": "#/$defs/ToolCall",
+                "tool_result": "#/$defs/ToolResult",
+                "turn": "#/$defs/Turn"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Turn"
+              },
+              {
+                "$ref": "#/$defs/ToolCall"
+              },
+              {
+                "$ref": "#/$defs/ToolResult"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the agent had already done after the caller's lines, in the same reply, ending with a tool's result: replayed as recorded, and the agent's next step is judged",
+      "title": "Already Done"
+    },
     "approval": {
       "anyOf": [
         {
