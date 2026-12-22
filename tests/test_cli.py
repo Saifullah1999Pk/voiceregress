@@ -122,7 +122,8 @@ def test_a_target_that_cannot_be_loaded_is_not_a_failure(project, capsys):
     text = (project / "voiceregress.yaml").read_text(encoding="utf-8")
     (project / "voiceregress.yaml").write_text(text.replace(":build", ":gone"), encoding="utf-8")
     assert run("run") == 2
-    assert "gone" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "gone" in captured.out + captured.err
 
 
 def approved(project):
@@ -148,7 +149,8 @@ def test_a_target_that_exits_on_import_is_an_error(project, capsys):
     (project / "exits_on_import.py").write_text("raise SystemExit('no key')", encoding="utf-8")
     (project / "voiceregress.yaml").write_text("version: 1\ntarget: exits_on_import:build\n", encoding="utf-8")
     assert run("run") == 2
-    assert "no key" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "no key" in captured.out + captured.err
 
 
 def test_one_unreadable_test_does_not_hide_a_failure(project, monkeypatch, capsys):
@@ -327,3 +329,88 @@ def test_a_misheard_clip_fails(project, monkeypatch, capsys):
     monkeypatch.setattr(FakeAudio, "heard", Observation(heard="Could I For 14, 15?"))
     assert run("run") == 1
     assert "does not hold the number 1450" in capsys.readouterr().out
+
+
+def ramp_wav(path, seconds=2):
+    import wave
+    from array import array
+
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(16000)
+        out.writeframes(array("h", [i % 30000 for i in range(16000 * seconds)]).tobytes())
+    return path
+
+
+def first_sample(path):
+    import wave
+    from array import array
+
+    with wave.open(str(path)) as clip:
+        return array("h", clip.readframes(1))[0]
+
+
+def test_a_broken_agent_target_does_not_stop_the_audio_tests(project, capsys):
+    audio_project(project, capsys)
+    config = project / "voiceregress.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace(":build\nrules", ":gone\nrules"), encoding="utf-8")
+    assert run("run") == 2
+    out = capsys.readouterr().out
+    assert "gone" in out.split("audio tests")[0]
+    assert "PASS  call-1-5-heard" in out
+
+
+def test_a_bad_heard_pattern_is_explained(project, capsys):
+    ramp_wav(project / "call.wav")
+    assert run("import", "call.json") == 0
+    assert run("draft-audio", "call-1", "5", "--said", "x", "--heard", "(", "--audio", "call.wav") == 2
+    err = capsys.readouterr().err
+    assert "pattern" in err and "Traceback" not in err
+
+
+def test_the_clip_comes_from_where_the_audio_sits_in_the_call(project, capsys):
+    ramp_wav(project / "call.wav")
+    assert run("import", "call.json") == 0
+    argv = ["draft-audio", "call-1", "5", "--said", "x", "--number", "1", "--audio", "call.wav", "--audio-at-ms", "500"]
+    assert run(*argv) == 0
+    assert first_sample(project / "voice-tests/clips/call-1-5-heard.wav") == 400 * 16  # call 900 ms = audio 400 ms
+
+
+def test_the_calls_own_audio_is_used_only_if_unchanged(project, call_data, capsys):
+    import hashlib
+    import json
+
+    wav = ramp_wav(project / "call.wav")
+    call_data["audio"] = [
+        {
+            "channel": "caller",
+            "file": wav.resolve().as_posix(),
+            "sha256": hashlib.sha256(wav.read_bytes()).hexdigest(),
+            "sample_rate": 16000,
+            "start_offset_ms": 0,
+            "track": 0,
+        }
+    ]
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    assert run("import", "call.json") == 0
+    ramp_wav(wav, seconds=3)  # replaced after the import
+    assert run("draft-audio", "call-1", "5", "--said", "x", "--number", "1") == 2
+    assert "changed" in capsys.readouterr().err
+
+
+def test_a_clip_that_holds_another_caller_line_is_pointed_out(project, capsys):
+    ramp_wav(project / "call.wav")
+    assert run("import", "call.json") == 0
+    capsys.readouterr()
+    argv = ["draft-audio", "call-1", "5", "--said", "x", "--number", "1", "--audio", "call.wav", "--from-ms", "800"]
+    assert run(*argv) == 0
+    captured = capsys.readouterr()
+    assert "Let me see." in captured.out + captured.err
+
+
+def test_two_tests_with_one_id_are_refused(project, capsys):
+    import shutil
+
+    audio_project(project, capsys)
+    shutil.copy(project / "voice-tests/call-1-5-heard.yaml", project / "voice-tests/copy.yaml")
+    assert run("run") == 2
+    assert "same test id" in capsys.readouterr().out

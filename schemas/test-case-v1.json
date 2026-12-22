@@ -434,6 +434,7 @@
       "type": "array"
     },
     "expect": {
+      "description": "Audio tests take only heard and heard_number; transcript tests take the others",
       "items": {
         "discriminator": {
           "mapping": {
@@ -481,7 +482,7 @@
         }
       ],
       "default": null,
-      "description": "Audio tests only"
+      "description": "Required in an audio test, refused in a transcript test"
     },
     "approval": {
       "anyOf": [

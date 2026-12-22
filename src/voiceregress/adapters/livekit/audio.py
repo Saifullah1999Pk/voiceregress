@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from livekit import rtc
-from livekit.agents import stt, utils
+from livekit.agents import APIConnectOptions, stt, utils
 
 from voiceregress.schema.cases import TestCase
 from voiceregress.schema.contracts import Observation, Target
@@ -89,24 +89,26 @@ class AudioDriver:
             return Observation(error=f"no answer from the recogniser within {self._timeout:g} s")
         except Exception as exc:
             return Observation(error=_reason(exc))
+        if heard is None:  # LiveKit's gateway stream ends quietly when the recogniser never answers
+            return Observation(error="the recogniser gave no final transcript")
         return Observation(heard=heard, model=getattr(recogniser, "model", None))
 
-    async def _hear(self, recogniser: stt.STT[Any], frames: list[rtc.AudioFrame]) -> str:
+    async def _hear(self, recogniser: stt.STT[Any], frames: list[rtc.AudioFrame]) -> str | None:
+        """The final transcripts, joined; None when no final transcript came at all (one with no words is "")."""
+        once = APIConnectOptions(max_retry=0, timeout=self._timeout)  # retrying is run's decision
         if not recogniser.capabilities.streaming:
-            event = await recogniser.recognize(frames)
+            event = await recogniser.recognize(frames, conn_options=once)
             return event.alternatives[0].text.strip() if event.alternatives else ""
-        stream = recogniser.stream()
+        stream = recogniser.stream(conn_options=once)
         try:
             for n, frame in enumerate(frames):
                 stream.push_frame(frame)
                 if n % 50 == 0:
                     await asyncio.sleep(0)
             stream.end_input()
-            texts = [
-                event.alternatives[0].text.strip()
-                async for event in stream
-                if event.type == stt.SpeechEventType.FINAL_TRANSCRIPT and event.alternatives
-            ]
+            finals = [event async for event in stream if event.type == stt.SpeechEventType.FINAL_TRANSCRIPT]
         finally:
             await stream.aclose()
-        return " ".join(t for t in texts if t)
+        if not finals:
+            return None
+        return " ".join(text for e in finals if e.alternatives and (text := e.alternatives[0].text.strip()))

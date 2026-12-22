@@ -76,3 +76,9 @@ def test_the_recorders_ogg_is_decoded_one_track_at_a_time(tmp_path):
     caller, agent = read_audio(path, 0), read_audio(path, 1)
     assert caller.rate == 48000 and 950 <= caller.ms <= 1100
     assert max(caller.samples) > 4000 > max(agent.samples)
+
+
+def test_a_wav_cut_short_is_read_to_its_last_whole_sample(tmp_path):
+    path = write_wav(tmp_path / "a.wav", range(100))
+    path.write_bytes(path.read_bytes()[:-1])  # a recording that stopped mid-write
+    assert len(read_wav(path).samples) == 99

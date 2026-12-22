@@ -48,6 +48,7 @@ def read_wav(path: Path, track: int | None = None) -> Audio:
     channel = track or 0
     if not 0 <= channel < channels:
         raise AudioError(f"{Path(path).name} has {channels} channel(s): there is no track {channel}")
+    data = data[: len(data) - len(data) % (2 * channels)]  # a file cut off mid-write: its last whole frame
     samples = _native(array("h", data))
     return Audio(samples[channel::channels] if channels > 1 else samples, rate)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from typing import Any
 
@@ -41,9 +42,14 @@ def _hearing(case: TestCase, heard: str) -> list[str]:
     for expected in case.expect:
         if isinstance(expected, HeardCheck) and found(expected.pattern, heard) is None:
             reasons.append(f"heard {heard!r}, which does not match {expected.pattern!r}")
-        elif isinstance(expected, HeardNumberCheck) and Decimal(expected.number) not in said_numbers(heard):
+        elif isinstance(expected, HeardNumberCheck) and Decimal(expected.number) not in _heard_numbers(heard):
             reasons.append(f"heard {heard!r}, which does not hold the number {expected.number}")
     return reasons
+
+
+def _heard_numbers(heard: str) -> set[Decimal]:
+    """Numbers as heard: a comma that is not inside a number ends one, so "fourteen, fifty" is not 1450."""
+    return {n for part in re.split(r"(?<!\d),|,(?!\d)", heard) for n in said_numbers(part)}
 
 
 def _judge(expected: Expectation, seen: Observation, caller: list[str]) -> list[str]:

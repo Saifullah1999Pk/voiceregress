@@ -129,7 +129,12 @@ def draft_audio(
     _caller_line(call, event_seq)
     expect: list[Expectation] = []
     if heard:
-        expect.append(HeardCheck(pattern=heard))
+        try:
+            expect.append(HeardCheck(pattern=heard))
+        except ValueError as exc:  # pydantic's ValidationError: the pattern does not compile, or matches anything
+            errors = getattr(exc, "errors", None)
+            reason = errors()[0]["msg"] if callable(errors) else str(exc)
+            raise DraftError(f"the --heard pattern {heard!r} cannot be used: {reason}") from None
     if number is not None:
         expect.append(HeardNumberCheck(number=number))
     if not expect:

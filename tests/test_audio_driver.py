@@ -8,7 +8,8 @@ from array import array
 import pytest
 
 pytest.importorskip("livekit.agents")
-from livekit.agents import stt
+from livekit import rtc
+from livekit.agents import APIConnectionError, stt
 
 from voiceregress.adapters.livekit.audio import AudioDriver
 from voiceregress.schema.base import parse
@@ -117,3 +118,54 @@ def test_what_would_make_the_run_meaningless_is_found_first(tmp_path):
     assert "changed" in driver(tmp_path).blockers(case, good)[0]
     (tmp_path / "clips/a.wav").unlink()
     assert "no clip" in driver(tmp_path).blockers(case, good)[0]
+
+
+class RealStream(stt.RecognizeStream):
+    """LiveKit's own stream class: ends normally when the input ends, as the gateway does after a silence."""
+
+    def __init__(self, owner, conn_options):
+        super().__init__(stt=owner, conn_options=conn_options, sample_rate=16000)
+        self.owner = owner
+
+    async def _run(self):
+        async for item in self._input_ch:
+            if not isinstance(item, rtc.AudioFrame) and self.owner.answer is not None:
+                self._event_ch.send_nowait(
+                    stt.SpeechEvent(
+                        type=stt.SpeechEventType.FINAL_TRANSCRIPT,
+                        alternatives=[stt.SpeechData("en", self.owner.answer)],
+                    )
+                )
+        if self.owner.fail:
+            raise APIConnectionError("gateway gone")
+
+
+class RealSTT(stt.STT):
+    def __init__(self, answer=None, fail=False):
+        super().__init__(capabilities=stt.STTCapabilities(streaming=True, interim_results=False))
+        self.answer, self.fail, self.options = answer, fail, None
+
+    async def _recognize_impl(self, buffer, *, language=None, conn_options=None):
+        raise NotImplementedError
+
+    def stream(self, *, language=None, conn_options=None):
+        self.options = conn_options
+        return RealStream(self, conn_options)
+
+
+async def test_with_livekits_stream_what_was_heard_comes_back(tmp_path):
+    recogniser = RealSTT(answer="chicken karahi")
+    seen = await driver(tmp_path).run(a_test(tmp_path), lambda i, s: recogniser)
+    assert seen.heard == "chicken karahi" and seen.error is None
+    assert recogniser.options.max_retry == 0  # retrying is run's decision, as in transcript replay
+
+
+@pytest.mark.parametrize(("options", "words"), [({}, "no final transcript"), ({"fail": True}, "gateway gone")])
+async def test_a_recogniser_that_gives_no_answer_could_not_run(tmp_path, options, words):
+    seen = await driver(tmp_path).run(a_test(tmp_path), lambda i, s: RealSTT(**options))
+    assert seen.error is not None and words in seen.error
+
+
+async def test_an_answer_with_no_words_is_what_was_heard(tmp_path):
+    seen = await driver(tmp_path).run(a_test(tmp_path), lambda i, s: RealSTT(answer=""))
+    assert seen.error is None and seen.heard == ""  # judged: "the recogniser heard nothing"

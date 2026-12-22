@@ -145,7 +145,7 @@ def test_an_approval_says_whether_the_clip_was_heard():
     assert content_hash(case) == content_hash(parse(TestCase, AUDIO))
 
 
-def test_an_older_release_refuses_the_hearing_checks_by_name():
-    """ADR-07: the discriminator names the kind it does not know."""
+def test_a_kind_of_check_this_release_does_not_know_is_refused_by_name():
+    """ADR-07: the discriminator names the kind it does not know (as 2e033a4 does for heard, checked in review)."""
     with pytest.raises(SchemaError, match="heard_loudly"):
         parse(TestCase, {**AUDIO, "expect": [{"check": "heard_loudly", "pattern": "x"}]})

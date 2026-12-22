@@ -137,8 +137,10 @@ class TestCase(Model):
     agent_inputs: dict[str, Any] = {}
     history: list[Step] = []
     caller_lines: list[str] = Field(min_length=1, description="What the caller says next; the agent answers all of it")
-    expect: list[Expectation] = Field(min_length=1)
-    clip: AudioClip | None = Field(default=None, description="Audio tests only")
+    expect: list[Expectation] = Field(
+        min_length=1, description="Audio tests take only heard and heard_number; transcript tests take the others"
+    )
+    clip: AudioClip | None = Field(default=None, description="Required in an audio test, refused in a transcript test")
     approval: Approval | None = None
 
     @model_validator(mode="after")

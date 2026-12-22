@@ -132,6 +132,8 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     else:
         ref = caller_audio(call)
         source, at, track = Path(ref.file), ref.start_offset_ms, ref.track
+        if hashlib.sha256(source.read_bytes()).hexdigest() != ref.sha256:
+            raise DraftError(f"{source} has changed since the call was imported; it is not the call's audio")
     start, end = clip_bounds(call, args.event, from_ms=args.from_ms, to_ms=args.to_ms)
     audio = _read_audio(source, track)
     try:
@@ -158,6 +160,9 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     print(f"Wrote {path} and {clip_path} ({start} to {end} ms of the call).")
     print("The clip is the caller's voice: keep it out of public repositories.")
     print("Listen to it, check that --said is what the caller said, then approve it with --listened.")
+    others = [e for e in call.events if isinstance(e, TurnEvent) and e.speaker == "caller" and e.seq != args.event]
+    if also := [e.text for e in others if start < e.offset_ms < end]:
+        print(f"warning: the clip also holds other caller lines: {' / '.join(also)}", file=sys.stderr)
     reasons = verify(call, case)
     if reasons:
         print(f"Good: the test fails on the original call: {'; '.join(reasons)}")
@@ -197,10 +202,15 @@ def _run(config: Config, args: argparse.Namespace) -> int:
         if args.tests and not path.exists():
             raise ConfigError(f"no test file {path}")
         try:
-            cases.append(_load_test(path))
-            folders[cases[-1].test_id] = path.parent
+            case = _load_test(path)
         except SchemaError as exc:  # the other tests still run: one of them may have found a failure
             unread.append(CaseResult(path.name, errors=[str(exc)]))
+            continue
+        if case.test_id in folders:
+            unread.append(CaseResult(path.name, errors=[f"the same test id as another file: {case.test_id}"]))
+            continue
+        cases.append(case)
+        folders[case.test_id] = path.parent
     options = {"repeat": args.repeat, "interval": args.interval, "retries": args.retries}
 
     async def replay(group: list[TestCase], driver: ReplayDriver, target: Target) -> list[CaseResult]:
@@ -217,9 +227,7 @@ def _run(config: Config, args: argparse.Namespace) -> int:
         try:
             target = load_target(config, "target" if mode == "transcript" else "recogniser")
             done = asyncio.run(replay(group, build_driver(config, mode, folders), target))
-        except ConfigError as exc:
-            if mode == "transcript":
-                raise
+        except ConfigError as exc:  # one mode's agent or recogniser does not stop the other mode
             done = [CaseResult(case.test_id, errors=[str(exc)]) for case in group]
         for result in done:
             _report(result)

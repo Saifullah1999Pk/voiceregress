@@ -222,3 +222,9 @@ def test_a_mishearing_is_reported_with_what_was_heard():
 def test_hearing_nothing_fails():
     case = heard_case({"check": "heard", "pattern": "karahi"})
     assert judge(case, Observation(heard="  ")) == ["the recogniser heard nothing"]
+
+
+def test_two_numbers_said_apart_are_not_heard_as_one():
+    case = heard_case({"check": "heard_number", "number": 1450})
+    assert judge(case, Observation(heard="fourteen, fifty"))
+    assert not judge(case, Observation(heard="karahi for 1,450"))

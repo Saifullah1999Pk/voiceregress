@@ -50,6 +50,11 @@ were heard.
 - **SC-001**: Using the 18 December clip, the test fails on that call's recogniser settings (order-agent as it was
   before the common dish words became key terms, 67bc25c, added 18 minutes after the call) and passes on the current
   ones, counted over repeated runs. If the clip does not separate the two, another mishearing is chosen.
+  **Outcome (2026-12-22):** the planned clip no longer reproduces. Two other mishearings from the same call reproduce
+  10/10 with the call's settings, but today's Deepgram settings do not fix them either; they separate Deepgram (0/10)
+  from order-agent's local Whisper (10/10). So the harness tells two recognisers apart on real audio, and it found a
+  mishearing still open on the current agent. The criterion as written (call-time settings vs current) is not met:
+  there is no current fix to pass. See research.md.
 - **SC-002**: A test made from a transcript and a test made from audio run together; the report shows each mode's
   results apart.
 - **SC-003**: Verifying an audio test costs nothing: it uses what was heard on the call, with no recogniser.

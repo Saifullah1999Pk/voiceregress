@@ -42,3 +42,27 @@ is order-agent's decision, outside this milestone.
   `429 MaxConcurrentGatewaySTT` (retried). `--interval 8` (longer than a clip's run) gave none.
 - Pushing the clip as fast as possible and in real time gave the same words on every clip tried.
 - Gateway audio used for this research: about 7 minutes of LiveKit's free credit.
+
+## Review (2026-12-22, base 2e033a4, head 991793d, plus order-agent 51ec1dc)
+
+An independent review confirmed: the clip's hash is in the test's hash and checked before every run; clip paths cannot
+leave the test's folder; Ogg decoding keeps samples in place and channels apart (PyAV 19.1); the driver works with
+LiveKit's own stream class on 1.9.1 and 1.9.6; release 2e033a4 refuses an audio test by naming `heard`.
+
+| Finding | Fixed by |
+| --- | --- |
+| LiveKit's gateway stream ends quietly when the recogniser never answers: that was "heard nothing", a failure | no final transcript at all is an error; a final with no words is still "heard nothing" |
+| A broken agent target stopped the audio tests (not the other way round) | each mode's target errors only its own tests |
+| A WAV cut off mid-write raised a plain ValueError | read to its last whole sample |
+| A bad `--heard` pattern gave a traceback | explained |
+| `draft-audio` ignored the call's audio hash | refuses audio changed since the import |
+| "fourteen, fifty" counted as 1450 for `heard_number` | a comma outside a number ends one |
+| Two test files with one id shared a clip folder | refused |
+| The driver retried inside LiveKit as well as in `run` | `max_retry=0`, as in transcript replay |
+| A wide clip can hold another caller line, which `verify` cannot see | `draft-audio` warns |
+| The JSON Schema does not say the mode rules | said in the field descriptions |
+| `*.ogg` not git-ignored | ignored |
+| order-agent's `build_stt` copied session_factory's branch | one shared function (order-agent) |
+
+Left as they are: `blockers` builds the recogniser once to check its type and does not close it (both recognisers used
+here open nothing until they run).
