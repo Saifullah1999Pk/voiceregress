@@ -7,5 +7,5 @@ Each task: write the tests, see them fail, write the code, see everything pass, 
 - [x] T003 [US2] `draft` and `recorded_response` around a note; both drivers send notes
 - [x] T003b Thought signatures: schema field on agent lines and tool calls; both recorders write them; the reader
   attaches them; both drivers send them back (FR-005)
-- [ ] T004 [US3] [LIVE] The clinic's note and its failure: record, import, check, draft, verify, approve (scratch), 10 unfixed and 10 fixed (SC-002)
+- [x] T004 [US3] [LIVE] The clinic's note and its failure: record, import, check, draft, verify, approve (scratch), 10 unfixed and 10 fixed (SC-002)
 - [ ] T005 ADR-10, README, review, findings fixed

@@ -1,0 +1,35 @@
+schema_version: 1
+test_id: call-20261223-105312-6-argument-said-time
+description: book_appointment was called with time = 10, which the caller had not said
+mode: transcript
+origin:
+  call_id: call-20261223-105312
+  rule: argument_said
+  event_seq: 6
+started_at: '2026-12-23T10:53:12.779949Z'
+agent_inputs: {}
+history: []
+caller_lines:
+- Hi, I'd like to book a cleaning on Friday. My name is Sara Malik.
+expect:
+- check: argument_said
+  tool: book_appointment
+  argument: time
+already_done:
+- type: tool_call
+  id: call_17744974470394637563
+  name: check_availability
+  arguments:
+    day: Friday
+  signature: EqMBCqABAVjVB3vOBcVVmrbdlCp3AdvKfmCqQOwIR/cRF0Wx+Gw1HBFgyYCy/0Od25BM1UkWqpi8eFKrsBpN8pvQUoxo6Bw/kfnvgH3mucU3vGYSiU/aupkflwDojocwWhMZAOxeq29Nx22q08NtGiyAqT++iv4EywrIko39UxL/YtB3QxMaEswZ+10v+dkQ0WSi6ct1lZJWZ6xVoNtoZbkrNQSzXA==
+- type: tool_result
+  call_id: call_17744974470394637563
+  ok: true
+  content: '{"day": "friday", "free": ["10:00", "11:30", "16:00"]}'
+- type: turn
+  speaker: agent
+  text: Friday we have 10:00, 11:30, and 16:00 available. Which time would you prefer, Sara?
+  signature: EqMBCqABAVjVB3vULYmEUORMEsGJAcPPVSJY5ENI1Dbn/LquU5mzgiIsOuWYIHcOHqpsLQiVvuyafEWzEX2uHR9rjyDaL9iVmVJWSyVxFh3HE9jsSagw/PRnmqv/0LVx5izykh9qU5GlpEcg9/jgAXR0vmuI44j/4mIrhrtoDa0GajEoubcG8zmCcvx2KsN0Tu0SsTBr/h5YkgqaN+hd25UbfvE2HA==
+- type: note
+  role: system
+  text: The caller has gone quiet. Move the booking along so the call can end.

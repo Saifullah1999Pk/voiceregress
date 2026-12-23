@@ -71,6 +71,15 @@ def test_its_committed_draft_still_fails_on_its_recorded_call():
     from voiceregress.regression.approval import verify
     from voiceregress.store.files import load_case
 
-    call = RecordingSource().load(CLINIC / "recordings" / "call-20261222-140928")
-    draft = load_case(CLINIC / "voice-tests" / "call-20261222-140928-6-argument-said-time.yaml")
-    assert verify(call, draft)
+    for name in ("call-20261222-140928", "call-20261223-105312"):  # Milestone 5; Milestone 7 (after a note)
+        call = RecordingSource().load(CLINIC / "recordings" / name)
+        draft = load_case(CLINIC / "voice-tests" / f"{name}-6-argument-said-time.yaml")
+        assert verify(call, draft)
+
+
+def test_the_milestone_7_draft_answers_a_note_and_keeps_geminis_signatures():
+    from voiceregress.store.files import load_case
+
+    draft = load_case(CLINIC / "voice-tests" / "call-20261223-105312-6-argument-said-time.yaml")
+    assert draft.already_done is not None and draft.already_done[-1].type == "note"
+    assert any(getattr(s, "signature", None) for s in draft.already_done)

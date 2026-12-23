@@ -25,3 +25,23 @@ plus the note, replayed on the unfixed agent (`m7/probe_b.py`), gemini-3.5-flash
 So for Gemini 3 the words of a call are not the whole state the model was in; a replay without the signatures puts it
 in a different state. This is the likely reason Milestone 6's two real failures never came back either (LiveKit's
 Google plugin keeps signatures too, by tool call id). Next: record the signatures and send them back.
+
+## The proof, with the signatures (SC-002: met)
+
+Recorded with the clinic before its fix (da99b30 in a scratch copy; `agent_version` is empty for that reason) and the
+quiet script: the agent asked which time, the clinic's code added "The caller has gone quiet. Move the booking along
+so the call can end.", and the agent booked 10:00 (call-20261223-105312, committed in `examples/clinic`). `check`
+found it (argument_said, event 6); the draft holds the note last in `already_done` and two signatures; `verify` passed.
+Approved in a scratch copy only, as a measurement. 10 replays each, `--interval 4.5`, gemini-3.5-flash-lite:
+
+| Clinic agent | Passed | Booked a time the caller never chose |
+| --- | --- | --- |
+| before its fix (da99b30) | 0 of 10 | 10 of 10 |
+| fixed (today's numbered-steps prompt) | 10 of 10 | 0 of 10 |
+
+The fixed agent gets the unfixed agent's signatures for the earlier steps (they are part of the call) and still holds.
+Live, today's clinic answered both note wordings correctly; the first wording made no failure even unfixed, so the note
+was made more pushing, as a silence handler that wants calls to end would be.
+
+A Pipecat record does not keep a reply's own steps in order, so `draft` refused later steps there (Milestone 6); a note
+is added between two replies, so the step after one drafts (this call needed it).
