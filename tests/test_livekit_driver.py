@@ -258,3 +258,17 @@ async def test_a_recorded_signature_is_sent_instead_of_the_placeholder(case):
     model = FakeGemini(calls('{"minutes": 45}'))
     await TranscriptDriver().run(later, target(model))
     assert model._thought_signatures == {"q1": b"\x01call", "t1": b"\x02text", "q2": b"real"}
+
+
+async def test_signatures_reach_a_model_inside_a_wrapper(case):
+    """order-agent hedges two models (``models``); LiveKit's FallbackAdapter keeps ``_llm_instances``."""
+    inner = FakeGemini()
+    outer = FakeLLM(calls('{"minutes": 45}'))
+    outer.models = [inner]
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}, "signature": "AWNhbGw="},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    await TranscriptDriver().run(later, target(outer))
+    assert inner._thought_signatures["q1"] == b"\x01call"

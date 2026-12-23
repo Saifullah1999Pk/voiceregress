@@ -91,18 +91,17 @@ def _same_text(a: str, b: str) -> bool:
     return bool(a and b) and (a.startswith(b) or b.startswith(a))
 
 
-def _attach_signatures(events: list[dict[str, Any]], items: list[Any]) -> None:
+def _bookmark(item: dict[str, Any]) -> dict[str, Any]:
+    mark = item.get("bookmark")
+    return mark if isinstance(mark, dict) else {}
+
+
+def _attach_call_signatures(events: list[dict[str, Any]], items: list[Any]) -> None:
+    """A signature for a tool call goes to the call with that id, written before or after it (LiveKit: after)."""
     for item in filter(_signed, items):
-        mark = item.get("bookmark") if isinstance(item.get("bookmark"), dict) else {}
+        call_id = _bookmark(item).get("function_call")
         for event in events:
-            if event.get("signature"):
-                continue
-            if event["type"] == "tool_call" and event["id"] == mark.get("function_call"):
-                event["signature"] = item["signature"]
-                break
-            text = mark.get("text")
-            agent_line = event["type"] == "turn" and event["speaker"] == "agent"
-            if agent_line and isinstance(text, str) and _same_text(event["text"], text):
+            if event["type"] == "tool_call" and event["id"] == call_id and not event.get("signature"):
                 event["signature"] = item["signature"]
                 break
 
@@ -229,8 +228,12 @@ class RecordingSource:
             offset = max(0, round((when(item) - started) * 1000))
             events.append({"type": kind, "seq": len(events) + 1, "offset_ms": offset, **fields})
 
+        waiting_text: list[dict[str, Any]] = []  # signatures for a reply's text: Pipecat writes each before its reply
         for item in items:
             kind = item.get("type")
+            if _signed(item) and isinstance(_bookmark(item).get("text"), str):
+                waiting_text.append(item)
+                continue
             if _added(item):
                 if any(e["type"] == "turn" for e in events):  # the instructions before the first line stay out
                     add("note", item, role=item["role"], text=_message_text(item))
@@ -239,6 +242,12 @@ class RecordingSource:
                 text = " ".join(part for part in item.get("content", []) if isinstance(part, str))
                 speaker = "caller" if item["role"] == "user" else "agent"
                 add("turn", item, speaker=speaker, text=text, interrupted=bool(item.get("interrupted")) or None)
+                signed = next(
+                    (w for w in waiting_text if speaker == "agent" and _same_text(text, _bookmark(w)["text"])), None
+                )
+                if signed is not None:  # the first reply after it with that text, never an earlier one
+                    events[-1]["signature"] = signed["signature"]
+                    waiting_text.remove(signed)
             elif kind == "function_call":
                 add(
                     "tool_call",
@@ -252,7 +261,7 @@ class RecordingSource:
             elif kind == "function_call_output" and any(e.get("id") == item.get("call_id") for e in events):
                 add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=str(item.get("output", "")))
             ended = max(ended, _time(item, ended))
-        _attach_signatures(events, items)
+        _attach_call_signatures(events, items)
         audio = []
         if meta.audio_started_at is not None and (folder / AUDIO).exists():
             digest = hashlib.sha256((folder / AUDIO).read_bytes()).hexdigest()

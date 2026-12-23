@@ -177,6 +177,10 @@ redact:
 The same text always gets the same label. Write rules so that they match the label too (`'\[address-|House 12'`).
 `phones: false` turns the phone numbers off.
 
+A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
+pattern would break them. `from_tools: true` on `argument_said` counts a number from a tool's result or from a note of
+your agent's code.
+
 It is a net with holes. A number split over two lines, an address the recogniser misheard, names, and the audio itself
 are not caught. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
 what a test compares. A string of ten spoken digits can be taken for a phone number. `import` prints what it replaced: read it, and

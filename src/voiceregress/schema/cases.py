@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
-from voiceregress.schema.base import Model, Pattern
+from voiceregress.schema.base import Model, Pattern, Signature
 from voiceregress.schema.calls import NoteRole, SafeId, Speaker
 
 
@@ -16,7 +16,7 @@ class Turn(Model):
     type: Literal["turn"] = "turn"
     speaker: Speaker
     text: str
-    signature: str | None = Field(
+    signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
 
@@ -30,7 +30,7 @@ class ToolCall(Model):
     id: str
     name: str
     arguments: dict[str, Any]
-    signature: str | None = Field(
+    signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
 

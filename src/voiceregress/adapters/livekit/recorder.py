@@ -59,6 +59,14 @@ def _folder_for(root: Path, room: str) -> Path:
     raise FileExistsError(f"no free folder name for {stem} in {root}")
 
 
+def _current_agent(session: Any) -> Any:
+    """The session's agent, or None: LiveKit raises while no agent is running (before start, after a failed start)."""
+    try:
+        return getattr(session, "current_agent", None)
+    except Exception:
+        return None
+
+
 class _Recorder:
     def __init__(self, folder: Path, meta: dict[str, Any], session: Any = None) -> None:
         self.folder = folder
@@ -96,7 +104,7 @@ class _Recorder:
     def code_notes(self) -> None:
         """Messages the agent's code put in the agent's own conversation (``update_chat_ctx``: order-agent's nudge).
         LiveKit adds them to neither the session's history nor its events, so they are looked for here (ADR-10)."""
-        agent = getattr(self._session, "current_agent", None)
+        agent = _current_agent(self._session)
         if agent is None:
             return
         try:
@@ -106,7 +114,7 @@ class _Recorder:
                 if getattr(item, "type", None) == "message"
                 and item.role in ("developer", "system")
                 and item.id not in self._noted
-                and item.created_at >= self.meta["started_at"]  # the instructions, before the call, stay out
+                and not str(item.id).startswith("lk.")  # LiveKit's own instructions, re-made on every update
             ]
             if new:
                 self.write(new)
@@ -120,6 +128,15 @@ class _Recorder:
                 file.write(json.dumps(item) + "\n")
             file.flush()
 
+    def before_the_call(self) -> None:
+        """What the agent's conversation holds when recording starts is not a note (its instructions): by id, not by
+        time, since a coarse clock gives them the same time as the start."""
+        agent = _current_agent(self._session)
+        try:
+            self._noted.update(item.id for item in getattr(getattr(agent, "chat_ctx", None), "items", []))
+        except Exception as exc:
+            self.error("reading the agent's own conversation", exc)
+
     def on_item(self, event: Any) -> None:
         self.code_notes()  # before the item: the agent's answer comes after the message it answers
         try:
@@ -130,13 +147,15 @@ class _Recorder:
     def signatures(self, calls: Iterable[Any]) -> list[dict[str, Any]]:
         """The Gemini thought signatures LiveKit's Google plugin kept for these calls (on the model, by call id, not
         public; also inside a model that wraps others). A replay without them is another state (ADR-10)."""
-        agent = getattr(self._session, "current_agent", None)
+        agent = _current_agent(self._session)
         stores: list[dict[Any, Any]] = []
         found = [getattr(agent, "llm", None), getattr(self._session, "llm", None)]
+        seen: set[int] = set()
         while found:
             model = found.pop()
-            if model is None:
+            if model is None or id(model) in seen:
                 continue
+            seen.add(id(model))
             store = getattr(model, "_thought_signatures", None)
             if isinstance(store, dict):
                 stores.append(store)
@@ -249,6 +268,7 @@ async def record(
         return None
     try:
         recorder.write(session.history.items)  # what was said before the recorder was attached
+        recorder.before_the_call()
         session.on("conversation_item_added", recorder.on_item)
         session.on("function_tools_executed", recorder.on_tools)
     except Exception as exc:

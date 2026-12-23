@@ -317,3 +317,35 @@ def test_geminis_signatures_on_livekit_are_recorded_with_their_tool_calls(tmp_pa
     job.end()
     call = RecordingSource().load(folder)
     assert [(e.type, e.signature) for e in call.events if e.type == "tool_call"] == [("tool_call", "AWNhbGw=")]
+
+
+def test_livekits_own_instructions_are_never_a_note(tmp_path):
+    """LiveKit re-creates its instruction items (ids lk.*) with a new time on every update_chat_ctx."""
+    session = FakeSession()
+    session.current_agent = FakeAgent()
+    job = FakeJob(session)
+    session.say("user", "Hello?")
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.current_agent.chat_ctx.items.append(
+        llm.ChatMessage(id="lk.agent_task.instructions.dynamic", role="system", content=["Current time: 10:00."])
+    )
+    session.current_agent.chat_ctx.add_message(role="developer", content="You said nothing.")
+    session.say("assistant", "Sorry.")
+    job.end()
+    notes = [e.text for e in RecordingSource().load(folder).events if e.type == "note"]
+    assert notes == ["You said nothing."]
+
+
+class NoAgentYet(FakeSession):
+    @property
+    def current_agent(self):
+        raise RuntimeError("AgentSession isn't running")
+
+
+def test_a_session_with_no_agent_running_is_left_alone(tmp_path):
+    session = NoAgentYet()
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.say("assistant", "Hello.")  # must not raise into the call
+    job.end()
+    assert RecordingSource().load(folder).gaps == []

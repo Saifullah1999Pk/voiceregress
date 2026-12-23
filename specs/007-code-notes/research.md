@@ -45,3 +45,23 @@ was made more pushing, as a silence handler that wants calls to end would be.
 
 A Pipecat record does not keep a reply's own steps in order, so `draft` refused later steps there (Milestone 6); a note
 is added between two replies, so the step after one drafts (this call needed it).
+
+## Independent review
+
+3 important, 9 minor, confirmed with offline probes (scratchpad `review007/probes`). Fixed test-first:
+
+| Finding | Fix |
+| --- | --- |
+| Redaction ran over signatures (a `\d{5,}` pattern broke 1.6-10% of real-size ones; the replay then dropped them) | `signature` and a note's `role` are never redacted |
+| LiveKit re-makes its instruction items (`lk.*` ids) with a new time on every update: recorded as notes | `lk.*` items are skipped |
+| `current_agent` raises while no agent runs: the recorder could raise into the call | read it inside a guard; no agent is nothing to read |
+| A text signature could attach to an earlier line with the same start | text signatures attach to the first matching reply after them |
+| Signatures were not checked as base64 | the schema refuses one by name |
+| The LiveKit driver did not look inside wrapped models | it finds the plugin's stores as the recorder does |
+| Pipecat logged signatures as incompatible on other models | sent only to a Gemini adapter |
+| The wrapped-model walk had no visited set | it has |
+| Docs: signatures not redacted; `from_tools` counts notes | ADR-10, README |
+
+Declined, with the reason in ADR-10: an option to replay without signatures (they are part of the call's state).
+While fixing, a test flaked in 1 of ~6 full runs: the recorder excluded the instructions by time, and Windows' coarse
+clock gave them the start's time. It now excludes what the agent's conversation held at the start by id (8 of 8 runs).

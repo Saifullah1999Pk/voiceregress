@@ -88,6 +88,14 @@ def _messages(case: TestCase) -> list[dict[str, Any]]:
     return messages
 
 
+def _speaks_gemini(llm: Any) -> bool:
+    """Signatures are Google's: another model's adapter would log each one as incompatible."""
+    try:
+        return "Gemini" in type(llm.get_llm_adapter()).__name__
+    except Exception:
+        return False
+
+
 def _signatures(case: TestCase) -> list[LLMSpecificMessage]:
     """The steps' recorded Gemini thought signatures, as Pipecat's Gemini adapter takes them: it puts each back on what
     its bookmark names (a tool call's id, or a reply's text). Without them Gemini is in another state (ADR-10)."""
@@ -95,10 +103,7 @@ def _signatures(case: TestCase) -> list[LLMSpecificMessage]:
     for step in replay_steps(case):
         if not isinstance(step, Turn | ToolCall) or not step.signature:
             continue
-        try:
-            signature = base64.b64decode(step.signature, validate=True)
-        except ValueError:
-            continue
+        signature = base64.b64decode(step.signature)  # the schema checked it is base64
         bookmark = {"function_call": step.id} if isinstance(step, ToolCall) else {"text": step.text}
         message = {"type": "thought_signature", "signature": signature, "bookmark": bookmark}
         found.append(LLMSpecificMessage(llm="google", message=message))
@@ -192,7 +197,8 @@ class TranscriptDriver:
             if hasattr(agent.llm, "_run_function_calls_past_extensions"):  # Pipecat 1.19: where extensions' calls go
                 agent.llm._run_function_calls_past_extensions = record
             agent.llm._run_function_call = record_one  # the last step of every path to a tool
-            messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *_signatures(case)]
+            signed = _signatures(case) if _speaks_gemini(agent.llm) else []
+            messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *signed]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
             errors = _Errors()
             reply = _Reply(errors.done, errors.errors)

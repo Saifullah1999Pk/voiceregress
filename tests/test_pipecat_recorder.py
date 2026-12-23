@@ -252,3 +252,26 @@ async def test_geminis_thought_signatures_are_kept_with_their_steps(tmp_path):
         if getattr(e, "signature", None)
     }
     assert signed == {("tool_call", "c1"): "AWNhbGw=", ("turn", "Friday at 3 is free."): "AnRleHQ="}
+
+
+async def test_a_text_signature_goes_to_its_own_reply_not_an_earlier_one(tmp_path):
+    rec = recorder(tmp_path)
+    first = {"role": "assistant", "content": "Okay."}
+    later = {"role": "assistant", "content": "Okay. Which time would you like?"}
+    await show(
+        rec,
+        SYSTEM,
+        USER,
+        first,
+        {"role": "user", "content": "Friday."},
+        _signed(b"\x02text", {"text": "Okay. Which time would you like?"}),
+        later,
+    )
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    lines = [
+        (e.text, e.signature)
+        for e in RecordingSource().load(rec.folder).events
+        if e.type == "turn" and e.speaker == "agent"
+    ]
+    assert lines == [("Okay.", None), ("Okay. Which time would you like?", "AnRleHQ=")]

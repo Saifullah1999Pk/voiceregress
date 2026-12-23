@@ -111,16 +111,30 @@ def _sign_this_turn(case: TestCase, model: llm.LLM[Any]) -> None:
     """LiveKit's Google plugin sends the signatures it keeps by call id (``_thought_signatures``, not public). Each
     recorded tool call gets the call's own signature back (without it Gemini is in another state, ADR-10); the calls of
     this turn with none recorded get the placeholder. Other models have no such store and are left alone."""
-    signatures = getattr(model, "_thought_signatures", None)
-    if not isinstance(signatures, dict):
-        return
-    for step in replay_steps(case):
-        if isinstance(step, ToolCall) and step.signature:
-            with contextlib.suppress(ValueError):
-                signatures[step.id] = base64.b64decode(step.signature, validate=True)
-    for step in case.already_done or []:
-        if isinstance(step, ToolCall):
-            signatures.setdefault(step.id, GOOGLE_PLACEHOLDER_SIGNATURE)
+    for signatures in _signature_stores(model):
+        for step in replay_steps(case):
+            if isinstance(step, ToolCall) and step.signature:
+                signatures[step.id] = base64.b64decode(step.signature)  # the schema checked it is base64
+        for step in case.already_done or []:
+            if isinstance(step, ToolCall):
+                signatures.setdefault(step.id, GOOGLE_PLACEHOLDER_SIGNATURE)
+
+
+def _signature_stores(model: Any) -> list[dict[Any, Any]]:
+    """The Google plugin's stores in this model and in the models it wraps (order-agent's ``models``, LiveKit's
+    FallbackAdapter's ``_llm_instances``), as the recorder finds them."""
+    stores, found, seen = [], [model], set()
+    while found:
+        current = found.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(store := getattr(current, "_thought_signatures", None), dict):
+            stores.append(store)
+        for inner in ("models", "_llm_instances"):
+            if isinstance(getattr(current, inner, None), list):
+                found += getattr(current, inner)
+    return stores
 
 
 def _parameters(agent: Agent) -> dict[str, set[str]]:

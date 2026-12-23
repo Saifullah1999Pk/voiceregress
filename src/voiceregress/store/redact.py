@@ -51,7 +51,8 @@ def _kind(name: str) -> str:
 
 # What identifies the call and ties its events together. All else is read, also fields this version does not know.
 _CALL_KEEPS = {"schema_version", "call_id", "source", "started_at", "ended_at", "audio", "gaps"}
-_EVENT_KEEPS = {"type", "seq", "offset_ms", "id", "call_id", "name", "speaker", "recogniser", "ok"}
+# signature: the model's opaque state, base64; a pattern hitting it would break the replay (ADR-10). role: a note's.
+_EVENT_KEEPS = {"type", "seq", "offset_ms", "id", "call_id", "name", "speaker", "recogniser", "ok", "signature", "role"}
 
 
 class Redaction(Model):

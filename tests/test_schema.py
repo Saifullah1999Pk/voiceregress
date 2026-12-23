@@ -265,3 +265,11 @@ def test_a_recorded_tool_call_keeps_its_signature(call_data):
     call_data["events"][1]["signature"] = "c2ln"
     call = parse(CallRecord, call_data)
     assert call.events[1].signature == "c2ln" and unknown_fields(call) == []
+
+
+def test_a_signature_that_is_not_base64_is_refused_by_name():
+    with pytest.raises(SchemaError, match="signature"):
+        parse(
+            TestCase,
+            {**CASE, "history": [{"type": "turn", "speaker": "agent", "text": "Hi", "signature": "not base64!"}]},
+        )

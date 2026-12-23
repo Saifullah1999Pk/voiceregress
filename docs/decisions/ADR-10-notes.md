@@ -27,6 +27,12 @@ clinic agent's failure came back 0 of 10 times; with the call's signatures, 10 o
 reasoning from step to step in them, so the words alone are not the state the model was in. A fixed agent still gets
 them for the steps the call took (they are part of the call, as its lines are) and is judged on its own next step.
 
+There is no option to replay without them: a call's signatures are part of its state, as its lines are, and a
+replay without them tests a moment that never happened. To compare, edit a copy of the test (its hash then differs).
+Signatures are not redacted (a pattern would break them); they are opaque, encrypted by the provider, and no words of
+the call are known to be readable from them. `argument_said` with `from_tools: true` also takes a number from a note:
+the agent's code gave it, as a tool would.
+
 LiveKit's Google plugin keeps signatures on the model, by tool call id, and has none for text; Pipecat keeps them in
 the context with a bookmark (a tool call's id, or a reply's text). The recorders read them from there; both are not
 public and may change with a release, which then shows as a replay that no longer repeats the call, not as a pass.

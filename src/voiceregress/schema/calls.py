@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from voiceregress.schema.base import Model
+from voiceregress.schema.base import Model, Signature
 
 SafeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]  # it becomes a file name
 Speaker = Literal["caller", "agent"]
@@ -31,7 +31,7 @@ class TurnEvent(CallEvent):
     text: str
     recogniser: str | None = Field(default=None, description="What transcribed a caller's turn")
     interrupted: bool | None = Field(default=None, description="The line was cut off before it was finished")
-    signature: str | None = Field(
+    signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
 
@@ -41,7 +41,7 @@ class ToolCallEvent(CallEvent):
     id: str
     name: str
     arguments: dict[str, Any]
-    signature: str | None = Field(
+    signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
 
