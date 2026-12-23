@@ -71,7 +71,9 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
         raise DraftError(
             f"the result of {', '.join(late)} came after the caller had spoken; that cannot be replayed yet"
         )
-    if done and call.steps_in_order is False:
+    # On a record that may not keep a reply's own steps in order (Pipecat), only a note is a sure boundary: the
+    # agent's code adds it between two replies, so the step after it is a whole reply (ADR-10).
+    if done and call.steps_in_order is False and not isinstance(done[-1], NoteEvent):
         raise DraftError(
             "the failure came after a tool's result, and this recording does not keep the order of the agent's steps "
             "within a reply, so the step cannot be replayed"

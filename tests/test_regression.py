@@ -425,3 +425,12 @@ def test_check_shows_a_note():
     from voiceregress.schema.calls import NoteEvent
 
     assert _describe(NoteEvent(seq=1, offset_ms=0, role="developer", text="Continue.")) == "note (developer): Continue."
+
+
+def test_on_a_record_out_of_order_the_step_after_a_note_still_drafts(call_data):
+    """A note is added between two replies, so the step after it is a whole reply even where a reply's own steps may be
+    out of order (Pipecat); the step after a tool's result is still refused there."""
+    call_data["steps_in_order"] = False
+    call = _later_step(call_data, LOOK_UP, FOUND, NUDGE)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.already_done or []] == ["tool_call", "tool_result", "note"]
