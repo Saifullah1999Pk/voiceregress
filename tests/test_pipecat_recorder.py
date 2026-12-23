@@ -209,3 +209,14 @@ async def test_a_pipecat_call_says_its_steps_within_a_reply_may_be_out_of_order(
     await rec.on_push_frame(pushed(EndFrame()))
     await rec.cleanup()
     assert RecordingSource().load(rec.folder).steps_in_order is False
+
+
+async def test_a_message_the_clinics_code_added_is_a_note(tmp_path):
+    rec = recorder(tmp_path)
+    nudge = {"role": "system", "content": "The caller has gone quiet."}
+    await show(rec, SYSTEM, USER, REPLY, nudge)
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    events = RecordingSource().load(rec.folder).events
+    assert [e.type for e in events] == ["turn", "turn", "note"]  # the instructions before the first line stay out
+    assert (events[2].role, events[2].text) == ("system", "The caller has gone quiet.")

@@ -59,10 +59,12 @@ def _folder_for(root: Path, room: str) -> Path:
 
 
 class _Recorder:
-    def __init__(self, folder: Path, meta: dict[str, Any]) -> None:
+    def __init__(self, folder: Path, meta: dict[str, Any], session: Any = None) -> None:
         self.folder = folder
         self.meta = meta
         self.audio: Any = None
+        self._session = session
+        self._noted: set[str] = set()  # ids of the agent's code's messages already written
         self._write_meta()
 
     def _write_meta(self) -> None:
@@ -90,19 +92,43 @@ class _Recorder:
                 file.write(json.dumps(_item(item)) + "\n")
             file.flush()
 
+    def code_notes(self) -> None:
+        """Messages the agent's code put in the agent's own conversation (``update_chat_ctx``: order-agent's nudge).
+        LiveKit adds them to neither the session's history nor its events, so they are looked for here (ADR-10)."""
+        agent = getattr(self._session, "current_agent", None)
+        if agent is None:
+            return
+        try:
+            new = [
+                item
+                for item in agent.chat_ctx.items
+                if getattr(item, "type", None) == "message"
+                and item.role in ("developer", "system")
+                and item.id not in self._noted
+                and item.created_at >= self.meta["started_at"]  # the instructions, before the call, stay out
+            ]
+            if new:
+                self.write(new)
+                self._noted.update(item.id for item in new)
+        except Exception as exc:
+            self.error("reading the agent's own conversation", exc)
+
     def on_item(self, event: Any) -> None:
+        self.code_notes()  # before the item: the agent's answer comes after the message it answers
         try:
             self.write([event.item])
         except Exception as exc:
             self.error("writing a conversation item", exc)
 
     def on_tools(self, event: Any) -> None:
+        self.code_notes()
         try:
             self.write([*event.function_calls, *event.function_call_outputs])
         except Exception as exc:
             self.error("writing tool calls", exc)
 
     async def finish(self, ctx: Any, session: Any) -> None:
+        self.code_notes()
         if self.audio is not None:
             try:
                 await self.audio.aclose()
@@ -172,7 +198,7 @@ async def record(
             "finished": False,
             "errors": [],
         }
-        recorder = _Recorder(target, meta)
+        recorder = _Recorder(target, meta, session)
     except Exception as exc:
         logger.warning(f"voiceregress recorder: not recording: {type(exc).__name__}: {exc}")
         return None

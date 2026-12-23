@@ -262,3 +262,38 @@ def test_the_errors_written_down_are_capped(tmp_path):
     errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
     assert len(errors) <= 21
     assert "more" in errors[-1]
+
+
+class FakeAgent:
+    """The agent's own conversation: what its code adds with update_chat_ctx never reaches the session's history."""
+
+    def __init__(self):
+        self.chat_ctx = llm.ChatContext.empty()
+        self.chat_ctx.add_message(role="system", content="You order food.")  # the instructions: never a note
+
+
+def test_a_message_the_agents_code_added_is_recorded_once_and_imported_in_place(tmp_path):
+    session = FakeSession()
+    session.current_agent = FakeAgent()
+    job = FakeJob(session)
+    session.say("user", "Bundu Khan, hello.")
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.current_agent.chat_ctx.add_message(role="developer", content="You said nothing. Continue the call.")
+    session.say("assistant", "I'd like to order.")
+    session.tool("c1", "confirm", '{"total": 5}', '{"ok": false}')  # a second event: the note is not written twice
+    job.end()
+    lines = (folder / "events.jsonl").read_text(encoding="utf-8")
+    assert lines.count("You said nothing") == 1 and "You order food" not in lines
+    call = RecordingSource().load(folder)  # with LiveKit's report, which does not hold the note
+    assert [e.type for e in call.events] == ["turn", "note", "turn", "tool_call", "tool_result"]
+    assert call.events[1].role == "developer" and call.gaps == []
+
+
+def test_reading_the_agents_conversation_never_reaches_the_call(tmp_path):
+    session = FakeSession()
+    session.current_agent = object()  # no chat_ctx: the recorder notes it and goes on
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.say("assistant", "Hello.")
+    job.end()
+    assert [e.type for e in RecordingSource().load(folder).events] == ["turn"]

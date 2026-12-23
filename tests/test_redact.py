@@ -170,3 +170,14 @@ def test_a_phone_number_as_a_key_is_replaced(call_data):
 def test_a_label_name_cannot_hold_a_number(kind):
     with pytest.raises(SchemaError):
         parse(Redaction, {"patterns": {kind: ["a"]}})
+
+
+def test_a_note_is_redacted_like_a_line(call_data):
+    call_data["events"].insert(
+        4,
+        {"type": "note", "seq": 0, "offset_ms": 950, "role": "developer", "text": "Give your number 0300-1234567 now."},
+    )
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    clean, _ = redact(parse(CallRecord, call_data))
+    assert "1234567" not in clean.events[4].text and clean.events[4].role == "developer"
