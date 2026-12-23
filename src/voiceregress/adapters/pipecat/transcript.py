@@ -34,6 +34,7 @@ from voiceregress.schema.cases import (
     ArgumentSaidCheck,
     HeardCheck,
     HeardNumberCheck,
+    Note,
     NotSaidCheck,
     TestCase,
     ToolCall,
@@ -68,6 +69,8 @@ def _messages(case: TestCase) -> list[dict[str, Any]]:
     for step in replay_steps(case):
         if isinstance(step, Turn):
             messages.append({"role": "user" if step.speaker == "caller" else "assistant", "content": step.text})
+        elif isinstance(step, Note):
+            messages.append({"role": step.role, "content": step.text})
         elif isinstance(step, ToolCall):
             call = {
                 "id": step.id,

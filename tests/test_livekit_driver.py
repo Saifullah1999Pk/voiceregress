@@ -236,3 +236,12 @@ async def test_calls_made_together_stay_one_step(case):
     alone = next(i for i in model.asked.items if i.type == "function_call")  # the history's one call
     assert b1.group_id is not None and b1.group_id == b2.group_id
     assert alone.group_id != b1.group_id
+
+
+async def test_a_note_is_sent_in_its_role(case):
+    note = {"type": "note", "role": "developer", "text": "You said nothing. Continue the call."}
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": [note]})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    last = model.asked.items[-1]
+    assert (last.type, last.role, last.text_content) == ("message", "developer", "You said nothing. Continue the call.")

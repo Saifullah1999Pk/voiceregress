@@ -10,6 +10,7 @@ from voiceregress.schema.base import Model
 
 SafeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]  # it becomes a file name
 Speaker = Literal["caller", "agent"]
+NoteRole = Literal["developer", "system"]  # a message the agent's own code put in the conversation
 
 
 class Source(Model):
@@ -46,7 +47,15 @@ class ToolResultEvent(CallEvent):
     content: str = Field(description="Exactly what the agent's model was given")
 
 
-Event = Annotated[TurnEvent | ToolCallEvent | ToolResultEvent, Field(discriminator="type")]
+class NoteEvent(CallEvent):
+    """A message the agent's own code added during the call (a nudge after an empty turn), as its model got it."""
+
+    type: Literal["note"] = "note"
+    role: NoteRole
+    text: str
+
+
+Event = Annotated[TurnEvent | ToolCallEvent | ToolResultEvent | NoteEvent, Field(discriminator="type")]
 
 
 class AudioRef(Model):

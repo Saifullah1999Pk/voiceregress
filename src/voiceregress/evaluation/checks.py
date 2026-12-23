@@ -15,6 +15,7 @@ from voiceregress.schema.cases import (
     Expectation,
     HeardCheck,
     HeardNumberCheck,
+    Note,
     NotSaidCheck,
     TestCase,
     ToolCall,
@@ -34,7 +35,7 @@ def judge(case: TestCase, seen: Observation) -> list[str]:
         return ["the agent said nothing and called no tool"]
     steps = replay_steps(case)
     caller = [s.text for s in steps if isinstance(s, Turn) and s.speaker == "caller"]
-    told = [s.content for s in steps if isinstance(s, ToolResult)]
+    told = [s.content if isinstance(s, ToolResult) else s.text for s in steps if isinstance(s, ToolResult | Note)]
     return [reason for expected in case.expect for reason in _judge(expected, seen, caller, told)]
 
 

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from voiceregress.schema.calls import AudioRef, CallRecord, Event, ToolCallEvent, ToolResultEvent, TurnEvent
+from voiceregress.schema.calls import AudioRef, CallRecord, Event, NoteEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from voiceregress.schema.cases import (
     AudioClip,
     Expectation,
     HeardCheck,
     HeardNumberCheck,
+    Note,
     Origin,
     Step,
     TestCase,
@@ -31,6 +32,8 @@ def _step(event: Event) -> Step:
         return Turn(speaker=event.speaker, text=event.text)
     if isinstance(event, ToolCallEvent):
         return ToolCall(id=event.id, name=event.name, arguments=event.arguments)
+    if isinstance(event, NoteEvent):
+        return Note(role=event.role, text=event.text)
     return ToolResult(call_id=event.call_id, ok=event.ok, content=event.content)
 
 
@@ -46,10 +49,11 @@ def _response_start(call: CallRecord, event_seq: int) -> int:
 
 
 def _step_start(call: CallRecord, event_seq: int) -> tuple[int, int]:
-    """Where the response holding this event begins, and where its step does: after the last tool result before it."""
+    """Where the response holding this event begins, and where its step does: after the last tool result, or note of
+    the agent's code, before it (the model answered that)."""
     start = _response_start(call, event_seq)
     at = next(i for i, e in enumerate(call.events) if e.seq == event_seq)
-    results = [i for i in range(start, at) if isinstance(call.events[i], ToolResultEvent)]
+    results = [i for i in range(start, at) if isinstance(call.events[i], ToolResultEvent | NoteEvent)]
     return start, (results[-1] + 1 if results else start)
 
 
@@ -100,7 +104,7 @@ def recorded_response(call: CallRecord, event_seq: int) -> Observation:
     said: list[str] = []
     tools: list[ToolCall] = []
     for event in call.events[_step_start(call, event_seq)[1] :]:
-        if _caller(event) or isinstance(event, ToolResultEvent):
+        if _caller(event) or isinstance(event, ToolResultEvent | NoteEvent):
             break
         if isinstance(event, TurnEvent):
             said.append(event.text)

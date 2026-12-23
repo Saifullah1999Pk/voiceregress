@@ -169,3 +169,11 @@ async def test_a_later_step_goes_on_from_what_the_agent_already_did():
         ("b2", "Monday: 10:00"),
         ("b1", "Friday: 16:00"),
     ]
+
+
+async def test_a_note_is_sent_in_its_role():
+    note = {"type": "note", "role": "system", "text": "The caller is quiet."}
+    later = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": [note]})
+    llm = FakeLLM()
+    await TranscriptDriver().run(later, lambda inputs, started: agent(llm))
+    assert llm.seen[-1] == {"role": "system", "content": "The caller is quiet."}

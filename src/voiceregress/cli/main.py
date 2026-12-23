@@ -20,7 +20,7 @@ from voiceregress.regression.draft import DraftError, caller_audio, clip_bounds,
 from voiceregress.regression.modes import describe, replay_modes
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
-from voiceregress.schema.calls import CallRecord, Event, ToolCallEvent, TurnEvent
+from voiceregress.schema.calls import CallRecord, Event, NoteEvent, ToolCallEvent, TurnEvent
 from voiceregress.schema.cases import AudioClip, TestCase
 from voiceregress.schema.contracts import CaseResult, Finding, ReplayDriver, Target
 from voiceregress.store.audio import Audio, AudioError, cut, read_wav, wav_bytes
@@ -95,6 +95,8 @@ def _findings(config: Config, call: CallRecord) -> list[Finding]:
 def _describe(event: Event) -> str:
     if isinstance(event, TurnEvent):
         return f"{event.speaker}: {event.text}"
+    if isinstance(event, NoteEvent):
+        return f"note ({event.role}): {event.text}"
     return f"tool call: {event.name}" if isinstance(event, ToolCallEvent) else f"tool result: {event.content}"
 
 

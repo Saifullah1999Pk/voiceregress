@@ -396,3 +396,32 @@ async def test_transcript_replays_still_start_on_their_timer(call, case):
     driver = SlowDriver("transcript", ASKS)
     await run_case(approve(call, case, "Saif", NOW), driver, target=None, repeat=3, interval=0.0)
     assert driver.most == 3
+
+
+NUDGE = {"type": "note", "offset_ms": 1100, "role": "developer", "text": "You said nothing. Continue the call."}
+
+
+def test_a_note_before_the_callers_lines_stays_in_the_history(call_data):
+    call_data["events"].insert(1, {"seq": 0, **NUDGE})
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.history] == ["turn", "note", "tool_call", "tool_result"]
+    assert case.already_done is None
+
+
+def test_a_failure_right_after_a_note_answers_it(call_data):
+    """order-agent's nudge: the agent's turn came back empty, its code said so, and the agent's answer failed."""
+    call = _later_step(call_data, {"type": "turn", "offset_ms": 1000, "speaker": "agent", "text": "Okay."}, NUDGE)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.already_done or []] == ["turn", "note"]
+    assert verify(call, case)
+    assert recorded_response(call, 8).said == ""  # "Okay." was the step before the note
+
+
+def test_check_shows_a_note():
+    from voiceregress.cli.main import _describe
+    from voiceregress.schema.calls import NoteEvent
+
+    assert _describe(NoteEvent(seq=1, offset_ms=0, role="developer", text="Continue.")) == "note (developer): Continue."

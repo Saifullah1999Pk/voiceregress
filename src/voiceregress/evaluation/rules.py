@@ -12,7 +12,7 @@ from pydantic import ConfigDict, model_validator
 from voiceregress.evaluation.numbers import said_numbers
 from voiceregress.evaluation.phrases import found, says
 from voiceregress.schema.base import Model, Pattern, SchemaError, parse
-from voiceregress.schema.calls import CallRecord, Event, SafeId, ToolCallEvent, ToolResultEvent, TurnEvent
+from voiceregress.schema.calls import CallRecord, Event, NoteEvent, SafeId, ToolCallEvent, ToolResultEvent, TurnEvent
 from voiceregress.schema.cases import ArgumentSaidCheck, NotSaidCheck, ToolNotCalledCheck
 from voiceregress.schema.contracts import Finding, Rule
 
@@ -89,6 +89,8 @@ class ArgumentSaid:
                 caller.append(event.text)
             elif isinstance(event, ToolResultEvent) and self.from_tools:
                 told.append(event.content)
+            elif isinstance(event, NoteEvent) and self.from_tools:
+                told.append(event.text)  # the agent's code gave it, as a tool would
             if not caller or not isinstance(event, ToolCallEvent) or event.name != self.tool:
                 continue  # with no caller line at all, the record cannot show what was never said
             number = never_said(event.arguments.get(self.argument), caller + told, self.unit)

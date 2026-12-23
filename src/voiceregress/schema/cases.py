@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from voiceregress.schema.base import Model, Pattern
-from voiceregress.schema.calls import SafeId, Speaker
+from voiceregress.schema.calls import NoteRole, SafeId, Speaker
 
 
 class Turn(Model):
@@ -36,7 +36,15 @@ class ToolResult(Model):
     content: str
 
 
-Step = Annotated[Turn | ToolCall | ToolResult, Field(discriminator="type")]
+class Note(Model):
+    """A message the agent's own code added (ADR-10): replayed to the model in its role."""
+
+    type: Literal["note"] = "note"
+    role: NoteRole
+    text: str
+
+
+Step = Annotated[Turn | ToolCall | ToolResult | Note, Field(discriminator="type")]
 
 
 class ArgumentSaidCheck(Model):
@@ -145,7 +153,7 @@ class TestCase(Model):
     already_done: list[Step] | None = Field(
         default=None,
         description="What the agent had already done after the caller's lines, in the same reply, ending with a "
-        "tool's result: replayed as recorded, and the agent's next step is judged",
+        "tool's result or a note of its code: replayed as recorded, and the agent's next step is judged",
     )
     approval: Approval | None = None
 
@@ -172,8 +180,8 @@ def _check_already_done(steps: list[Step]) -> None:
         raise ValueError("already_done is empty: leave it out")
     if any(isinstance(s, Turn) and s.speaker == "caller" for s in steps):
         raise ValueError("already_done holds the agent's steps only, no caller line")
-    if not isinstance(steps[-1], ToolResult):
-        raise ValueError("already_done must end with a tool's result")
+    if not isinstance(steps[-1], ToolResult | Note):
+        raise ValueError("already_done must end with a tool's result or a note")
     calls = [s.id for s in steps if isinstance(s, ToolCall)]
     made: set[str] = set()
     answered: set[str] = set()

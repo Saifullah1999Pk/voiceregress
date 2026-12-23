@@ -54,6 +54,48 @@
       "title": "AudioRef",
       "type": "object"
     },
+    "NoteEvent": {
+      "additionalProperties": true,
+      "description": "A message the agent's own code added during the call (a nudge after an empty turn), as its model got it.",
+      "properties": {
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "offset_ms": {
+          "description": "Milliseconds from the start of the call",
+          "minimum": 0,
+          "title": "Offset Ms",
+          "type": "integer"
+        },
+        "type": {
+          "const": "note",
+          "default": "note",
+          "title": "Type",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "developer",
+            "system"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "offset_ms",
+        "role",
+        "text"
+      ],
+      "title": "NoteEvent",
+      "type": "object"
+    },
     "Outcome": {
       "additionalProperties": true,
       "description": "The agent's own account of the call: a claim, not evidence.",
@@ -301,6 +343,7 @@
       "items": {
         "discriminator": {
           "mapping": {
+            "note": "#/$defs/NoteEvent",
             "tool_call": "#/$defs/ToolCallEvent",
             "tool_result": "#/$defs/ToolResultEvent",
             "turn": "#/$defs/TurnEvent"
@@ -316,6 +359,9 @@
           },
           {
             "$ref": "#/$defs/ToolResultEvent"
+          },
+          {
+            "$ref": "#/$defs/NoteEvent"
           }
         ]
       },

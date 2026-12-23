@@ -18,6 +18,7 @@ from voiceregress.schema.cases import (
     ArgumentSaidCheck,
     HeardCheck,
     HeardNumberCheck,
+    Note,
     NotSaidCheck,
     TestCase,
     ToolCall,
@@ -131,6 +132,8 @@ def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
     for step in replay_steps(case):
         if isinstance(step, Turn):
             ctx.add_message(role="user" if step.speaker == "caller" else "assistant", content=step.text)
+        elif isinstance(step, Note):
+            ctx.add_message(role=step.role, content=step.text)
         elif isinstance(step, ToolCall):
             names[step.id] = step.name
             group = group or f"step-{step.id}"  # calls made together are one step of the model's
