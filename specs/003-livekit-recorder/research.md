@@ -25,7 +25,18 @@ start recording before the agent speaks); console mode's text/audio toggle repla
 The voiceregress environment has livekit-agents 1.9.6, order-agent 1.9.1; the files the recorder uses differ only
 cosmetically between the two.
 
-## Still to do (T005)
+## T005: two live calls (2026-12-23)
 
-A live order-agent call recorded and imported (SC-001), and a forced recorder error during a live call (SC-002).
-Saif will make the calls later.
+No person on the line: order-agent's `voiceregress_calls.py` (commit 9e3b296) plays the restaurant in a browser call
+on a local test agent (`order-agent-test`, so the server's agent is never involved). Kokoro speaks five lines, each
+once the agent's `lk.agent.state` has gone from speaking back to listening; the recogniser is Deepgram through
+LiveKit's gateway, as on the server. The recording is then read by `RecordingSource`, with no exporter of order-agent's.
+
+| Call | Result |
+| --- | --- |
+| Clean (SC-001) | PASS: 12 events (5 caller and 5 agent turns, the agent's `end_call` and its result); replay: transcript yes, audio yes; no gaps |
+| Recorder broken while the agent answered line 2 (SC-002) | PASS: the call went on to the agent's own `end_call`; `import` lists "recorder error: writing a conversation item: PermissionError"; the item that was lost came back from LiveKit's report |
+
+The break: the conversation file is swapped for a folder of the same name, so the recorder's next write fails, and
+put back when the agent's turn is over. The first try heard nothing: LiveKit's agent listens only to a track
+published as a microphone, which the script now does.
