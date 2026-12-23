@@ -41,12 +41,14 @@ def build_driver(config: Config, mode: str, folders: dict[str, Path]) -> ReplayD
             from voiceregress.adapters.pipecat.transcript import TranscriptDriver as PipecatDriver
         except ImportError as exc:
             raise ConfigError(f"the pipecat driver needs: pip install 'voiceregress[pipecat]' ({exc})") from exc
-        if mode == "audio":
-            raise ConfigError("audio replay is not built for Pipecat yet: use driver: livekit for audio tests")
         from loguru import logger  # Pipecat logs every frame at DEBUG: a repeated run would drown in it
 
         logger.remove()
         logger.add(sys.stderr, level="WARNING")
+        if mode == "audio":
+            from voiceregress.adapters.pipecat.audio import AudioDriver as PipecatAudioDriver
+
+            return PipecatAudioDriver(folders, timeout=config.timeout)
         return PipecatDriver(timeout=config.timeout)
     try:
         from voiceregress.adapters.livekit.audio import AudioDriver
