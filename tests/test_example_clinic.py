@@ -71,7 +71,8 @@ def test_its_committed_draft_still_fails_on_its_recorded_call():
     from voiceregress.regression.approval import verify
     from voiceregress.store.files import load_case
 
-    for name in ("call-20261222-140928", "call-20261223-105312"):  # Milestone 5; Milestone 7 (after a note)
+    # Milestone 5; Milestone 7 after a note, on Pipecat and on LiveKit
+    for name in ("call-20261222-140928", "call-20261223-105312", "clinic-livekit-20261223-131532"):
         call = RecordingSource().load(CLINIC / "recordings" / name)
         draft = load_case(CLINIC / "voice-tests" / f"{name}-6-argument-said-time.yaml")
         assert verify(call, draft)
@@ -83,3 +84,17 @@ def test_the_milestone_7_draft_answers_a_note_and_keeps_geminis_signatures():
     draft = load_case(CLINIC / "voice-tests" / "call-20261223-105312-6-argument-said-time.yaml")
     assert draft.already_done is not None and draft.already_done[-1].type == "note"
     assert any(getattr(s, "signature", None) for s in draft.already_done)
+
+
+def test_the_livekit_clinic_builds_with_both_tools(monkeypatch):
+    pytest.importorskip("livekit.plugins.google")
+    from livekit.agents import llm
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.syspath_prepend(str(CLINIC))
+    import clinic_livekit
+
+    agent = clinic_livekit.replay({}, datetime(2026, 12, 23, 10, tzinfo=UTC))
+    assert set(llm.ToolContext(agent.tools).function_tools) == {"check_availability", "book_appointment"}
+    assert "Smile Dental Clinic" in str(agent.instructions)
+    sys.modules.pop("clinic_livekit", None)

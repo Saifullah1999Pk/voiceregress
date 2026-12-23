@@ -1,0 +1,11 @@
+{
+  "recorder": "voiceregress 1",
+  "call_id": "clinic-livekit-20261223-131532",
+  "agent_name": "clinic-livekit",
+  "agent_version": null,
+  "agent_inputs": {},
+  "started_at": 1798031732.091669,
+  "audio_started_at": null,
+  "finished": true,
+  "errors": []
+}

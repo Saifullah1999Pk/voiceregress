@@ -65,3 +65,20 @@ is added between two replies, so the step after one drafts (this call needed it)
 Declined, with the reason in ADR-10: an option to replay without signatures (they are part of the call's state).
 While fixing, a test flaked in 1 of ~6 full runs: the recorder excluded the instructions by time, and Windows' coarse
 clock gave them the start's time. It now excludes what the agent's conversation held at the start by id (8 of 8 runs).
+
+## The same proof on LiveKit (T006)
+
+`examples/clinic/clinic_livekit.py` is the clinic on LiveKit Agents with the same prompt, tools and model;
+`call_livekit.py` runs the scripts in a LiveKit text session (no room) with the LiveKit recorder; the clinic's code adds
+its note with `update_chat_ctx`, as order-agent does. Live: the recorder found the note in the agent's own
+conversation and the tool call's signature in the Google plugin's store (it keeps none for text); the import had no
+gaps. With the clinic before its fix, 1 of 3 calls that first asked for a time then booked after the note
+(clinic-livekit-20261223-131532, committed). 10 replays each, `--interval 4.5`, gemini-3.5-flash-lite, LiveKit 1.9.1:
+
+| Clinic agent | Passed |
+| --- | --- |
+| before its fix, with the call's signature | 2 of 10 |
+| before its fix, the signature removed (scratch copy) | 10 of 10 |
+| fixed | 10 of 10 |
+
+So LiveKit depends on the signatures as Pipecat does, and the path works on both frameworks.
