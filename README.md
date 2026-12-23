@@ -83,7 +83,10 @@ never run**, so no test can place a real order.
 
 When the failure came after one of the agent's tool calls returned, in the same reply, the test also keeps what the
 agent had already done (`already_done`: its words, tool calls and their recorded results) and judges the step after
-them ([ADR-09](docs/decisions/ADR-09-later-step.md)). Such a test needs voiceregress 0.2 or later: 0.1.0 does not
+them ([ADR-09](docs/decisions/ADR-09-later-step.md)). A message your agent's own code added during the call (a nudge
+after an empty turn, a note when the caller goes quiet) is kept as a `note` and replayed in its role; Gemini 3's
+thought signatures are kept with their steps and sent back, since without them the model is in another state and an
+earlier decision may not come back ([ADR-10](docs/decisions/ADR-10-notes.md)). Such a test needs voiceregress 0.2 or later: 0.1.0 does not
 know `already_done`, and would replay the first step instead. From 0.2, a test with a field the release does not know
 is neither approved nor run.
 
@@ -185,7 +188,6 @@ read a call before you publish a test made from it.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay audio on Pipecat.
-- Replay a message the agent's own code added during the call (a nudge, a note). `import` names them as a gap.
 - Replay a later step of a reply recorded on Pipecat. Pipecat keeps a reply's parallel tool calls as separate messages
   and its words after them, so the order of the steps is not known; `draft` refuses those.
 - See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
