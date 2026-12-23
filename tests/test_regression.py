@@ -329,10 +329,13 @@ def test_a_later_step_is_refused_when_the_record_cannot_order_its_steps(call_dat
     assert draft(first, RULE.check(first)[0]).already_done is None  # a first step drafts as before
 
 
-def test_a_number_a_tool_gave_the_agent_is_not_invented(call_data):
+def test_a_number_a_tool_gave_counts_only_when_the_rule_says_so(call_data):
+    """A tool that lists free times has not chosen one for the caller (the clinic, Milestone 5); a tool that worked out
+    the total gave it. So tool results count only with ``from_tools``."""
     told = {**FOUND, "content": "Delivery takes 45 minutes."}
     call = _later_step(call_data, LOOK_UP, told)
-    assert RULE.check(call) == []
+    assert [f.event_seq for f in RULE.check(call)] == [8]
+    assert ArgumentSaid("confirm", "minutes", "minutes", from_tools=True).check(call) == []
 
 
 def test_a_test_with_a_field_this_version_does_not_know_is_not_approved(call, case):

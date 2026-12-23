@@ -37,7 +37,7 @@ version: 1
 driver: pipecat            # or livekit
 target: clinic_agent:replay
 rules:
-  - rule: argument_said    # a number given to a tool that neither the caller nor a tool's result said
+  - rule: argument_said    # a number given to a tool that the caller never said (from_tools: true: or a tool gave)
     tool: book_appointment
     argument: time
   - rule: required_first   # a tool called before another succeeded, or before the agent said something

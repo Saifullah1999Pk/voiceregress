@@ -48,7 +48,7 @@ LiveKit's real Google plugin: the three calls go out with the placeholder.
 | LiveKit context split parallel calls into separate steps | consecutive calls share a `group_id` |
 | The signature workaround relies on a private store and can fail quietly | documented in ADR-09: it can only make a test not run, never pass wrongly |
 | `already_done` accepted a result before its call, and two results | refused |
-| `argument_said` took a number from a tool's result as invented | the rule and the check count tool results as given |
+| `argument_said` took a number from a tool's result as invented | `from_tools: true` counts tool results as given; off by default (counting them always hid the clinic's Milestone 5 failure, found in Milestone 7) |
 
 After the fixes: the 224 conversations give the same 163 findings, all drafted and verified; the ten tests on disk keep
 their hashes; 343 tests pass.

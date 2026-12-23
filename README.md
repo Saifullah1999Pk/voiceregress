@@ -49,7 +49,8 @@ version: 1
 driver: livekit                # or pipecat
 target: my_agent.replay:build
 rules:
-  - rule: argument_said        # a number given to a tool that neither the caller nor a tool's result said
+  - rule: argument_said        # a number given to a tool that the caller never said
+                                #   (from_tools: true also accepts one a tool's result gave)
     tool: confirm_order
     argument: delivery_minutes
     unit: minutes              # "half an hour" counts as 30

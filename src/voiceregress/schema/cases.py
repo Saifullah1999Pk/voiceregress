@@ -46,6 +46,7 @@ class ArgumentSaidCheck(Model):
     tool: str
     argument: str
     unit: Literal["minutes"] | None = None
+    from_tools: bool | None = Field(default=None, description="True: a number a tool's result gave counts too")
 
 
 class ToolCalledCheck(Model):

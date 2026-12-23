@@ -68,22 +68,26 @@ def _just_said(call: CallRecord, seq: int) -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class ArgumentSaid:
-    """The agent gave ``tool`` a number for ``argument`` that neither the caller nor a tool's result had said."""
+    """The agent gave ``tool`` a number for ``argument`` that the caller had not said.
+
+    ``from_tools``: a number a tool's result gave counts too (a total the tool worked out). Off by default: a tool that
+    lists the free times has not chosen one for the caller."""
 
     tool: str
     argument: str
     unit: Literal["minutes"] | None = None
     id: str = "argument_said"
+    from_tools: bool = False
 
     def check(self, call: CallRecord) -> list[Finding]:
         findings: list[Finding] = []
         reported: set[Decimal] = set()
         caller: list[str] = []
-        told: list[str] = []  # what the agent's tools answered: a number from there is not invented
+        told: list[str] = []  # what the agent's tools answered, counted only with from_tools
         for event in call.events:
             if isinstance(event, TurnEvent) and event.speaker == "caller":
                 caller.append(event.text)
-            elif isinstance(event, ToolResultEvent):
+            elif isinstance(event, ToolResultEvent) and self.from_tools:
                 told.append(event.content)
             if not caller or not isinstance(event, ToolCallEvent) or event.name != self.tool:
                 continue  # with no caller line at all, the record cannot show what was never said
@@ -97,7 +101,9 @@ class ArgumentSaid:
                     event_seq=event.seq,
                     message=unsaid(self.tool, self.argument, number),
                     evidence=_just_said(call, event.seq),
-                    expectation=ArgumentSaidCheck(tool=self.tool, argument=self.argument, unit=self.unit),
+                    expectation=ArgumentSaidCheck(
+                        tool=self.tool, argument=self.argument, unit=self.unit, from_tools=self.from_tools or None
+                    ),
                 )
             )
         return findings
@@ -217,9 +223,10 @@ class _ArgumentSaid(_Config):
     tool: str
     argument: str
     unit: Literal["minutes"] | None = None
+    from_tools: bool = False
 
     def build(self) -> Rule:
-        return ArgumentSaid(self.tool, self.argument, self.unit, self.id)
+        return ArgumentSaid(self.tool, self.argument, self.unit, self.id, self.from_tools)
 
 
 class _RequiredFirst(_Config):

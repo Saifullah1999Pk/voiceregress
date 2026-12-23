@@ -63,3 +63,14 @@ def test_its_configuration_loads():
 
     config = load_config(CLINIC / "voiceregress.yaml")
     assert config.driver == "pipecat" and [r.id for r in config.rules] == ["check-first", "argument_said"]
+
+
+def test_its_committed_draft_still_fails_on_its_recorded_call():
+    """Guards the example's failure (booked 16:00, a time the caller never said): a rule change once hid it."""
+    from voiceregress.adapters.folder import RecordingSource
+    from voiceregress.regression.approval import verify
+    from voiceregress.store.files import load_case
+
+    call = RecordingSource().load(CLINIC / "recordings" / "call-20261222-140928")
+    draft = load_case(CLINIC / "voice-tests" / "call-20261222-140928-6-argument-said-time.yaml")
+    assert verify(call, draft)

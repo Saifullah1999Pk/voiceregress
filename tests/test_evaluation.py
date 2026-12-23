@@ -253,5 +253,7 @@ def test_a_number_from_a_tools_result_counts_as_given():
         },
     )
     seen = Observation(tool_calls=(Call(id="c", name="confirm", arguments={"minutes": 45}),))
-    assert judge(case, seen) == []
-    assert judge(case, Observation(tool_calls=(Call(id="c", name="confirm", arguments={"minutes": 50}),))) != []
+    assert judge(case, seen) != []  # by default only the caller gives the number
+    counted = case.model_copy(update={"expect": [case.expect[0].model_copy(update={"from_tools": True})]})
+    assert judge(counted, seen) == []
+    assert judge(counted, Observation(tool_calls=(Call(id="c", name="confirm", arguments={"minutes": 50}),))) != []

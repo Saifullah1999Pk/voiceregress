@@ -19,8 +19,9 @@ A recording may say its steps within a reply are not in order (`steps_in_order: 
 each parallel tool call as its own message with its result, and a reply's words after its calls. `draft` refuses a
 later step from such a recording; a recorder that writes a reply's steps in order would lift this.
 
-`argument_said` takes a number from a tool's result as given, not invented: in a later step the agent may pass on what
-its tool told it a moment before.
+`argument_said` can take a number from a tool's result as given (`from_tools: true`): in a later step the agent may
+pass on a total its tool worked out a moment before. It is off by default: a tool that lists the free times has not
+chosen one for the caller (the clinic example's failure, which counting tool results by default hid).
 
 ## Why
 

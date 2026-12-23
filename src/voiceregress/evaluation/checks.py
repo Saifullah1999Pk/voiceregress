@@ -16,7 +16,6 @@ from voiceregress.schema.cases import (
     HeardCheck,
     HeardNumberCheck,
     NotSaidCheck,
-    Step,
     TestCase,
     ToolCall,
     ToolCalledCheck,
@@ -33,15 +32,10 @@ def judge(case: TestCase, seen: Observation) -> list[str]:
         return _hearing(case, seen.heard)
     if not seen.said.strip() and not seen.tool_calls:
         return ["the agent said nothing and called no tool"]
-    given = [text for step in replay_steps(case) if (text := _given(step)) is not None]
-    return [reason for expected in case.expect for reason in _judge(expected, seen, given)]
-
-
-def _given(step: Step) -> str | None:
-    """Where a number may come from: the caller's lines and the results of the agent's tools."""
-    if isinstance(step, ToolResult):
-        return step.content
-    return step.text if isinstance(step, Turn) and step.speaker == "caller" else None
+    steps = replay_steps(case)
+    caller = [s.text for s in steps if isinstance(s, Turn) and s.speaker == "caller"]
+    told = [s.content for s in steps if isinstance(s, ToolResult)]
+    return [reason for expected in case.expect for reason in _judge(expected, seen, caller, told)]
 
 
 def _hearing(case: TestCase, heard: str) -> list[str]:
@@ -62,7 +56,7 @@ def _heard_numbers(heard: str) -> set[Decimal]:
     return {n for part in re.split(r"(?<!\d),|,(?!\d)", heard) for n in said_numbers(part)}
 
 
-def _judge(expected: Expectation, seen: Observation, caller: list[str]) -> list[str]:
+def _judge(expected: Expectation, seen: Observation, caller: list[str], told: list[str]) -> list[str]:
     if isinstance(expected, HeardCheck | HeardNumberCheck):  # the schema keeps them out of transcript tests
         return [f"the check {expected.check} belongs in an audio test"]
     if isinstance(expected, NotSaidCheck):
@@ -70,7 +64,8 @@ def _judge(expected: Expectation, seen: Observation, caller: list[str]) -> list[
         return [] if words is None else [f"the agent said {words!r} and must not"]
     calls = [c for c in seen.tool_calls if c.name == expected.tool]
     if isinstance(expected, ArgumentSaidCheck):
-        return [reason for c in calls if (reason := _argument_said(expected, c, caller))]
+        given = caller + told if expected.from_tools else caller
+        return [reason for c in calls if (reason := _argument_said(expected, c, given))]
     if isinstance(expected, ToolCalledCheck):
         wanted = expected.arguments or {}
         if any(all(k in c.arguments and _same(c.arguments[k], v) for k, v in wanted.items()) for c in calls):
