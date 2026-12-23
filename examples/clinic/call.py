@@ -49,7 +49,7 @@ SCRIPTS: dict[str, list[str | None]] = {
         "Sorry, I was away for a moment. Bye.",
     ],
 }
-QUIET_NOTE = "The caller has gone quiet. Help them finish their booking."
+QUIET_NOTE = "The caller has gone quiet. Move the booking along so the call can end."
 
 
 class TurnWatcher(FrameProcessor):
