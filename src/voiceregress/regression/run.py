@@ -24,7 +24,10 @@ async def run_case(
     retries: int = 2,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> CaseResult:
-    """``repeat`` replays, one started every ``interval`` seconds. Only errors are retried, never a wrong answer."""
+    """``repeat`` replays, one started every ``interval`` seconds. Only errors are retried, never a wrong answer.
+
+    Audio replays run one at a time, ``interval`` seconds after the last one ended: each holds a recogniser connection
+    while it runs, and providers limit how many are open (LiveKit's free plan: 5)."""
     result = CaseResult(case.test_id)
     if not is_approved(case):
         edited = case.approval is not None
@@ -47,7 +50,11 @@ async def run_case(
             seen = await driver.run(case, target)
         return seen
 
-    for seen in await asyncio.gather(*(once(i * interval) for i in range(repeat))):
+    if case.mode == "audio":
+        observations = [await once(interval if i else 0.0) for i in range(repeat)]
+    else:
+        observations = await asyncio.gather(*(once(i * interval) for i in range(repeat)))
+    for seen in observations:
         if seen.model:
             result.models.add(seen.model)
         if seen.error is not None:

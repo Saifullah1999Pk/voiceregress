@@ -151,8 +151,9 @@ recogniser: my_agent.replay:build_stt   # (agent_inputs, started_at) -> livekit.
 ```
 
 `run` reports transcript and audio tests apart, each with its own count. A recogniser that fails or does not answer is
-"could not run", not a failed test. LiveKit's free plan allows few recognisers open at once: give `--interval` more
-seconds than a clip takes.
+"could not run", not a failed test. Audio replays run one at a time, `--interval` seconds after the last one ended:
+each holds a recogniser connection, and providers limit how many are open at once (LiveKit's free plan: 5, shared with
+your live calls).
 
 Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on the call, and again in 10 of 10 replays
 with the call's settings and with today's; local Whisper heard it right 10 of 10

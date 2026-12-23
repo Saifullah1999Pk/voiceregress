@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -348,3 +349,47 @@ async def test_a_test_with_a_field_this_version_does_not_know_does_not_run(call,
     result = await run(newer, driver)
     assert driver.runs == 0
     assert any("replay_from" in e for e in result.errors)
+
+
+class SlowDriver:
+    """Counts how many replays are open at once: an audio replay holds a recogniser connection while it runs."""
+
+    def __init__(self, mode, seen):
+        self.mode, self._seen, self.open, self.most = mode, seen, 0, 0
+
+    def blockers(self, case, target):
+        return []
+
+    async def run(self, case, target):
+        self.open += 1
+        self.most = max(self.most, self.open)
+        await asyncio.sleep(0.02)
+        self.open -= 1
+        return self._seen
+
+
+async def test_audio_replays_never_overlap(call):
+    """LiveKit's free plan allows 5 recognisers at once; replays started on a timer overlapped and went past it."""
+    approved = approve(call, audio_test(), "Saif", NOW, listened=True)
+    driver = SlowDriver("audio", Observation(heard="It's 1,450 rupees.", model="stt"))
+    result = await run_case(approved, driver, target=None, repeat=4, interval=0.0)
+    assert driver.most == 1
+    assert result.passed == 4
+
+
+async def test_audio_replays_wait_the_interval_after_the_last_one(call):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    approved = approve(call, audio_test(), "Saif", NOW, listened=True)
+    driver = SlowDriver("audio", Observation(heard="It's 1,450 rupees.", model="stt"))
+    await run_case(approved, driver, target=None, repeat=3, interval=8.0, sleep=sleep)
+    assert waits == [0.0, 8.0, 8.0]
+
+
+async def test_transcript_replays_still_start_on_their_timer(call, case):
+    driver = SlowDriver("transcript", ASKS)
+    await run_case(approve(call, case, "Saif", NOW), driver, target=None, repeat=3, interval=0.0)
+    assert driver.most == 3
