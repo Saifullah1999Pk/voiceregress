@@ -80,6 +80,33 @@ def _in_order(start: float) -> Any:
     return key
 
 
+def _signed(item: Any) -> bool:
+    """A model's state for one step (Gemini's thought signature), written beside the conversation."""
+    return isinstance(item, dict) and item.get("type") == "thought_signature" and isinstance(item.get("signature"), str)
+
+
+def _same_text(a: str, b: str) -> bool:
+    """As Pipecat matches a signature to a reply: spaces aside, one text starts the other."""
+    a, b = " ".join(a.split()), " ".join(b.split())
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
+def _attach_signatures(events: list[dict[str, Any]], items: list[Any]) -> None:
+    for item in filter(_signed, items):
+        mark = item.get("bookmark") if isinstance(item.get("bookmark"), dict) else {}
+        for event in events:
+            if event.get("signature"):
+                continue
+            if event["type"] == "tool_call" and event["id"] == mark.get("function_call"):
+                event["signature"] = item["signature"]
+                break
+            text = mark.get("text")
+            agent_line = event["type"] == "turn" and event["speaker"] == "agent"
+            if agent_line and isinstance(text, str) and _same_text(event["text"], text):
+                event["signature"] = item["signature"]
+                break
+
+
 def _added(item: Any) -> bool:
     """A message the agent's own code put in the conversation (developer or system), not the caller's or the agent's."""
     return isinstance(item, dict) and item.get("type") == "message" and item.get("role") in ("developer", "system")
@@ -166,7 +193,7 @@ class RecordingSource:
             # report): the recorder wrote them during the call (ADR-10).
             known = {i.get("id") for i in items if isinstance(i, dict)}
             during = _written_during(folder)
-            extra = [i for i in during if _added(i) and i.get("id") not in known]
+            extra = [i for i in during if (_added(i) or _signed(i)) and i.get("id") not in known]
             if extra:  # by time; at the same time (a coarse clock) in the order they were written during the call
                 written = {i.get("id"): n for n, i in enumerate(during)}
                 when_written = _in_order(meta.started_at)
@@ -225,6 +252,7 @@ class RecordingSource:
             elif kind == "function_call_output" and any(e.get("id") == item.get("call_id") for e in events):
                 add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=str(item.get("output", "")))
             ended = max(ended, _time(item, ended))
+        _attach_signatures(events, items)
         audio = []
         if meta.audio_started_at is not None and (folder / AUDIO).exists():
             digest = hashlib.sha256((folder / AUDIO).read_bytes()).hexdigest()

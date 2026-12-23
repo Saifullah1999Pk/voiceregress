@@ -31,6 +31,9 @@ class TurnEvent(CallEvent):
     text: str
     recogniser: str | None = Field(default=None, description="What transcribed a caller's turn")
     interrupted: bool | None = Field(default=None, description="The line was cut off before it was finished")
+    signature: str | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 class ToolCallEvent(CallEvent):
@@ -38,6 +41,9 @@ class ToolCallEvent(CallEvent):
     id: str
     name: str
     arguments: dict[str, Any]
+    signature: str | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 class ToolResultEvent(CallEvent):

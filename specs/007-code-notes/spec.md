@@ -41,6 +41,9 @@ comes back.
   refuses the file by naming the kind (ADR-07); every existing test keeps its content hash.
 - **FR-002**: A note carries its text and its role, developer or system; nothing else is guessed.
 - **FR-003**: The replay never runs a tool (as before); unit tests use no network and no model.
+- **FR-005** (found in T004): a model's opaque reasoning state for a step (Gemini 3's thought signature) is recorded
+  with that step and sent back on replay; without it the model is in a different state and the call's decision does not
+  come back (research.md: 10 of 10 with, 0 of 10 without). Where none was recorded, Google's placeholder stays.
 - **FR-004**: The LiveKit recorder also writes the messages the agent's code puts in the agent's own conversation
   (LiveKit's `update_chat_ctx`), which never reach the session's history or its events.
 

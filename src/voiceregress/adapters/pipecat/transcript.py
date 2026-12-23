@@ -10,6 +10,7 @@ extension's calls take in Pipecat 1.19, so no tool code runs (ADR-03).
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ from pipecat.frames.frames import (
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineTask
-from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import LLMService
 
@@ -85,6 +86,23 @@ def _messages(case: TestCase) -> list[dict[str, Any]]:
         elif isinstance(step, ToolResult):
             messages.append({"role": "tool", "tool_call_id": step.call_id, "content": step.content})
     return messages
+
+
+def _signatures(case: TestCase) -> list[LLMSpecificMessage]:
+    """The steps' recorded Gemini thought signatures, as Pipecat's Gemini adapter takes them: it puts each back on what
+    its bookmark names (a tool call's id, or a reply's text). Without them Gemini is in another state (ADR-10)."""
+    found = []
+    for step in replay_steps(case):
+        if not isinstance(step, Turn | ToolCall) or not step.signature:
+            continue
+        try:
+            signature = base64.b64decode(step.signature, validate=True)
+        except ValueError:
+            continue
+        bookmark = {"function_call": step.id} if isinstance(step, ToolCall) else {"text": step.text}
+        message = {"type": "thought_signature", "signature": signature, "bookmark": bookmark}
+        found.append(LLMSpecificMessage(llm="google", message=message))
+    return found
 
 
 class _Errors(FrameProcessor):
@@ -174,7 +192,7 @@ class TranscriptDriver:
             if hasattr(agent.llm, "_run_function_calls_past_extensions"):  # Pipecat 1.19: where extensions' calls go
                 agent.llm._run_function_calls_past_extensions = record
             agent.llm._run_function_call = record_one  # the last step of every path to a tool
-            messages: list[Any] = [*agent.context.get_messages(), *_messages(case)]
+            messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *_signatures(case)]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
             errors = _Errors()
             reply = _Reply(errors.done, errors.errors)

@@ -434,3 +434,11 @@ def test_on_a_record_out_of_order_the_step_after_a_note_still_drafts(call_data):
     call = _later_step(call_data, LOOK_UP, FOUND, NUDGE)
     case = draft(call, RULE.check(call)[0])
     assert [s.type for s in case.already_done or []] == ["tool_call", "tool_result", "note"]
+
+
+def test_a_draft_keeps_each_steps_signature(call_data):
+    call_data["events"][0]["signature"] = "dGV4dA=="
+    call_data["events"][1]["signature"] = "Y2FsbA=="
+    call = parse(CallRecord, call_data)
+    case = draft(call, RULE.check(call)[0])
+    assert [getattr(s, "signature", None) for s in case.history] == ["dGV4dA==", "Y2FsbA==", None]

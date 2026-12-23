@@ -250,3 +250,18 @@ def test_a_test_replays_notes_in_history_and_can_answer_one():
 def test_a_kind_of_step_this_release_does_not_know_is_refused_by_name():
     with pytest.raises(SchemaError, match="whisper"):
         parse(TestCase, {**CASE, "history": [{"type": "whisper", "text": "x"}]})
+
+
+# Gemini 3's thought signature: the model's opaque state for a step, sent back with it (Milestone 7, FR-005).
+def test_a_step_keeps_the_models_signature_and_old_tests_their_hash():
+    signed = {**CASE, "history": [{"type": "turn", "speaker": "agent", "text": "Hi", "signature": "c2ln"}]}
+    case = parse(TestCase, signed)
+    assert case.history[0].signature == "c2ln" and unknown_fields(case) == []
+    assert content_hash(case) != content_hash(parse(TestCase, CASE))
+    assert content_hash(parse(TestCase, CASE)) == "20d5ab23ad0faf4b174bd6d2bf5c4b7b783634beb35aaa5c3442dc7311ead674"
+
+
+def test_a_recorded_tool_call_keeps_its_signature(call_data):
+    call_data["events"][1]["signature"] = "c2ln"
+    call = parse(CallRecord, call_data)
+    assert call.events[1].signature == "c2ln" and unknown_fields(call) == []

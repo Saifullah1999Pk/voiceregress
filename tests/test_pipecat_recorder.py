@@ -220,3 +220,35 @@ async def test_a_message_the_clinics_code_added_is_a_note(tmp_path):
     events = RecordingSource().load(rec.folder).events
     assert [e.type for e in events] == ["turn", "turn", "note"]  # the instructions before the first line stay out
     assert (events[2].role, events[2].text) == ("system", "The caller has gone quiet.")
+
+
+def _signed(signature, bookmark):
+    from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+
+    return LLMSpecificMessage(
+        llm="google", message={"type": "thought_signature", "signature": signature, "bookmark": bookmark}
+    )
+
+
+async def test_geminis_thought_signatures_are_kept_with_their_steps(tmp_path):
+    """Without them a replay puts Gemini 3 in another state: 10 of 10 failures came back with, 0 of 10 without."""
+    rec = recorder(tmp_path)
+    await show(
+        rec,
+        SYSTEM,
+        USER,
+        _signed(b"\x01call", {"function_call": "c1"}),
+        CALLS,
+        *RESULTS,
+        _signed(b"\x02text", {"text": "Friday at 3 is free."}),
+        REPLY,
+    )
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    events = RecordingSource().load(rec.folder).events
+    signed = {
+        (e.type, getattr(e, "id", None) or getattr(e, "text", None)): e.signature
+        for e in events
+        if getattr(e, "signature", None)
+    }
+    assert signed == {("tool_call", "c1"): "AWNhbGw=", ("turn", "Friday at 3 is free."): "AnRleHQ="}

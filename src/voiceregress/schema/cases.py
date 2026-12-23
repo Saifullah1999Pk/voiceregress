@@ -16,6 +16,9 @@ class Turn(Model):
     type: Literal["turn"] = "turn"
     speaker: Speaker
     text: str
+    signature: str | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 # A tool call whose arguments were not valid JSON has only this argument, holding the text as it came.
@@ -27,6 +30,9 @@ class ToolCall(Model):
     id: str
     name: str
     arguments: dict[str, Any]
+    signature: str | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 class ToolResult(Model):

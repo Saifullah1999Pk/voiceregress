@@ -190,6 +190,19 @@
           "additionalProperties": true,
           "title": "Arguments",
           "type": "object"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's opaque state for this step (Gemini's thought signature), base64",
+          "title": "Signature"
         }
       },
       "required": [
@@ -302,6 +315,19 @@
           "default": null,
           "description": "The line was cut off before it was finished",
           "title": "Interrupted"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's opaque state for this step (Gemini's thought signature), base64",
+          "title": "Signature"
         }
       },
       "required": [

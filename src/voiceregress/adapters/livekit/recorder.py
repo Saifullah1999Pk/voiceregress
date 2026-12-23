@@ -10,6 +10,7 @@ option would also send the audio to LiveKit Cloud. Any error is logged and writt
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import logging
@@ -113,6 +114,12 @@ class _Recorder:
         except Exception as exc:
             self.error("reading the agent's own conversation", exc)
 
+    def write_raw(self, items: Iterable[dict[str, Any]]) -> None:
+        with (self.folder / "events.jsonl").open("a", encoding="utf-8") as file:
+            for item in items:
+                file.write(json.dumps(item) + "\n")
+            file.flush()
+
     def on_item(self, event: Any) -> None:
         self.code_notes()  # before the item: the agent's answer comes after the message it answers
         try:
@@ -120,12 +127,50 @@ class _Recorder:
         except Exception as exc:
             self.error("writing a conversation item", exc)
 
+    def signatures(self, calls: Iterable[Any]) -> list[dict[str, Any]]:
+        """The Gemini thought signatures LiveKit's Google plugin kept for these calls (on the model, by call id, not
+        public; also inside a model that wraps others). A replay without them is another state (ADR-10)."""
+        agent = getattr(self._session, "current_agent", None)
+        stores: list[dict[Any, Any]] = []
+        found = [getattr(agent, "llm", None), getattr(self._session, "llm", None)]
+        while found:
+            model = found.pop()
+            if model is None:
+                continue
+            store = getattr(model, "_thought_signatures", None)
+            if isinstance(store, dict):
+                stores.append(store)
+            for inner in ("models", "_llm_instances"):  # order-agent's HedgedLLM; LiveKit's FallbackAdapter
+                if isinstance(getattr(model, inner, None), list):
+                    found += getattr(model, inner)
+        items = []
+        for call in calls:
+            for store in stores:
+                signature = store.get(getattr(call, "call_id", None))
+                if isinstance(signature, bytes):
+                    items.append(
+                        {
+                            "type": "thought_signature",
+                            "id": f"signature-{call.call_id}",
+                            "created_at": getattr(call, "created_at", None),
+                            "signature": base64.b64encode(signature).decode(),
+                            "bookmark": {"function_call": call.call_id},
+                        }
+                    )
+                    break
+        return items
+
     def on_tools(self, event: Any) -> None:
         self.code_notes()
         try:
             self.write([*event.function_calls, *event.function_call_outputs])
         except Exception as exc:
             self.error("writing tool calls", exc)
+        try:
+            if signed := self.signatures(event.function_calls):
+                self.write_raw(signed)
+        except Exception as exc:
+            self.error("reading the model's thought signatures", exc)
 
     async def finish(self, ctx: Any, session: Any) -> None:
         self.code_notes()

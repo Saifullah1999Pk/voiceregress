@@ -245,3 +245,16 @@ async def test_a_note_is_sent_in_its_role(case):
     await TranscriptDriver().run(later, target(model))
     last = model.asked.items[-1]
     assert (last.type, last.role, last.text_content) == ("message", "developer", "You said nothing. Continue the call.")
+
+
+async def test_a_recorded_signature_is_sent_instead_of_the_placeholder(case):
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}, "signature": "AWNhbGw="},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+    ]
+    signed = case.model_dump(mode="json", exclude_none=True)
+    signed["history"][1]["signature"] = "AnRleHQ="  # the history's tool call t1
+    later = parse(TestCase, {**signed, "already_done": done})
+    model = FakeGemini(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    assert model._thought_signatures == {"q1": b"\x01call", "t1": b"\x02text", "q2": b"real"}

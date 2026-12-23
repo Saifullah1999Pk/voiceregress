@@ -297,3 +297,23 @@ def test_reading_the_agents_conversation_never_reaches_the_call(tmp_path):
     session.say("assistant", "Hello.")
     job.end()
     assert [e.type for e in RecordingSource().load(folder).events] == ["turn"]
+
+
+class FakeGeminiModel:
+    def __init__(self):
+        self._thought_signatures = {}
+
+
+def test_geminis_signatures_on_livekit_are_recorded_with_their_tool_calls(tmp_path):
+    """LiveKit's Google plugin keeps them on the model, by tool call id; order-agent wraps two models (``models``)."""
+    session = FakeSession()
+    session.current_agent = FakeAgent()
+    inner = FakeGeminiModel()
+    session.current_agent.llm = type("Hedged", (), {"models": [inner]})()
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    inner._thought_signatures["c1"] = b"\x01call"
+    session.tool("c1", "confirm", '{"total": 5}', '{"ok": false}')
+    job.end()
+    call = RecordingSource().load(folder)
+    assert [(e.type, e.signature) for e in call.events if e.type == "tool_call"] == [("tool_call", "AWNhbGw=")]

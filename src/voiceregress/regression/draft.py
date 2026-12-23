@@ -29,9 +29,9 @@ def _caller(event: Event) -> bool:
 
 def _step(event: Event) -> Step:
     if isinstance(event, TurnEvent):
-        return Turn(speaker=event.speaker, text=event.text)
+        return Turn(speaker=event.speaker, text=event.text, signature=event.signature)
     if isinstance(event, ToolCallEvent):
-        return ToolCall(id=event.id, name=event.name, arguments=event.arguments)
+        return ToolCall(id=event.id, name=event.name, arguments=event.arguments, signature=event.signature)
     if isinstance(event, NoteEvent):
         return Note(role=event.role, text=event.text)
     return ToolResult(call_id=event.call_id, ok=event.ok, content=event.content)

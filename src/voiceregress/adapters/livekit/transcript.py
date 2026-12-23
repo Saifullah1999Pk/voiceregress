@@ -7,6 +7,7 @@ calls the model asks for are recorded; no tool code runs (ADR-03).
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 from typing import Any, Literal
@@ -107,11 +108,16 @@ GOOGLE_PLACEHOLDER_SIGNATURE = b"skip_thought_signature_validator"
 
 
 def _sign_this_turn(case: TestCase, model: llm.LLM[Any]) -> None:
-    """LiveKit's Google plugin sends the signatures it keeps by call id (``_thought_signatures``, not public): the calls
-    the agent already made in this turn get the placeholder. Other models have no such store and are left alone."""
+    """LiveKit's Google plugin sends the signatures it keeps by call id (``_thought_signatures``, not public). Each
+    recorded tool call gets the call's own signature back (without it Gemini is in another state, ADR-10); the calls of
+    this turn with none recorded get the placeholder. Other models have no such store and are left alone."""
     signatures = getattr(model, "_thought_signatures", None)
     if not isinstance(signatures, dict):
         return
+    for step in replay_steps(case):
+        if isinstance(step, ToolCall) and step.signature:
+            with contextlib.suppress(ValueError):
+                signatures[step.id] = base64.b64decode(step.signature, validate=True)
     for step in case.already_done or []:
         if isinstance(step, ToolCall):
             signatures.setdefault(step.id, GOOGLE_PLACEHOLDER_SIGNATURE)

@@ -177,3 +177,18 @@ async def test_a_note_is_sent_in_its_role():
     llm = FakeLLM()
     await TranscriptDriver().run(later, lambda inputs, started: agent(llm))
     assert llm.seen[-1] == {"role": "system", "content": "The caller is quiet."}
+
+
+async def test_recorded_signatures_go_back_to_gemini():
+    from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+
+    signed = CASE.model_dump(mode="json", exclude_none=True)
+    signed["history"][0]["signature"] = "AnRleHQ="
+    signed["history"][1]["signature"] = "AWNhbGw="
+    llm = FakeLLM()
+    await TranscriptDriver().run(parse(TestCase, signed), lambda inputs, started: agent(llm))
+    sent = [m.message for m in llm.seen if isinstance(m, LLMSpecificMessage)]
+    assert sent == [
+        {"type": "thought_signature", "signature": b"\x02text", "bookmark": {"text": "Clinic, how can I help?"}},
+        {"type": "thought_signature", "signature": b"\x01call", "bookmark": {"function_call": "a1"}},
+    ]

@@ -14,6 +14,7 @@ up the observer (or by ``finish()``). Nothing is uploaded. Any error is logged a
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import time
@@ -114,6 +115,22 @@ class CallRecorder(BaseObserver):
         except Exception as exc:
             self._error(f"recording a {type(frame).__name__}", exc)
 
+    def _signature(self, message: Any) -> dict[str, Any] | None:
+        """A Gemini thought signature, with what it belongs to (a tool call's id, or a reply's text); else None."""
+        body = getattr(message, "message", None)
+        if getattr(message, "llm", None) != "google" or not isinstance(body, dict):
+            return None
+        if body.get("type") != "thought_signature":
+            return None
+        raw = body.get("bookmark")
+        bookmark: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        mark = {k: bookmark[k] for k in ("function_call", "text") if isinstance(bookmark.get(k), str)}
+        signature = body.get("signature")
+        if not mark or not isinstance(signature, bytes | str):
+            return None  # one on audio, or of a shape not known here
+        text = base64.b64encode(signature).decode() if isinstance(signature, bytes) else signature
+        return self._item("thought_signature", signature=text, bookmark=mark)
+
     def _item(self, kind: str, at: float | None = None, **fields: Any) -> dict[str, Any]:
         self._items += 1
         return {"id": f"item_{self._items}", "type": kind, "created_at": at or time.time(), **fields}
@@ -168,7 +185,9 @@ class CallRecorder(BaseObserver):
             self._known.append(message)
             self._known_ids.add(id(message))
             if not isinstance(message, dict):
-                continue  # a model's own format (Gemini's thought signatures): not part of the conversation
+                if (signed := self._signature(message)) is not None:
+                    items.append(signed)  # Gemini's state for a step: a replay without it is another state (ADR-10)
+                continue
             if i < last_known:
                 self._once("the model's context was summarised or rewritten during the call: the rewrite was left out")
                 continue
