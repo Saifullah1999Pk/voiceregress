@@ -151,7 +151,8 @@ Listen to the clip before you approve: only a person who heard it can say what w
 Name the function that builds your recogniser, as your calls use it:
 
 ```yaml
-recogniser: my_agent.replay:build_stt   # (agent_inputs, started_at) -> livekit.agents.stt.STT
+recogniser: my_agent.replay:build_stt   # (agent_inputs, started_at) -> livekit.agents.stt.STT,
+                                        #   or with driver: pipecat a Pipecat STTService
 ```
 
 `run` reports transcript and audio tests apart, each with its own count. A recogniser that fails or does not answer is
@@ -191,7 +192,6 @@ read a call before you publish a test made from it.
 - Show interruptions or timing: an audio test plays one clip into the recogniser and judges the words.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
-- Replay audio on Pipecat.
 - Replay a later step of a reply recorded on Pipecat. Pipecat keeps a reply's parallel tool calls as separate messages
   and its words after them, so the order of the steps is not known; `draft` refuses those.
 - See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
