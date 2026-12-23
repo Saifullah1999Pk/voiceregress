@@ -6,10 +6,11 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from voiceregress.schema.base import Model
+from voiceregress.schema.base import Model, Signature
 
 SafeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]  # it becomes a file name
 Speaker = Literal["caller", "agent"]
+NoteRole = Literal["developer", "system"]  # a message the agent's own code put in the conversation
 
 
 class Source(Model):
@@ -30,6 +31,9 @@ class TurnEvent(CallEvent):
     text: str
     recogniser: str | None = Field(default=None, description="What transcribed a caller's turn")
     interrupted: bool | None = Field(default=None, description="The line was cut off before it was finished")
+    signature: Signature | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 class ToolCallEvent(CallEvent):
@@ -37,6 +41,9 @@ class ToolCallEvent(CallEvent):
     id: str
     name: str
     arguments: dict[str, Any]
+    signature: Signature | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 class ToolResultEvent(CallEvent):
@@ -46,7 +53,15 @@ class ToolResultEvent(CallEvent):
     content: str = Field(description="Exactly what the agent's model was given")
 
 
-Event = Annotated[TurnEvent | ToolCallEvent | ToolResultEvent, Field(discriminator="type")]
+class NoteEvent(CallEvent):
+    """A message the agent's own code added during the call (a nudge after an empty turn), as its model got it."""
+
+    type: Literal["note"] = "note"
+    role: NoteRole
+    text: str
+
+
+Event = Annotated[TurnEvent | ToolCallEvent | ToolResultEvent | NoteEvent, Field(discriminator="type")]
 
 
 class AudioRef(Model):
@@ -76,6 +91,11 @@ class CallRecord(Model):
     agent_inputs: dict[str, Any] = Field(default={}, description="What the agent was started with; not read here")
     outcome: Outcome | None = None
     gaps: list[str] = Field(default=[], description="What is known to be missing from this record")
+    steps_in_order: bool | None = Field(
+        default=None,
+        description="False: within one reply, the agent's words, tool calls and results may not be in the order the "
+        "model took them, so only a reply's first step can be replayed",
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:

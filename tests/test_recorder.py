@@ -262,3 +262,90 @@ def test_the_errors_written_down_are_capped(tmp_path):
     errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
     assert len(errors) <= 21
     assert "more" in errors[-1]
+
+
+class FakeAgent:
+    """The agent's own conversation: what its code adds with update_chat_ctx never reaches the session's history."""
+
+    def __init__(self):
+        self.chat_ctx = llm.ChatContext.empty()
+        self.chat_ctx.add_message(role="system", content="You order food.")  # the instructions: never a note
+
+
+def test_a_message_the_agents_code_added_is_recorded_once_and_imported_in_place(tmp_path):
+    session = FakeSession()
+    session.current_agent = FakeAgent()
+    job = FakeJob(session)
+    session.say("user", "Bundu Khan, hello.")
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.current_agent.chat_ctx.add_message(role="developer", content="You said nothing. Continue the call.")
+    session.say("assistant", "I'd like to order.")
+    session.tool("c1", "confirm", '{"total": 5}', '{"ok": false}')  # a second event: the note is not written twice
+    job.end()
+    lines = (folder / "events.jsonl").read_text(encoding="utf-8")
+    assert lines.count("You said nothing") == 1 and "You order food" not in lines
+    call = RecordingSource().load(folder)  # with LiveKit's report, which does not hold the note
+    assert [e.type for e in call.events] == ["turn", "note", "turn", "tool_call", "tool_result"]
+    assert call.events[1].role == "developer" and call.gaps == []
+
+
+def test_reading_the_agents_conversation_never_reaches_the_call(tmp_path):
+    session = FakeSession()
+    session.current_agent = object()  # no chat_ctx: the recorder notes it and goes on
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.say("assistant", "Hello.")
+    job.end()
+    assert [e.type for e in RecordingSource().load(folder).events] == ["turn"]
+
+
+class FakeGeminiModel:
+    def __init__(self):
+        self._thought_signatures = {}
+
+
+def test_geminis_signatures_on_livekit_are_recorded_with_their_tool_calls(tmp_path):
+    """LiveKit's Google plugin keeps them on the model, by tool call id; order-agent wraps two models (``models``)."""
+    session = FakeSession()
+    session.current_agent = FakeAgent()
+    inner = FakeGeminiModel()
+    session.current_agent.llm = type("Hedged", (), {"models": [inner]})()
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    inner._thought_signatures["c1"] = b"\x01call"
+    session.tool("c1", "confirm", '{"total": 5}', '{"ok": false}')
+    job.end()
+    call = RecordingSource().load(folder)
+    assert [(e.type, e.signature) for e in call.events if e.type == "tool_call"] == [("tool_call", "AWNhbGw=")]
+
+
+def test_livekits_own_instructions_are_never_a_note(tmp_path):
+    """LiveKit re-creates its instruction items (ids lk.*) with a new time on every update_chat_ctx."""
+    session = FakeSession()
+    session.current_agent = FakeAgent()
+    job = FakeJob(session)
+    session.say("user", "Hello?")
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.current_agent.chat_ctx.items.append(
+        llm.ChatMessage(id="lk.agent_task.instructions.dynamic", role="system", content=["Current time: 10:00."])
+    )
+    session.current_agent.chat_ctx.add_message(role="developer", content="You said nothing.")
+    session.say("assistant", "Sorry.")
+    job.end()
+    notes = [e.text for e in RecordingSource().load(folder).events if e.type == "note"]
+    assert notes == ["You said nothing."]
+
+
+class NoAgentYet(FakeSession):
+    @property
+    def current_agent(self):
+        raise RuntimeError("AgentSession isn't running")
+
+
+def test_a_session_with_no_agent_running_is_left_alone(tmp_path):
+    session = NoAgentYet()
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    session.say("assistant", "Hello.")  # must not raise into the call
+    job.end()
+    assert RecordingSource().load(folder).gaps == []

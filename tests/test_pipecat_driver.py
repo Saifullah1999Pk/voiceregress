@@ -150,3 +150,62 @@ async def test_tool_calls_from_an_extension_are_recorded_and_never_run():
     await asyncio.sleep(0.2)
     assert llm.ran == []
     assert "x1" in [c.id for c in seen.tool_calls]
+
+
+async def test_a_later_step_goes_on_from_what_the_agent_already_did():
+    done = [
+        {"type": "turn", "speaker": "agent", "text": "Let me look."},
+        {"type": "tool_call", "id": "b1", "name": "check_availability", "arguments": {"day": "Friday"}},
+        {"type": "tool_call", "id": "b2", "name": "check_availability", "arguments": {"day": "Monday"}},
+        {"type": "tool_result", "call_id": "b2", "ok": True, "content": "Monday: 10:00"},
+        {"type": "tool_result", "call_id": "b1", "ok": True, "content": "Friday: 16:00"},
+    ]
+    later = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": done})
+    llm = FakeLLM()
+    await TranscriptDriver().run(later, lambda inputs, started: agent(llm))
+    assert [m["role"] for m in llm.seen][-5:] == ["user", "assistant", "assistant", "tool", "tool"]
+    assert [c["id"] for c in llm.seen[-3]["tool_calls"]] == ["b1", "b2"]
+    assert [(m["tool_call_id"], m["content"]) for m in llm.seen[-2:]] == [
+        ("b2", "Monday: 10:00"),
+        ("b1", "Friday: 16:00"),
+    ]
+
+
+async def test_a_note_is_sent_in_its_role():
+    note = {"type": "note", "role": "system", "text": "The caller is quiet."}
+    later = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": [note]})
+    llm = FakeLLM()
+    await TranscriptDriver().run(later, lambda inputs, started: agent(llm))
+    assert llm.seen[-1] == {"role": "system", "content": "The caller is quiet."}
+
+
+class FakeGeminiLLM(FakeLLM):
+    def get_llm_adapter(self):
+        from pipecat.adapters.llm.services.gemini_adapter import GeminiLLMAdapter
+
+        return GeminiLLMAdapter()
+
+
+async def test_recorded_signatures_go_back_to_gemini():
+    from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+
+    signed = CASE.model_dump(mode="json", exclude_none=True)
+    signed["history"][0]["signature"] = "AnRleHQ="
+    signed["history"][1]["signature"] = "AWNhbGw="
+    llm = FakeGeminiLLM()
+    await TranscriptDriver().run(parse(TestCase, signed), lambda inputs, started: agent(llm))
+    sent = [m.message for m in llm.seen if isinstance(m, LLMSpecificMessage)]
+    assert sent == [
+        {"type": "thought_signature", "signature": b"\x02text", "bookmark": {"text": "Clinic, how can I help?"}},
+        {"type": "thought_signature", "signature": b"\x01call", "bookmark": {"function_call": "a1"}},
+    ]
+
+
+async def test_signatures_go_only_to_a_gemini_model():
+    from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+
+    signed = CASE.model_dump(mode="json", exclude_none=True)
+    signed["history"][1]["signature"] = "AWNhbGw="
+    llm = FakeLLM()  # not Gemini: Pipecat would log every Google-only message as incompatible
+    await TranscriptDriver().run(parse(TestCase, signed), lambda inputs, started: agent(llm))
+    assert not [m for m in llm.seen if isinstance(m, LLMSpecificMessage)]

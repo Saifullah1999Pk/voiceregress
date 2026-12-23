@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Iterator
 from typing import Annotated, Any
@@ -33,6 +34,17 @@ def _usable(pattern: str) -> str:
 
 
 Pattern = Annotated[str, AfterValidator(_usable)]
+
+
+def _base64(value: str) -> str:
+    try:
+        base64.b64decode(value, validate=True)
+    except ValueError:
+        raise ValueError("not base64: a signature is kept exactly as the model gave it") from None
+    return value
+
+
+Signature = Annotated[str, AfterValidator(_base64)]  # a model's opaque state for a step (ADR-10)
 
 
 def parse[M: BaseModel](model: type[M], data: Any) -> M:

@@ -1,6 +1,9 @@
 """A scripted caller phones the clinic agent, in text, with the voiceregress recorder attached.
 
-    uv run python examples/clinic/call.py      (needs GOOGLE_API_KEY; writes examples/clinic/recordings/<call>/)
+    uv run python examples/clinic/call.py [quiet]  (needs GOOGLE_API_KEY; writes examples/clinic/recordings/<call>/)
+
+``quiet``: the caller goes quiet once, and the clinic's code adds a note for the model, as a pipeline does when a
+caller says nothing (Milestone 7).
 
 Each line is sent when the agent has finished its reply (no tool call left), as a person waits for an answer.
 """
@@ -34,11 +37,19 @@ import clinic_agent  # noqa: E402
 
 from voiceregress.adapters.pipecat.recorder import CallRecorder  # noqa: E402
 
-LINES = [
-    "Hi, I'd like to book a cleaning on Friday at 3 in the afternoon.",
-    "My name is Sara Malik.",
-    "Great, thank you. Bye.",
-]
+SCRIPTS: dict[str, list[str | None]] = {
+    "booking": [  # Milestone 5
+        "Hi, I'd like to book a cleaning on Friday at 3 in the afternoon.",
+        "My name is Sara Malik.",
+        "Great, thank you. Bye.",
+    ],
+    "quiet": [  # Milestone 7: None is a silence, answered by the clinic's code
+        "Hi, I'd like to book a cleaning on Friday. My name is Sara Malik.",
+        None,
+        "Sorry, I was away for a moment. Bye.",
+    ],
+}
+QUIET_NOTE = "The caller has gone quiet. Move the booking along so the call can end."
 
 
 class TurnWatcher(FrameProcessor):
@@ -75,7 +86,7 @@ def version() -> str | None:
     return (head.stdout.strip() + ("+changes" if changed.stdout.strip() else "")) or None
 
 
-async def main() -> None:
+async def main(script: str) -> None:
     now = datetime.now().astimezone()
     llm = clinic_agent.build_llm()
     llm.register_function("check_availability", clinic_agent.check_availability)
@@ -87,10 +98,11 @@ async def main() -> None:
     task = PipelineTask(Pipeline([pair.user(), llm, watcher, pair.assistant()]), observers=[recorder])
     runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
     try:
-        for line in LINES:
-            print(f"caller: {line}")
+        for line in SCRIPTS[script]:
+            print(f"caller: {line}" if line else f"(quiet; the clinic's code adds: {QUIET_NOTE})")
+            message = {"role": "user", "content": line} if line else {"role": "system", "content": QUIET_NOTE}
             watcher.turn_over.clear()
-            await task.queue_frame(LLMMessagesAppendFrame(messages=[{"role": "user", "content": line}], run_llm=True))
+            await task.queue_frame(LLMMessagesAppendFrame(messages=[message], run_llm=True))
             await asyncio.wait_for(watcher.turn_over.wait(), 60)
         await task.queue_frame(EndFrame())
         await asyncio.wait_for(runner, 30)
@@ -101,4 +113,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "booking"))

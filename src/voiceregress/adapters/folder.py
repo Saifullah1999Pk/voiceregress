@@ -80,6 +80,41 @@ def _in_order(start: float) -> Any:
     return key
 
 
+def _signed(item: Any) -> bool:
+    """A model's state for one step (Gemini's thought signature), written beside the conversation."""
+    return isinstance(item, dict) and item.get("type") == "thought_signature" and isinstance(item.get("signature"), str)
+
+
+def _same_text(a: str, b: str) -> bool:
+    """As Pipecat matches a signature to a reply: spaces aside, one text starts the other."""
+    a, b = " ".join(a.split()), " ".join(b.split())
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
+def _bookmark(item: dict[str, Any]) -> dict[str, Any]:
+    mark = item.get("bookmark")
+    return mark if isinstance(mark, dict) else {}
+
+
+def _attach_call_signatures(events: list[dict[str, Any]], items: list[Any]) -> None:
+    """A signature for a tool call goes to the call with that id, written before or after it (LiveKit: after)."""
+    for item in filter(_signed, items):
+        call_id = _bookmark(item).get("function_call")
+        for event in events:
+            if event["type"] == "tool_call" and event["id"] == call_id and not event.get("signature"):
+                event["signature"] = item["signature"]
+                break
+
+
+def _added(item: Any) -> bool:
+    """A message the agent's own code put in the conversation (developer or system), not the caller's or the agent's."""
+    return isinstance(item, dict) and item.get("type") == "message" and item.get("role") in ("developer", "system")
+
+
+def _message_text(item: dict[str, Any]) -> str:
+    return " ".join(part for part in item.get("content", []) if isinstance(part, str))
+
+
 def _time(item: dict[str, Any], default: float) -> float:
     try:
         return float(item.get("created_at", default))
@@ -153,6 +188,21 @@ class RecordingSource:
         report, missing = _report(folder)
         if report is not None:
             items: list[Any] = report.get("chat_history", {}).get("items", [])
+            # Messages the agent's code added are only in its own conversation, never in the session's history (the
+            # report): the recorder wrote them during the call (ADR-10).
+            known = {i.get("id") for i in items if isinstance(i, dict)}
+            during = _written_during(folder)
+            extra = [i for i in during if (_added(i) or _signed(i)) and i.get("id") not in known]
+            if extra:  # by time; at the same time (a coarse clock) in the order they were written during the call
+                written = {i.get("id"): n for n, i in enumerate(during)}
+                when_written = _in_order(meta.started_at)
+                items = sorted(
+                    [*items, *extra],
+                    key=lambda i: (
+                        when_written(i),
+                        written.get(i.get("id") if isinstance(i, dict) else None, len(during)),
+                    ),
+                )
         else:
             items = _written_during(folder)
             if meta.framework == "livekit" or missing != "no session report":  # only LiveKit writes one
@@ -178,12 +228,26 @@ class RecordingSource:
             offset = max(0, round((when(item) - started) * 1000))
             events.append({"type": kind, "seq": len(events) + 1, "offset_ms": offset, **fields})
 
+        waiting_text: list[dict[str, Any]] = []  # signatures for a reply's text: Pipecat writes each before its reply
         for item in items:
             kind = item.get("type")
+            if _signed(item) and isinstance(_bookmark(item).get("text"), str):
+                waiting_text.append(item)
+                continue
+            if _added(item):
+                if any(e["type"] == "turn" for e in events):  # the instructions before the first line stay out
+                    add("note", item, role=item["role"], text=_message_text(item))
+                continue
             if kind == "message" and item.get("role") in ("user", "assistant"):
                 text = " ".join(part for part in item.get("content", []) if isinstance(part, str))
                 speaker = "caller" if item["role"] == "user" else "agent"
                 add("turn", item, speaker=speaker, text=text, interrupted=bool(item.get("interrupted")) or None)
+                signed = next(
+                    (w for w in waiting_text if speaker == "agent" and _same_text(text, _bookmark(w)["text"])), None
+                )
+                if signed is not None:  # the first reply after it with that text, never an earlier one
+                    events[-1]["signature"] = signed["signature"]
+                    waiting_text.remove(signed)
             elif kind == "function_call":
                 add(
                     "tool_call",
@@ -197,6 +261,7 @@ class RecordingSource:
             elif kind == "function_call_output" and any(e.get("id") == item.get("call_id") for e in events):
                 add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=str(item.get("output", "")))
             ended = max(ended, _time(item, ended))
+        _attach_call_signatures(events, items)
         audio = []
         if meta.audio_started_at is not None and (folder / AUDIO).exists():
             digest = hashlib.sha256((folder / AUDIO).read_bytes()).hexdigest()
@@ -246,5 +311,7 @@ class RecordingSource:
                 "audio": audio,
                 "agent_inputs": meta.agent_inputs,
                 "gaps": gaps,
+                # Pipecat keeps each of a reply's parallel calls as its own message, and the reply's words after them.
+                "steps_in_order": False if meta.framework == "pipecat" else None,
             },
         )

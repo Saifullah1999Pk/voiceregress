@@ -1,8 +1,9 @@
 # Plugging in a new agent
 
 voiceregress needs three things from your project: recorded calls, a function that builds your agent for a replay,
-and rules that name your tools. The clinic example (`examples/clinic/`) does all three in under 200 lines; read it
-beside this guide.
+and rules that name your tools. The clinic example (`examples/clinic/`) does all three, on Pipecat (`clinic_agent.py`,
+`call.py`) and on LiveKit (`clinic_livekit.py`, `call_livekit.py`, a text session with no room); read it beside this
+guide.
 
 ## 1. Record calls
 
@@ -37,7 +38,7 @@ version: 1
 driver: pipecat            # or livekit
 target: clinic_agent:replay
 rules:
-  - rule: argument_said    # a number given to a tool that the caller never said
+  - rule: argument_said    # a number given to a tool that the caller never said (from_tools: true: or a tool gave)
     tool: book_appointment
     argument: time
   - rule: required_first   # a tool called before another succeeded, or before the agent said something

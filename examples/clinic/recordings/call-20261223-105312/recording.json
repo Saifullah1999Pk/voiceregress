@@ -1,0 +1,12 @@
+{
+  "recorder": "voiceregress 1",
+  "framework": "pipecat",
+  "call_id": "call-20261223-105312",
+  "agent_name": "clinic",
+  "agent_version": null,
+  "agent_inputs": {},
+  "started_at": 1798023192.779949,
+  "audio_started_at": null,
+  "finished": true,
+  "errors": []
+}

@@ -171,3 +171,104 @@ def test_a_check_on_words_needs_no_tool(case):
     driver = TranscriptDriver()
     assert driver.blockers(case, target(model)) == []
     assert judge(case, asyncio.run(driver.run(case, target(model)))) != []
+
+
+async def test_a_later_step_goes_on_from_what_the_agent_already_did(case):
+    done = [
+        {"type": "turn", "speaker": "agent", "text": "One moment."},
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {"n": 2}},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "total 1750"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    items = model.asked.items[-4:]
+    assert [(i.type, getattr(i, "role", None)) for i in items] == [
+        ("message", "user"),
+        ("message", "assistant"),
+        ("function_call", None),
+        ("function_call_output", None),
+    ]
+    assert (items[2].name, items[2].arguments, items[3].name, items[3].output) == (
+        "quote",
+        '{"n": 2}',
+        "quote",
+        "total 1750",
+    )
+
+
+class FakeGemini(FakeLLM):
+    """LiveKit's Google plugin keeps thought signatures by tool call id and sends them with those calls."""
+
+    def __init__(self, *steps: Any) -> None:
+        super().__init__(*steps)
+        self._thought_signatures: dict[str, bytes] = {"q2": b"real"}
+
+
+async def test_calls_in_the_replayed_turn_carry_googles_placeholder_signature(case):
+    """Gemini 3 refuses a function call of the current turn with no thought signature; a recording keeps none."""
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}},
+        {"type": "tool_call", "id": "q2", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+        {"type": "tool_result", "call_id": "q2", "ok": True, "content": "b"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeGemini(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    assert model._thought_signatures == {"q1": b"skip_thought_signature_validator", "q2": b"real"}
+    first = FakeGemini(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(case, target(first))
+    assert first._thought_signatures == {"q2": b"real"}  # earlier turns are sent as before
+
+
+async def test_calls_made_together_stay_one_step(case):
+    done = [
+        {"type": "tool_call", "id": "b1", "name": "quote", "arguments": {}},
+        {"type": "tool_call", "id": "b2", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "b1", "ok": True, "content": "a"},
+        {"type": "tool_result", "call_id": "b2", "ok": True, "content": "b"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    b1, b2 = model.asked.items[-4:-2]
+    alone = next(i for i in model.asked.items if i.type == "function_call")  # the history's one call
+    assert b1.group_id is not None and b1.group_id == b2.group_id
+    assert alone.group_id != b1.group_id
+
+
+async def test_a_note_is_sent_in_its_role(case):
+    note = {"type": "note", "role": "developer", "text": "You said nothing. Continue the call."}
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": [note]})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    last = model.asked.items[-1]
+    assert (last.type, last.role, last.text_content) == ("message", "developer", "You said nothing. Continue the call.")
+
+
+async def test_a_recorded_signature_is_sent_instead_of_the_placeholder(case):
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}, "signature": "AWNhbGw="},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+    ]
+    signed = case.model_dump(mode="json", exclude_none=True)
+    signed["history"][1]["signature"] = "AnRleHQ="  # the history's tool call t1
+    later = parse(TestCase, {**signed, "already_done": done})
+    model = FakeGemini(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    assert model._thought_signatures == {"q1": b"\x01call", "t1": b"\x02text", "q2": b"real"}
+
+
+async def test_signatures_reach_a_model_inside_a_wrapper(case):
+    """order-agent hedges two models (``models``); LiveKit's FallbackAdapter keeps ``_llm_instances``."""
+    inner = FakeGemini()
+    outer = FakeLLM(calls('{"minutes": 45}'))
+    outer.models = [inner]
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}, "signature": "AWNhbGw="},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    await TranscriptDriver().run(later, target(outer))
+    assert inner._thought_signatures["q1"] == b"\x01call"

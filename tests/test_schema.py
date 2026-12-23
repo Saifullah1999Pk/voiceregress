@@ -6,7 +6,7 @@ import pytest
 
 from voiceregress.schema.base import SchemaError, parse, unknown_fields
 from voiceregress.schema.calls import CallRecord
-from voiceregress.schema.cases import TestCase, content_hash
+from voiceregress.schema.cases import TestCase, Turn, content_hash, replay_steps
 from voiceregress.schema.export import json_schemas
 
 CASE: dict[str, Any] = {
@@ -149,3 +149,127 @@ def test_a_kind_of_check_this_release_does_not_know_is_refused_by_name():
     """ADR-07: the discriminator names the kind it does not know (as 2e033a4 does for heard, checked in review)."""
     with pytest.raises(SchemaError, match="heard_loudly"):
         parse(TestCase, {**AUDIO, "expect": [{"check": "heard_loudly", "pattern": "x"}]})
+
+
+# Milestone 6: what the agent had already done in the same reply, before the step a test judges.
+DONE: list[dict[str, Any]] = [
+    {"type": "turn", "speaker": "agent", "text": "One moment."},
+    {"type": "tool_call", "id": "a", "name": "quote", "arguments": {}},
+    {"type": "tool_call", "id": "b", "name": "fees", "arguments": {}},
+    {"type": "tool_result", "call_id": "b", "ok": True, "content": "fee 150"},
+    {"type": "tool_result", "call_id": "a", "ok": True, "content": "total 2600"},
+]
+
+
+def test_a_later_step_case_survives_a_save_and_reload():
+    case = parse(TestCase, {**CASE, "already_done": DONE})
+    assert parse(TestCase, json.loads(case.model_dump_json())) == case
+    assert content_hash(case) != content_hash(parse(TestCase, CASE))
+
+
+def test_a_case_without_a_later_step_keeps_its_hash():
+    assert "already_done" not in parse(TestCase, CASE).model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize(
+    ("done", "message"),
+    [
+        ([], "already_done"),
+        ([{"type": "turn", "speaker": "caller", "text": "Hello?"}, *DONE], "caller"),
+        (DONE[:4], "a: no result"),
+        (DONE[:1], "end with a tool's result"),
+        ([*DONE, {"type": "turn", "speaker": "agent", "text": "So."}], "end with a tool's result"),
+        ([*DONE, {"type": "tool_result", "call_id": "z", "ok": True, "content": "?"}], "z: no call"),
+    ],
+)
+def test_a_bad_later_step_is_refused(done, message):
+    with pytest.raises(SchemaError, match=message):
+        parse(TestCase, {**CASE, "already_done": done})
+
+
+def test_an_audio_case_takes_no_later_step():
+    with pytest.raises(SchemaError, match="already_done"):
+        parse(TestCase, {**AUDIO, "already_done": DONE})
+
+
+def test_a_replay_feeds_history_then_the_caller_then_what_the_agent_already_did():
+    case = parse(TestCase, {**CASE, "caller_lines": ["One.", "Two."], "already_done": DONE})
+    steps = replay_steps(case)
+    assert steps[:3] == [case.history[0], Turn(speaker="caller", text="One."), Turn(speaker="caller", text="Two.")]
+    assert steps[3:] == case.already_done
+    assert replay_steps(parse(TestCase, CASE))[-1] == Turn(speaker="caller", text="It’s 1,750 rupees.")
+
+
+@pytest.mark.parametrize(
+    ("done", "message"),
+    [
+        ([DONE[3], DONE[1], DONE[2], DONE[4]], "b: result before its call"),
+        ([*DONE, DONE[4]], "a: two results"),
+    ],
+)
+def test_a_result_must_follow_its_call_once(done, message):
+    with pytest.raises(SchemaError, match=message):
+        parse(TestCase, {**CASE, "already_done": done})
+
+
+# Milestone 7: a message the agent's own code added during the call (a nudge, a note).
+NOTE = {"type": "note", "role": "developer", "text": "You said nothing. Continue the call."}
+
+
+def test_a_call_keeps_a_note_in_its_place(call_data):
+    call_data["events"].insert(4, {"seq": 0, "offset_ms": 950, **NOTE})
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    assert call.events[4].type == "note" and call.events[4].role == "developer"
+    assert parse(CallRecord, json.loads(call.model_dump_json())) == call
+
+
+def test_a_note_is_the_agents_codes_never_the_callers():
+    with pytest.raises(SchemaError, match="role"):
+        parse(TestCase, {**CASE, "history": [{**NOTE, "role": "user"}]})
+
+
+def test_a_test_replays_notes_in_history_and_can_answer_one():
+    case = parse(TestCase, {**CASE, "history": [NOTE], "already_done": [*DONE, NOTE]})
+    assert [s.type for s in replay_steps(case)] == [
+        "note",
+        "turn",
+        "turn",
+        "tool_call",
+        "tool_call",
+        "tool_result",
+        "tool_result",
+        "note",
+    ]
+    parse(TestCase, {**CASE, "already_done": [NOTE]})  # a nudge right after the caller's lines
+    with pytest.raises(SchemaError, match="end with a tool's result or a note"):
+        parse(TestCase, {**CASE, "already_done": [NOTE, DONE[0]]})
+
+
+def test_a_kind_of_step_this_release_does_not_know_is_refused_by_name():
+    with pytest.raises(SchemaError, match="whisper"):
+        parse(TestCase, {**CASE, "history": [{"type": "whisper", "text": "x"}]})
+
+
+# Gemini 3's thought signature: the model's opaque state for a step, sent back with it (Milestone 7, FR-005).
+def test_a_step_keeps_the_models_signature_and_old_tests_their_hash():
+    signed = {**CASE, "history": [{"type": "turn", "speaker": "agent", "text": "Hi", "signature": "c2ln"}]}
+    case = parse(TestCase, signed)
+    assert case.history[0].signature == "c2ln" and unknown_fields(case) == []
+    assert content_hash(case) != content_hash(parse(TestCase, CASE))
+    assert content_hash(parse(TestCase, CASE)) == "20d5ab23ad0faf4b174bd6d2bf5c4b7b783634beb35aaa5c3442dc7311ead674"
+
+
+def test_a_recorded_tool_call_keeps_its_signature(call_data):
+    call_data["events"][1]["signature"] = "c2ln"
+    call = parse(CallRecord, call_data)
+    assert call.events[1].signature == "c2ln" and unknown_fields(call) == []
+
+
+def test_a_signature_that_is_not_base64_is_refused_by_name():
+    with pytest.raises(SchemaError, match="signature"):
+        parse(
+            TestCase,
+            {**CASE, "history": [{"type": "turn", "speaker": "agent", "text": "Hi", "signature": "not base64!"}]},
+        )

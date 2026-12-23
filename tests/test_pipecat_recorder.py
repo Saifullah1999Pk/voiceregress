@@ -200,3 +200,78 @@ async def test_model_specific_messages_are_left_out_quietly(tmp_path):
     await rec.finish()
     loaded = RecordingSource().load(rec.folder)
     assert [e.type for e in loaded.events] == ["turn", "turn"] and loaded.gaps == []
+
+
+async def test_a_pipecat_call_says_its_steps_within_a_reply_may_be_out_of_order(tmp_path):
+    """Pipecat keeps each parallel call as its own message and a reply's words after its calls (review of M6)."""
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, USER, CALLS, *RESULTS, REPLY)
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    assert RecordingSource().load(rec.folder).steps_in_order is False
+
+
+async def test_a_message_the_clinics_code_added_is_a_note(tmp_path):
+    rec = recorder(tmp_path)
+    nudge = {"role": "system", "content": "The caller has gone quiet."}
+    await show(rec, SYSTEM, USER, REPLY, nudge)
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    events = RecordingSource().load(rec.folder).events
+    assert [e.type for e in events] == ["turn", "turn", "note"]  # the instructions before the first line stay out
+    assert (events[2].role, events[2].text) == ("system", "The caller has gone quiet.")
+
+
+def _signed(signature, bookmark):
+    from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+
+    return LLMSpecificMessage(
+        llm="google", message={"type": "thought_signature", "signature": signature, "bookmark": bookmark}
+    )
+
+
+async def test_geminis_thought_signatures_are_kept_with_their_steps(tmp_path):
+    """Without them a replay puts Gemini 3 in another state: 10 of 10 failures came back with, 0 of 10 without."""
+    rec = recorder(tmp_path)
+    await show(
+        rec,
+        SYSTEM,
+        USER,
+        _signed(b"\x01call", {"function_call": "c1"}),
+        CALLS,
+        *RESULTS,
+        _signed(b"\x02text", {"text": "Friday at 3 is free."}),
+        REPLY,
+    )
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    events = RecordingSource().load(rec.folder).events
+    signed = {
+        (e.type, getattr(e, "id", None) or getattr(e, "text", None)): e.signature
+        for e in events
+        if getattr(e, "signature", None)
+    }
+    assert signed == {("tool_call", "c1"): "AWNhbGw=", ("turn", "Friday at 3 is free."): "AnRleHQ="}
+
+
+async def test_a_text_signature_goes_to_its_own_reply_not_an_earlier_one(tmp_path):
+    rec = recorder(tmp_path)
+    first = {"role": "assistant", "content": "Okay."}
+    later = {"role": "assistant", "content": "Okay. Which time would you like?"}
+    await show(
+        rec,
+        SYSTEM,
+        USER,
+        first,
+        {"role": "user", "content": "Friday."},
+        _signed(b"\x02text", {"text": "Okay. Which time would you like?"}),
+        later,
+    )
+    await rec.on_push_frame(pushed(EndFrame()))
+    await rec.cleanup()
+    lines = [
+        (e.text, e.signature)
+        for e in RecordingSource().load(rec.folder).events
+        if e.type == "turn" and e.speaker == "agent"
+    ]
+    assert lines == [("Okay.", None), ("Okay. Which time would you like?", "AnRleHQ=")]

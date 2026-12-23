@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from voiceregress.schema.calls import AudioRef, CallRecord, Event, ToolCallEvent, ToolResultEvent, TurnEvent
+from voiceregress.schema.calls import AudioRef, CallRecord, Event, NoteEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from voiceregress.schema.cases import (
     AudioClip,
     Expectation,
     HeardCheck,
     HeardNumberCheck,
+    Note,
     Origin,
     Step,
     TestCase,
@@ -28,9 +29,11 @@ def _caller(event: Event) -> bool:
 
 def _step(event: Event) -> Step:
     if isinstance(event, TurnEvent):
-        return Turn(speaker=event.speaker, text=event.text)
+        return Turn(speaker=event.speaker, text=event.text, signature=event.signature)
     if isinstance(event, ToolCallEvent):
-        return ToolCall(id=event.id, name=event.name, arguments=event.arguments)
+        return ToolCall(id=event.id, name=event.name, arguments=event.arguments, signature=event.signature)
+    if isinstance(event, NoteEvent):
+        return Note(role=event.role, text=event.text)
     return ToolResult(call_id=event.call_id, ok=event.ok, content=event.content)
 
 
@@ -45,26 +48,38 @@ def _response_start(call: CallRecord, event_seq: int) -> int:
     return start
 
 
+def _step_start(call: CallRecord, event_seq: int) -> tuple[int, int]:
+    """Where the response holding this event begins, and where its step does: after the last tool result, or note of
+    the agent's code, before it (the model answered that)."""
+    start = _response_start(call, event_seq)
+    at = next(i for i, e in enumerate(call.events) if e.seq == event_seq)
+    results = [i for i in range(start, at) if isinstance(call.events[i], ToolResultEvent | NoteEvent)]
+    return start, (results[-1] + 1 if results else start)
+
+
 def _test_id(call: CallRecord, finding: Finding) -> str:
     about = getattr(finding.expectation, "argument", None)  # one tool call can have two findings
     return "-".join([call.call_id, str(finding.event_seq), finding.rule, *([about] if about else [])]).replace("_", "-")
 
 
 def draft(call: CallRecord, finding: Finding) -> TestCase:
-    start = _response_start(call, finding.event_seq)
-    # A replay sees the first step of a response. A call made after a tool's result came back is a later step.
-    done = {e.call_id for e in call.events[start:] if isinstance(e, ToolResultEvent) and e.seq < finding.event_seq}
-    if earlier := [e.name for e in call.events[start:] if isinstance(e, ToolCallEvent) and e.id in done]:
-        raise DraftError(
-            f"the agent had already used {', '.join(earlier)} since the caller's last line; "
-            "replaying a later step of a reply is not supported yet"
-        )
+    start, step = _step_start(call, finding.event_seq)
+    done = call.events[start:step]  # the agent's steps in this reply before the failing one, replayed as recorded
+    answered = {e.call_id for e in done if isinstance(e, ToolResultEvent)}
     open_calls = {e.id: e.name for e in call.events[:start] if isinstance(e, ToolCallEvent)}
-    late = [open_calls[c] for c in done if c in open_calls]
-    if late:
+    if late := [open_calls[c] for c in answered if c in open_calls]:
         raise DraftError(
             f"the result of {', '.join(late)} came after the caller had spoken; that cannot be replayed yet"
         )
+    # On a record that may not keep a reply's own steps in order (Pipecat), only a note is a sure boundary: the
+    # agent's code adds it between two replies, so the step after it is a whole reply (ADR-10).
+    if done and call.steps_in_order is False and not isinstance(done[-1], NoteEvent):
+        raise DraftError(
+            "the failure came after a tool's result, and this recording does not keep the order of the agent's steps "
+            "within a reply, so the step cannot be replayed"
+        )
+    if waiting := [e.name for e in done if isinstance(e, ToolCallEvent) and e.id not in answered]:
+        raise DraftError(f"{', '.join(waiting)} had no result yet when the agent went on; that step cannot be replayed")
     first = start
     while first > 0 and _caller(call.events[first - 1]):
         first -= 1
@@ -79,17 +94,19 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
         history=[_step(e) for e in call.events[:first]],
         caller_lines=[e.text for e in call.events[first:start] if isinstance(e, TurnEvent)],
         expect=[finding.expectation],
+        already_done=[_step(e) for e in done] or None,
     )
 
 
 def recorded_response(call: CallRecord, event_seq: int) -> Observation:
-    """What the agent did first on the call itself: from the caller's last line to a tool's result or the next line.
+    """What the agent did in this event's step on the call itself: from the caller's last line, or the last tool result
+    before the event, to the next tool result or caller line.
 
     A replay sees exactly this much, so a test that only fails on something later would never fail again."""
     said: list[str] = []
     tools: list[ToolCall] = []
-    for event in call.events[_response_start(call, event_seq) :]:
-        if _caller(event) or isinstance(event, ToolResultEvent):
+    for event in call.events[_step_start(call, event_seq)[1] :]:
+        if _caller(event) or isinstance(event, ToolResultEvent | NoteEvent):
             break
         if isinstance(event, TurnEvent):
             said.append(event.text)

@@ -10,6 +10,7 @@ extension's calls take in Pipecat 1.19, so no tool code runs (ADR-03).
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ from pipecat.frames.frames import (
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineTask
-from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import LLMService
 
@@ -34,12 +35,14 @@ from voiceregress.schema.cases import (
     ArgumentSaidCheck,
     HeardCheck,
     HeardNumberCheck,
+    Note,
     NotSaidCheck,
     TestCase,
     ToolCall,
     ToolCalledCheck,
     ToolResult,
     Turn,
+    replay_steps,
 )
 from voiceregress.schema.contracts import Observation, Target
 
@@ -64,9 +67,11 @@ def _tools(context: LLMContext) -> dict[str, set[str]]:
 def _messages(case: TestCase) -> list[dict[str, Any]]:
     """The test's conversation in the OpenAI message format Pipecat's context uses."""
     messages: list[dict[str, Any]] = []
-    for step in case.history:
+    for step in replay_steps(case):
         if isinstance(step, Turn):
             messages.append({"role": "user" if step.speaker == "caller" else "assistant", "content": step.text})
+        elif isinstance(step, Note):
+            messages.append({"role": step.role, "content": step.text})
         elif isinstance(step, ToolCall):
             call = {
                 "id": step.id,
@@ -80,8 +85,29 @@ def _messages(case: TestCase) -> list[dict[str, Any]]:
                 messages.append({"role": "assistant", "tool_calls": [call]})
         elif isinstance(step, ToolResult):
             messages.append({"role": "tool", "tool_call_id": step.call_id, "content": step.content})
-    messages += [{"role": "user", "content": line} for line in case.caller_lines]
     return messages
+
+
+def _speaks_gemini(llm: Any) -> bool:
+    """Signatures are Google's: another model's adapter would log each one as incompatible."""
+    try:
+        return "Gemini" in type(llm.get_llm_adapter()).__name__
+    except Exception:
+        return False
+
+
+def _signatures(case: TestCase) -> list[LLMSpecificMessage]:
+    """The steps' recorded Gemini thought signatures, as Pipecat's Gemini adapter takes them: it puts each back on what
+    its bookmark names (a tool call's id, or a reply's text). Without them Gemini is in another state (ADR-10)."""
+    found = []
+    for step in replay_steps(case):
+        if not isinstance(step, Turn | ToolCall) or not step.signature:
+            continue
+        signature = base64.b64decode(step.signature)  # the schema checked it is base64
+        bookmark = {"function_call": step.id} if isinstance(step, ToolCall) else {"text": step.text}
+        message = {"type": "thought_signature", "signature": signature, "bookmark": bookmark}
+        found.append(LLMSpecificMessage(llm="google", message=message))
+    return found
 
 
 class _Errors(FrameProcessor):
@@ -171,7 +197,8 @@ class TranscriptDriver:
             if hasattr(agent.llm, "_run_function_calls_past_extensions"):  # Pipecat 1.19: where extensions' calls go
                 agent.llm._run_function_calls_past_extensions = record
             agent.llm._run_function_call = record_one  # the last step of every path to a tool
-            messages: list[Any] = [*agent.context.get_messages(), *_messages(case)]
+            signed = _signatures(case) if _speaks_gemini(agent.llm) else []
+            messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *signed]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
             errors = _Errors()
             reply = _Reply(errors.done, errors.errors)

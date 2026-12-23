@@ -8,3 +8,4 @@ Each task: write the tests, see them fail, write the code, see everything pass, 
 - [x] T004 [US3] The clinic example: agent, scripted caller with the recorder, configuration
 - [x] T005 [LIVE] The example's path: record, import, check, draft, verify, approve (measurement copy), 10 runs unfixed and 10 fixed (SC-002); FR-001 diff (SC-001)
 - [x] T006 The guide (`docs/new-agent.md`), README, review, findings fixed
+- [x] T007 The Milestone 1 test on order-agent's Pipecat head: before the fix 7/20 failed, after 20/20 passed (research.md)

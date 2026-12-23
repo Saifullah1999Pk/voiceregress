@@ -8,14 +8,17 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
-from voiceregress.schema.base import Model, Pattern
-from voiceregress.schema.calls import SafeId, Speaker
+from voiceregress.schema.base import Model, Pattern, Signature
+from voiceregress.schema.calls import NoteRole, SafeId, Speaker
 
 
 class Turn(Model):
     type: Literal["turn"] = "turn"
     speaker: Speaker
     text: str
+    signature: Signature | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 # A tool call whose arguments were not valid JSON has only this argument, holding the text as it came.
@@ -27,6 +30,9 @@ class ToolCall(Model):
     id: str
     name: str
     arguments: dict[str, Any]
+    signature: Signature | None = Field(
+        default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
+    )
 
 
 class ToolResult(Model):
@@ -36,7 +42,15 @@ class ToolResult(Model):
     content: str
 
 
-Step = Annotated[Turn | ToolCall | ToolResult, Field(discriminator="type")]
+class Note(Model):
+    """A message the agent's own code added (ADR-10): replayed to the model in its role."""
+
+    type: Literal["note"] = "note"
+    role: NoteRole
+    text: str
+
+
+Step = Annotated[Turn | ToolCall | ToolResult | Note, Field(discriminator="type")]
 
 
 class ArgumentSaidCheck(Model):
@@ -46,6 +60,7 @@ class ArgumentSaidCheck(Model):
     tool: str
     argument: str
     unit: Literal["minutes"] | None = None
+    from_tools: bool | None = Field(default=None, description="True: a number a tool's result gave counts too")
 
 
 class ToolCalledCheck(Model):
@@ -141,6 +156,11 @@ class TestCase(Model):
         min_length=1, description="Audio tests take only heard and heard_number; transcript tests take the others"
     )
     clip: AudioClip | None = Field(default=None, description="Required in an audio test, refused in a transcript test")
+    already_done: list[Step] | None = Field(
+        default=None,
+        description="What the agent had already done after the caller's lines, in the same reply, ending with a "
+        "tool's result or a note of its code: replayed as recorded, and the agent's next step is judged",
+    )
     approval: Approval | None = None
 
     @model_validator(mode="after")
@@ -153,7 +173,45 @@ class TestCase(Model):
         for check in self.expect:
             if (check.check in HEARING) != audio:
                 raise ValueError(f"the check {check.check} does not belong in a {self.mode} test")
+        if self.already_done is not None:
+            if audio:
+                raise ValueError("an audio test takes no already_done")
+            _check_already_done(self.already_done)
         return self
+
+
+def _check_already_done(steps: list[Step]) -> None:
+    """The agent's own steps, each tool call answered, so the model can go on from the last result."""
+    if not steps:
+        raise ValueError("already_done is empty: leave it out")
+    if any(isinstance(s, Turn) and s.speaker == "caller" for s in steps):
+        raise ValueError("already_done holds the agent's steps only, no caller line")
+    if not isinstance(steps[-1], ToolResult | Note):
+        raise ValueError("already_done must end with a tool's result or a note")
+    calls = [s.id for s in steps if isinstance(s, ToolCall)]
+    made: set[str] = set()
+    answered: set[str] = set()
+    for step in steps:
+        if isinstance(step, ToolCall):
+            made.add(step.id)
+        elif isinstance(step, ToolResult):
+            if step.call_id in answered:
+                raise ValueError(f"already_done: tool call {step.call_id}: two results")
+            if step.call_id not in made:
+                known = step.call_id in calls
+                raise ValueError(
+                    f"already_done: tool result {step.call_id}: {'result before its call' if known else 'no call'}"
+                )
+            answered.add(step.call_id)
+    for missing in [c for c in calls if c not in answered]:
+        raise ValueError(f"already_done: tool call {missing}: no result")
+
+
+def replay_steps(case: TestCase) -> list[Step]:
+    """Everything a transcript replay gives the model, in order: the history, the caller's lines, what the agent had
+    already done since. The model's next step is what the test judges."""
+    lines: list[Step] = [Turn(speaker="caller", text=line) for line in case.caller_lines]
+    return [*case.history, *lines, *(case.already_done or [])]
 
 
 def content_hash(case: TestCase) -> str:

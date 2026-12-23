@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from voiceregress.evaluation.checks import judge
 from voiceregress.regression.approval import is_approved
+from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.cases import TestCase
 from voiceregress.schema.contracts import CaseResult, Observation, ReplayDriver, Target
 
@@ -23,11 +24,17 @@ async def run_case(
     retries: int = 2,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> CaseResult:
-    """``repeat`` replays, one started every ``interval`` seconds. Only errors are retried, never a wrong answer."""
+    """``repeat`` replays, one started every ``interval`` seconds. Only errors are retried, never a wrong answer.
+
+    Audio replays run one at a time, ``interval`` seconds after the last one ended: each holds a recogniser connection
+    while it runs, and providers limit how many are open (LiveKit's free plan: 5)."""
     result = CaseResult(case.test_id)
     if not is_approved(case):
         edited = case.approval is not None
         result.errors.append("not approved: it was edited after its approval" if edited else "not approved")
+        return result
+    if unknown := unknown_fields(case):  # a newer release wrote it; this one could replay or judge the wrong thing
+        result.errors.append(f"it has fields this version does not know ({', '.join(unknown)}): upgrade voiceregress")
         return result
     if blockers := driver.blockers(case, target):
         result.errors += blockers
@@ -43,7 +50,11 @@ async def run_case(
             seen = await driver.run(case, target)
         return seen
 
-    for seen in await asyncio.gather(*(once(i * interval) for i in range(repeat))):
+    if case.mode == "audio":
+        observations = [await once(interval if i else 0.0) for i in range(repeat)]
+    else:
+        observations = await asyncio.gather(*(once(i * interval) for i in range(repeat)))
+    for seen in observations:
         if seen.model:
             result.models.add(seen.model)
         if seen.error is not None:

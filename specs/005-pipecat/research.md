@@ -48,3 +48,19 @@ Google, Anthropic, AWS, OpenAI Responses) hands tool calls on before it ends its
 Left as limits: a tool call an OpenAI-style service drops for invalid JSON is not seen (README); realtime services pass
 the blockers and then time out; a target that returns one shared model service for every replay would mix replays up
 (the guide asks for a new one each time).
+
+## The Milestone 1 test on order-agent's Pipecat head (2026-12-22, from the plan's Milestone 5)
+
+The plan asked for the Milestone 1 test to run against a Pipecat agent too. order-agent has a Pipecat head (`bot.py`,
+Pipecat 1.17); its replay target is `order_agent.heads.voice.replay_target:build` (order-agent `feat/voiceregress`):
+the same job's prompt and tools, Gemini through Pipecat's `GoogleLLMService`, tools with no handler. The test file is
+the one Milestone 1 measured (`20261218-154424-25-argument-said-delivery-minutes`), unchanged; only the configuration
+says `driver: pipecat`. 20 replays each, `--interval 4.5`, gemini-3.5-flash-lite:
+
+| order-agent | Passed | Invented a time |
+| --- | --- | --- |
+| Before the fix (75c833c, with today's target file) | 13 of 20 | 7 of 20 (45 minutes) |
+| After the fix (feat/voiceregress) | 20 of 20 | 0 of 20 |
+
+On LiveKit the same commit invented a time in 17 of 20: the failure comes back less often through Pipecat's request,
+but it comes back, and the fix holds on both heads. No change to voiceregress was needed.

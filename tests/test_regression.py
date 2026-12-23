@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -8,7 +9,7 @@ from voiceregress.regression.draft import DraftError, draft, recorded_response
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import parse
 from voiceregress.schema.calls import CallRecord
-from voiceregress.schema.cases import TestCase
+from voiceregress.schema.cases import Approval, TestCase, content_hash
 from voiceregress.schema.contracts import CaseResult, Observation
 
 NOW = datetime(2026, 12, 21, 10, tzinfo=UTC)
@@ -35,21 +36,52 @@ def test_a_draft_holds_the_conversation_up_to_the_failure(call, case):
     assert case.approval is None
 
 
-def test_a_failure_in_a_later_step_of_the_reply_is_refused(call_data):
-    look_up = {
-        "type": "tool_call",
-        "seq": 100,
-        "offset_ms": 1100,
-        "id": "t9",
-        "name": "look_up",
-        "arguments": {},
-    }
-    found = {"type": "tool_result", "seq": 0, "offset_ms": 1150, "call_id": "t9", "ok": True, "content": "x"}
-    call_data["events"][5:5] = [look_up, found]
+def _later_step(call_data, *steps):
+    """Steps the agent took after the caller's lines and before the failing confirm (event 6)."""
+    call_data["events"][5:5] = [{"seq": 0, **s} for s in steps]
     for i, event in enumerate(call_data["events"]):
         event["seq"] = i + 1
-    call = parse(CallRecord, call_data)
-    with pytest.raises(DraftError, match="look_up"):
+    return parse(CallRecord, call_data)
+
+
+LOOK_UP = {"type": "tool_call", "offset_ms": 1100, "id": "t9", "name": "look_up", "arguments": {}}
+FOUND = {"type": "tool_result", "offset_ms": 1150, "call_id": "t9", "ok": True, "content": "x"}
+
+
+def test_a_failure_in_the_first_step_has_nothing_already_done(case):
+    assert case.already_done is None
+
+
+def test_a_failure_in_a_later_step_keeps_what_the_agent_already_did(call_data):
+    call = _later_step(
+        call_data, {"type": "turn", "offset_ms": 1000, "speaker": "agent", "text": "One moment."}, LOOK_UP, FOUND
+    )
+    case = draft(call, RULE.check(call)[0])
+    assert case.caller_lines == ["Let me see.", "It’s 1,750 rupees."]
+    assert [s.type for s in case.history] == ["turn", "tool_call", "tool_result"]
+    assert [s.type for s in case.already_done or []] == ["turn", "tool_call", "tool_result"]
+    assert verify(call, case)  # it fails on the call's own step after the result
+
+
+def test_the_recorded_response_of_a_later_step_starts_after_the_last_result(call_data):
+    said = {"type": "turn", "offset_ms": 1000, "speaker": "agent", "text": "Forty-five minutes, PKR."}
+    call = _later_step(call_data, said, LOOK_UP, FOUND)
+    seen = recorded_response(call, 9)
+    assert seen.said == ""
+    assert [c.name for c in seen.tool_calls] == ["confirm"]
+
+
+def test_a_later_step_after_parallel_calls_keeps_both(call_data):
+    other = {**LOOK_UP, "id": "t8", "name": "fees"}
+    call = _later_step(call_data, LOOK_UP, other, {**FOUND, "call_id": "t8"}, FOUND)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.already_done or []] == ["tool_call", "tool_call", "tool_result", "tool_result"]
+
+
+def test_a_tool_still_waiting_for_its_result_is_refused(call_data):
+    other = {**LOOK_UP, "id": "t8", "name": "fees"}
+    call = _later_step(call_data, LOOK_UP, other, FOUND)
+    with pytest.raises(DraftError, match="fees"):
         draft(call, RULE.check(call)[0])
 
 
@@ -283,3 +315,130 @@ def test_an_audio_draft_holds_what_was_said_and_what_must_be_heard(call):
     assert verify(call, case)  # the call heard 1,750
     with pytest.raises(DraftError, match="what must be heard"):
         draft_audio(call, 5, said="x", heard=None, number=None, clip=clip)
+
+
+def test_a_later_step_is_refused_when_the_record_cannot_order_its_steps(call_data):
+    call_data["steps_in_order"] = False
+    call = _later_step(call_data, LOOK_UP, FOUND)
+    with pytest.raises(DraftError, match="order"):
+        draft(call, RULE.check(call)[0])
+    del call_data["events"][5:7]
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    first = parse(CallRecord, call_data)
+    assert draft(first, RULE.check(first)[0]).already_done is None  # a first step drafts as before
+
+
+def test_a_number_a_tool_gave_counts_only_when_the_rule_says_so(call_data):
+    """A tool that lists free times has not chosen one for the caller (the clinic, Milestone 5); a tool that worked out
+    the total gave it. So tool results count only with ``from_tools``."""
+    told = {**FOUND, "content": "Delivery takes 45 minutes."}
+    call = _later_step(call_data, LOOK_UP, told)
+    assert [f.event_seq for f in RULE.check(call)] == [8]
+    assert ArgumentSaid("confirm", "minutes", "minutes", from_tools=True).check(call) == []
+
+
+def test_a_test_with_a_field_this_version_does_not_know_is_not_approved(call, case):
+    newer = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "replay_from": 3})
+    with pytest.raises(ApprovalError, match="replay_from"):
+        approve(call, newer, "Saif", NOW)
+
+
+async def test_a_test_with_a_field_this_version_does_not_know_does_not_run(call, case):
+    newer = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "replay_from": 3})
+    newer.approval = Approval(by="a newer release", at=NOW, content_hash=content_hash(newer))
+    assert is_approved(newer)
+    driver = FakeDriver(ASKS)
+    result = await run(newer, driver)
+    assert driver.runs == 0
+    assert any("replay_from" in e for e in result.errors)
+
+
+class SlowDriver:
+    """Counts how many replays are open at once: an audio replay holds a recogniser connection while it runs."""
+
+    def __init__(self, mode, seen):
+        self.mode, self._seen, self.open, self.most = mode, seen, 0, 0
+
+    def blockers(self, case, target):
+        return []
+
+    async def run(self, case, target):
+        self.open += 1
+        self.most = max(self.most, self.open)
+        await asyncio.sleep(0.02)
+        self.open -= 1
+        return self._seen
+
+
+async def test_audio_replays_never_overlap(call):
+    """LiveKit's free plan allows 5 recognisers at once; replays started on a timer overlapped and went past it."""
+    approved = approve(call, audio_test(), "Saif", NOW, listened=True)
+    driver = SlowDriver("audio", Observation(heard="It's 1,450 rupees.", model="stt"))
+    result = await run_case(approved, driver, target=None, repeat=4, interval=0.0)
+    assert driver.most == 1
+    assert result.passed == 4
+
+
+async def test_audio_replays_wait_the_interval_after_the_last_one(call):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    approved = approve(call, audio_test(), "Saif", NOW, listened=True)
+    driver = SlowDriver("audio", Observation(heard="It's 1,450 rupees.", model="stt"))
+    await run_case(approved, driver, target=None, repeat=3, interval=8.0, sleep=sleep)
+    assert waits == [0.0, 8.0, 8.0]
+
+
+async def test_transcript_replays_still_start_on_their_timer(call, case):
+    driver = SlowDriver("transcript", ASKS)
+    await run_case(approve(call, case, "Saif", NOW), driver, target=None, repeat=3, interval=0.0)
+    assert driver.most == 3
+
+
+NUDGE = {"type": "note", "offset_ms": 1100, "role": "developer", "text": "You said nothing. Continue the call."}
+
+
+def test_a_note_before_the_callers_lines_stays_in_the_history(call_data):
+    call_data["events"].insert(1, {"seq": 0, **NUDGE})
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.history] == ["turn", "note", "tool_call", "tool_result"]
+    assert case.already_done is None
+
+
+def test_a_failure_right_after_a_note_answers_it(call_data):
+    """order-agent's nudge: the agent's turn came back empty, its code said so, and the agent's answer failed."""
+    call = _later_step(call_data, {"type": "turn", "offset_ms": 1000, "speaker": "agent", "text": "Okay."}, NUDGE)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.already_done or []] == ["turn", "note"]
+    assert verify(call, case)
+    assert recorded_response(call, 8).said == ""  # "Okay." was the step before the note
+
+
+def test_check_shows_a_note():
+    from voiceregress.cli.main import _describe
+    from voiceregress.schema.calls import NoteEvent
+
+    assert _describe(NoteEvent(seq=1, offset_ms=0, role="developer", text="Continue.")) == "note (developer): Continue."
+
+
+def test_on_a_record_out_of_order_the_step_after_a_note_still_drafts(call_data):
+    """A note is added between two replies, so the step after it is a whole reply even where a reply's own steps may be
+    out of order (Pipecat); the step after a tool's result is still refused there."""
+    call_data["steps_in_order"] = False
+    call = _later_step(call_data, LOOK_UP, FOUND, NUDGE)
+    case = draft(call, RULE.check(call)[0])
+    assert [s.type for s in case.already_done or []] == ["tool_call", "tool_result", "note"]
+
+
+def test_a_draft_keeps_each_steps_signature(call_data):
+    call_data["events"][0]["signature"] = "dGV4dA=="
+    call_data["events"][1]["signature"] = "Y2FsbA=="
+    call = parse(CallRecord, call_data)
+    case = draft(call, RULE.check(call)[0])
+    assert [getattr(s, "signature", None) for s in case.history] == ["dGV4dA==", "Y2FsbA==", None]

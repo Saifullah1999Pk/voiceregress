@@ -69,6 +69,19 @@
           ],
           "default": null,
           "title": "Unit"
+        },
+        "from_tools": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "True: a number a tool's result gave counts too",
+          "title": "From Tools"
         }
       },
       "required": [
@@ -181,6 +194,36 @@
       "title": "NotSaidCheck",
       "type": "object"
     },
+    "Note": {
+      "additionalProperties": true,
+      "description": "A message the agent's own code added (ADR-10): replayed to the model in its role.",
+      "properties": {
+        "type": {
+          "const": "note",
+          "default": "note",
+          "title": "Type",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "developer",
+            "system"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "title": "Note",
+      "type": "object"
+    },
     "Origin": {
       "additionalProperties": true,
       "properties": {
@@ -227,6 +270,19 @@
           "additionalProperties": true,
           "title": "Arguments",
           "type": "object"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's opaque state for this step (Gemini's thought signature), base64",
+          "title": "Signature"
         }
       },
       "required": [
@@ -341,6 +397,19 @@
         "text": {
           "title": "Text",
           "type": "string"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's opaque state for this step (Gemini's thought signature), base64",
+          "title": "Signature"
         }
       },
       "required": [
@@ -403,6 +472,7 @@
       "items": {
         "discriminator": {
           "mapping": {
+            "note": "#/$defs/Note",
             "tool_call": "#/$defs/ToolCall",
             "tool_result": "#/$defs/ToolResult",
             "turn": "#/$defs/Turn"
@@ -418,6 +488,9 @@
           },
           {
             "$ref": "#/$defs/ToolResult"
+          },
+          {
+            "$ref": "#/$defs/Note"
           }
         ]
       },
@@ -483,6 +556,44 @@
       ],
       "default": null,
       "description": "Required in an audio test, refused in a transcript test"
+    },
+    "already_done": {
+      "anyOf": [
+        {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "note": "#/$defs/Note",
+                "tool_call": "#/$defs/ToolCall",
+                "tool_result": "#/$defs/ToolResult",
+                "turn": "#/$defs/Turn"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Turn"
+              },
+              {
+                "$ref": "#/$defs/ToolCall"
+              },
+              {
+                "$ref": "#/$defs/ToolResult"
+              },
+              {
+                "$ref": "#/$defs/Note"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the agent had already done after the caller's lines, in the same reply, ending with a tool's result or a note of its code: replayed as recorded, and the agent's next step is judged",
+      "title": "Already Done"
     },
     "approval": {
       "anyOf": [

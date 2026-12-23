@@ -7,6 +7,7 @@ calls the model asks for are recorded; no tool code runs (ADR-03).
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 from typing import Any, Literal
@@ -18,11 +19,13 @@ from voiceregress.schema.cases import (
     ArgumentSaidCheck,
     HeardCheck,
     HeardNumberCheck,
+    Note,
     NotSaidCheck,
     TestCase,
     ToolCall,
     ToolCalledCheck,
     Turn,
+    replay_steps,
 )
 from voiceregress.schema.contracts import Observation, Target
 
@@ -84,6 +87,7 @@ class TranscriptDriver:
     async def _next_step(self, case: TestCase, agent: Agent, model: llm.LLM[Any]) -> Observation:
         said, calls = "", []
         options = APIConnectOptions(max_retry=0, timeout=self._timeout)  # retrying is the caller's decision
+        _sign_this_turn(case, model)
         async with model.chat(
             chat_ctx=_conversation(case, agent), tools=llm.ToolContext(agent.tools).flatten(), conn_options=options
         ) as stream:
@@ -98,6 +102,41 @@ class TranscriptDriver:
         return Observation(said=said, tool_calls=tuple(calls), model=model.model)
 
 
+# Gemini 3 refuses a function call of the current turn that carries no thought signature, and a recording keeps none.
+# Google's placeholder skips that check; Pipecat's Gemini adapter sends the same one.
+GOOGLE_PLACEHOLDER_SIGNATURE = b"skip_thought_signature_validator"
+
+
+def _sign_this_turn(case: TestCase, model: llm.LLM[Any]) -> None:
+    """LiveKit's Google plugin sends the signatures it keeps by call id (``_thought_signatures``, not public). Each
+    recorded tool call gets the call's own signature back (without it Gemini is in another state, ADR-10); the calls of
+    this turn with none recorded get the placeholder. Other models have no such store and are left alone."""
+    for signatures in _signature_stores(model):
+        for step in replay_steps(case):
+            if isinstance(step, ToolCall) and step.signature:
+                signatures[step.id] = base64.b64decode(step.signature)  # the schema checked it is base64
+        for step in case.already_done or []:
+            if isinstance(step, ToolCall):
+                signatures.setdefault(step.id, GOOGLE_PLACEHOLDER_SIGNATURE)
+
+
+def _signature_stores(model: Any) -> list[dict[Any, Any]]:
+    """The Google plugin's stores in this model and in the models it wraps (order-agent's ``models``, LiveKit's
+    FallbackAdapter's ``_llm_instances``), as the recorder finds them."""
+    stores, found, seen = [], [model], set()
+    while found:
+        current = found.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(store := getattr(current, "_thought_signatures", None), dict):
+            stores.append(store)
+        for inner in ("models", "_llm_instances"):
+            if isinstance(getattr(current, inner, None), list):
+                found += getattr(current, inner)
+    return stores
+
+
 def _parameters(agent: Agent) -> dict[str, set[str]]:
     """Each tool's argument names, as its model is shown them."""
     described = llm.ToolContext(agent.tools).parse_function_tools("openai")
@@ -109,20 +148,25 @@ def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
     ctx.add_message(role="system", content=str(agent.instructions))
     ctx.items += agent.chat_ctx.copy().items
     names: dict[str, str] = {}
-    for step in case.history:
+    group = ""
+    for step in replay_steps(case):
         if isinstance(step, Turn):
             ctx.add_message(role="user" if step.speaker == "caller" else "assistant", content=step.text)
+        elif isinstance(step, Note):
+            ctx.add_message(role=step.role, content=step.text)
         elif isinstance(step, ToolCall):
             names[step.id] = step.name
-            ctx.items.append(llm.FunctionCall(call_id=step.id, name=step.name, arguments=json.dumps(step.arguments)))
+            group = group or f"step-{step.id}"  # calls made together are one step of the model's
+            arguments = json.dumps(step.arguments)
+            ctx.items.append(llm.FunctionCall(call_id=step.id, name=step.name, arguments=arguments, group_id=group))
+            continue
         else:
             # A refusal is an answer the agent reads, not a crashed tool, so is_error stays False.
             name = names.get(step.call_id, "")
             ctx.items.append(
                 llm.FunctionCallOutput(call_id=step.call_id, name=name, output=step.content, is_error=False)
             )
-    for line in case.caller_lines:
-        ctx.add_message(role="user", content=line)
+        group = ""
     return ctx
 
 

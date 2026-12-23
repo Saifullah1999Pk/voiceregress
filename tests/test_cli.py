@@ -172,9 +172,11 @@ def test_unknown_fields_are_named(project, call_data, capsys):
     assert run("draft", "call-1", "1") == 0
     text = (project / TEST).read_text(encoding="utf-8")
     (project / TEST).write_text(text + "colour: red\n", encoding="utf-8")
-    for command in (["verify", TEST], ["approve", TEST, "--by", "S"], ["run"]):
-        assert run(*command) == 0
-        assert "colour" in capsys.readouterr().err
+    assert run("verify", TEST) == 0
+    assert "colour" in capsys.readouterr().err
+    # A newer release may have written it, and the field may change what is replayed (ADR-09): not approved, not run.
+    assert run("approve", TEST, "--by", "S") == 2
+    assert "this version does not know: colour" in capsys.readouterr().err
 
 
 def test_the_configured_timeout_reaches_the_driver(project):

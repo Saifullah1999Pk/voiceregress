@@ -49,7 +49,8 @@ version: 1
 driver: livekit                # or pipecat
 target: my_agent.replay:build
 rules:
-  - rule: argument_said        # the agent gave a tool a number the caller never said
+  - rule: argument_said        # a number given to a tool that the caller never said
+                                #   (from_tools: true also accepts one a tool's result gave)
     tool: confirm_order
     argument: delivery_minutes
     unit: minutes              # "half an hour" counts as 30
@@ -79,6 +80,15 @@ starts with ([guide](docs/new-agent.md)).
 
 A replay asks the agent's model for its next step, records the tool calls it asks for, and stops. **Your tools are
 never run**, so no test can place a real order.
+
+When the failure came after one of the agent's tool calls returned, in the same reply, the test also keeps what the
+agent had already done (`already_done`: its words, tool calls and their recorded results) and judges the step after
+them ([ADR-09](docs/decisions/ADR-09-later-step.md)). A message your agent's own code added during the call (a nudge
+after an empty turn, a note when the caller goes quiet) is kept as a `note` and replayed in its role; Gemini 3's
+thought signatures are kept with their steps and sent back, since without them the model is in another state and an
+earlier decision may not come back ([ADR-10](docs/decisions/ADR-10-notes.md)). Such a test needs voiceregress 0.2 or later: 0.1.0 does not
+know `already_done`, and would replay the first step instead. From 0.2, a test with a field the release does not know
+is neither approved nor run.
 
 A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called` and
 `not_said`.
@@ -145,8 +155,9 @@ recogniser: my_agent.replay:build_stt   # (agent_inputs, started_at) -> livekit.
 ```
 
 `run` reports transcript and audio tests apart, each with its own count. A recogniser that fails or does not answer is
-"could not run", not a failed test. LiveKit's free plan allows few recognisers open at once: give `--interval` more
-seconds than a clip takes.
+"could not run", not a failed test. Audio replays run one at a time, `--interval` seconds after the last one ended:
+each holds a recogniser connection, and providers limit how many are open at once (LiveKit's free plan: 5, shared with
+your live calls).
 
 Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on the call, and again in 10 of 10 replays
 with the call's settings and with today's; local Whisper heard it right 10 of 10
@@ -166,6 +177,10 @@ redact:
 The same text always gets the same label. Write rules so that they match the label too (`'\[address-|House 12'`).
 `phones: false` turns the phone numbers off.
 
+A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
+pattern would break them. `from_tools: true` on `argument_said` counts a number from a tool's result or from a note of
+your agent's code.
+
 It is a net with holes. A number split over two lines, an address the recogniser misheard, names, and the audio itself
 are not caught. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
 what a test compares. A string of ten spoken digits can be taken for a phone number. `import` prints what it replaced: read it, and
@@ -177,9 +192,10 @@ read a call before you publish a test made from it.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay audio on Pipecat.
+- Replay a later step of a reply recorded on Pipecat. Pipecat keeps a reply's parallel tool calls as separate messages
+  and its words after them, so the order of the steps is not known; `draft` refuses those.
 - See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
   logs a warning), so a `tool_not_called` test can pass on it.
-- Replay a failure in a later step of a reply, after a tool's result came back. `draft` refuses those.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 

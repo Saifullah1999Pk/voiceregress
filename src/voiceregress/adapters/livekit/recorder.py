@@ -10,6 +10,7 @@ option would also send the audio to LiveKit Cloud. Any error is logged and writt
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import logging
@@ -58,11 +59,21 @@ def _folder_for(root: Path, room: str) -> Path:
     raise FileExistsError(f"no free folder name for {stem} in {root}")
 
 
+def _current_agent(session: Any) -> Any:
+    """The session's agent, or None: LiveKit raises while no agent is running (before start, after a failed start)."""
+    try:
+        return getattr(session, "current_agent", None)
+    except Exception:
+        return None
+
+
 class _Recorder:
-    def __init__(self, folder: Path, meta: dict[str, Any]) -> None:
+    def __init__(self, folder: Path, meta: dict[str, Any], session: Any = None) -> None:
         self.folder = folder
         self.meta = meta
         self.audio: Any = None
+        self._session = session
+        self._noted: set[str] = set()  # ids of the agent's code's messages already written
         self._write_meta()
 
     def _write_meta(self) -> None:
@@ -90,19 +101,98 @@ class _Recorder:
                 file.write(json.dumps(_item(item)) + "\n")
             file.flush()
 
+    def code_notes(self) -> None:
+        """Messages the agent's code put in the agent's own conversation (``update_chat_ctx``: order-agent's nudge).
+        LiveKit adds them to neither the session's history nor its events, so they are looked for here (ADR-10)."""
+        agent = _current_agent(self._session)
+        if agent is None:
+            return
+        try:
+            new = [
+                item
+                for item in agent.chat_ctx.items
+                if getattr(item, "type", None) == "message"
+                and item.role in ("developer", "system")
+                and item.id not in self._noted
+                and not str(item.id).startswith("lk.")  # LiveKit's own instructions, re-made on every update
+            ]
+            if new:
+                self.write(new)
+                self._noted.update(item.id for item in new)
+        except Exception as exc:
+            self.error("reading the agent's own conversation", exc)
+
+    def write_raw(self, items: Iterable[dict[str, Any]]) -> None:
+        with (self.folder / "events.jsonl").open("a", encoding="utf-8") as file:
+            for item in items:
+                file.write(json.dumps(item) + "\n")
+            file.flush()
+
+    def before_the_call(self) -> None:
+        """What the agent's conversation holds when recording starts is not a note (its instructions): by id, not by
+        time, since a coarse clock gives them the same time as the start."""
+        agent = _current_agent(self._session)
+        try:
+            self._noted.update(item.id for item in getattr(getattr(agent, "chat_ctx", None), "items", []))
+        except Exception as exc:
+            self.error("reading the agent's own conversation", exc)
+
     def on_item(self, event: Any) -> None:
+        self.code_notes()  # before the item: the agent's answer comes after the message it answers
         try:
             self.write([event.item])
         except Exception as exc:
             self.error("writing a conversation item", exc)
 
+    def signatures(self, calls: Iterable[Any]) -> list[dict[str, Any]]:
+        """The Gemini thought signatures LiveKit's Google plugin kept for these calls (on the model, by call id, not
+        public; also inside a model that wraps others). A replay without them is another state (ADR-10)."""
+        agent = _current_agent(self._session)
+        stores: list[dict[Any, Any]] = []
+        found = [getattr(agent, "llm", None), getattr(self._session, "llm", None)]
+        seen: set[int] = set()
+        while found:
+            model = found.pop()
+            if model is None or id(model) in seen:
+                continue
+            seen.add(id(model))
+            store = getattr(model, "_thought_signatures", None)
+            if isinstance(store, dict):
+                stores.append(store)
+            for inner in ("models", "_llm_instances"):  # order-agent's HedgedLLM; LiveKit's FallbackAdapter
+                if isinstance(getattr(model, inner, None), list):
+                    found += getattr(model, inner)
+        items = []
+        for call in calls:
+            for store in stores:
+                signature = store.get(getattr(call, "call_id", None))
+                if isinstance(signature, bytes):
+                    items.append(
+                        {
+                            "type": "thought_signature",
+                            "id": f"signature-{call.call_id}",
+                            "created_at": getattr(call, "created_at", None),
+                            "signature": base64.b64encode(signature).decode(),
+                            "bookmark": {"function_call": call.call_id},
+                        }
+                    )
+                    break
+        return items
+
     def on_tools(self, event: Any) -> None:
+        self.code_notes()
         try:
             self.write([*event.function_calls, *event.function_call_outputs])
         except Exception as exc:
             self.error("writing tool calls", exc)
+        try:
+            if signed := self.signatures(event.function_calls):
+                self.write_raw(signed)
+        except Exception as exc:
+            self.error("reading the model's thought signatures", exc)
 
     async def finish(self, ctx: Any, session: Any) -> None:
+        self.code_notes()
         if self.audio is not None:
             try:
                 await self.audio.aclose()
@@ -172,12 +262,13 @@ async def record(
             "finished": False,
             "errors": [],
         }
-        recorder = _Recorder(target, meta)
+        recorder = _Recorder(target, meta, session)
     except Exception as exc:
         logger.warning(f"voiceregress recorder: not recording: {type(exc).__name__}: {exc}")
         return None
     try:
         recorder.write(session.history.items)  # what was said before the recorder was attached
+        recorder.before_the_call()
         session.on("conversation_item_added", recorder.on_item)
         session.on("function_tools_executed", recorder.on_tools)
     except Exception as exc:
