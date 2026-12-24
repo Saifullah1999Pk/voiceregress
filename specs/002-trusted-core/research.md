@@ -74,3 +74,25 @@ Seen while fixing, not fixed: on the 18 December test the fixed agent gives its 
 delivery take?" again, although the restaurant has just said it. The cause is an older refusal in the recorded history
 ("Ask them how long delivery will take"): with that sentence taken out of a copy, 6 of 6 replies were clean. A replay
 keeps the recorded tool results, so a change to the wording of order-agent's refusals cannot be tested this way.
+
+## Re-check (2026-12-24)
+
+Every requirement, scenario, edge case and review-focus item checked for code and a test; then 45 small breaks of this
+milestone's code, one at a time. The rules, the phrase matching, the patterns and the import were caught every time;
+five breaks in redaction were not (a number read with "double" or "triple", the label after `[phone-Z]`, an underscore
+in a call id, the guard for the tail of a longer number). Their tests (T009-T012) found a real leak:
+
+| Text | Stored before | Stored now |
+| --- | --- | --- |
+| `0300 1234567 0301 7654321` | `[phone-A] 7654321` | `[phone-A] [phone-B]` |
+| `0300-1234567. 0301-7654321.` | `[phone-A]-7654321.` | `[phone-A]. [phone-B].` |
+| `0300 000 0001-0300 0000002` | `[phone-A] 0000002` | `[phone-A]-[phone-B]` |
+
+A pattern takes as many digits as a phone number can have, so it ran into a number right after, and what was left of
+that one was no phone number on its own (or, after a digit and a dash, was taken for the tail of a longer number).
+Now such a match is cut where the first part is a phone number and the rest starts one (a full stop or comma first),
+and a replaced number no longer counts as a digit before the next. Random lines of two made-up numbers side by side,
+seven ways of writing each and five gaps between them: none leaves a digit. With three in a row, only numbers read
+digit by digit with nothing between them still can (182 of 30,000 random lines), written in the README with the other
+holes. On the 7,929 texts of order-agent's saved reports the redaction gives exactly what it gave before: the leak never
+happened there.

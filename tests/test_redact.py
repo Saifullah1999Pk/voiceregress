@@ -1,11 +1,12 @@
 import json
+import re
 
 import pytest
 
 from voiceregress.evaluation.numbers import said_numbers
 from voiceregress.schema.base import SchemaError, parse
 from voiceregress.schema.calls import CallRecord
-from voiceregress.store.redact import Redaction, redact
+from voiceregress.store.redact import Redaction, has_phone, redact
 
 
 def text_after(call_data, text, **options):
@@ -192,3 +193,97 @@ def test_a_signature_and_a_notes_role_are_never_redacted(call_data):
     settings = parse(Redaction, {"patterns": {"order": [r"\d{5,}", "MTIz", "dev"]}})
     clean, _ = redact(parse(CallRecord, call_data), settings)
     assert clean.events[0].signature == "MTIzNDU2Nzg5MDEyMzQ1Ng==" and clean.events[4].role == "developer"
+
+
+def test_a_number_read_with_double_or_triple_has_the_label_of_its_figures(call_data):
+    call_data["events"][4]["text"] = (
+        "03001234567, oh three double zero one two three four five six seven. "
+        "03000001234, zero three zero zero triple zero one two three four."
+    )
+    clean, _ = redact(parse(CallRecord, call_data))
+    assert clean.events[4].text == "[phone-A], [phone-A]. [phone-B], [phone-B]."
+
+
+def test_every_number_keeps_a_label_of_its_own_past_z(call_data):
+    call_data["events"][4]["text"] = " ".join(f"0300 12345{n:02d}," for n in range(28))
+    clean, counts = redact(parse(CallRecord, call_data))
+    labels = clean.events[4].text.split()
+    assert counts == {"phone": 28}
+    assert len(set(labels)) == 28
+    assert labels[25:] == ["[phone-Z],", "[phone-AA],", "[phone-AB],"]
+
+
+@pytest.mark.parametrize("call_id", ["room_92_300_1234567", "call_0_3_0_0_1_2_3_4_5_6_7"])
+def test_a_phone_number_joined_by_underscores_is_seen(call_id):
+    assert has_phone(call_id)
+
+
+@pytest.mark.parametrize("text", ["It is 12.03001234567 litres.", "Code 1,03001234567.", "At 3:03001234567."])
+def test_the_tail_of_a_longer_number_is_not_a_phone_number(call_data, text):
+    assert text_after(call_data, text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0300 1234567 0301 7654321",
+        "0300-1234567 0301-7654321",
+        "0300 1234567. 0301 7654321.",
+        "0300-1234567. 0301-7654321.",
+        "0 3 0 0 1 2 3 4 5 6 7. 0 3 0 1 7 6 5 4 3 2 1.",
+    ],
+)
+def test_two_phone_numbers_side_by_side_are_both_replaced_whole(call_data, text):
+    out = text_after(call_data, text)
+    assert re.findall(r"\d", out) == [], out  # no digit of either number is left
+    assert re.findall(r"\[phone-[A-Z]+\]", out) == ["[phone-A]", "[phone-B]"], out
+
+
+def test_a_number_next_to_a_phone_number_is_not_split_off_wrongly(call_data):
+    assert text_after(call_data, "Call 0300 1234567 0301 7654321, or 0300 1234567.") == (
+        "Call [phone-A] [phone-B], or [phone-A]."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        # the gap at a full stop is the likelier one, though a space comes first
+        ("+92 300 0000001. 0 3 0 0 0 0 0 0 0 0 2. 0 3 0 0 0 0 0 0 0 0 3 6481", "[phone-A]. [phone-B]. [phone-C] 6481"),
+        ("+92 300 0000001. 0 3 0 0 0 0 0 0 0 0 2", "[phone-A]. [phone-B]"),
+        # a cut is taken only where the rest is a number that reaches past the first match
+        ("0 3 0 0 0 0 0 0 0 0 1 0 3 0 0 0 0 0 0 0 0 2 03000000003", "[phone-A] [phone-B] [phone-C]"),
+        # and only where the first part is a phone number too
+        (
+            "0300 0000001 0 3 0 0 0 0 0 0 0 0 2 and zero three zero zero zero zero zero zero zero zero three 2247",
+            "[phone-A] [phone-B] and [phone-C] 2247",
+        ),
+        # right after a replaced number, a number is no tail of a longer one
+        ("0300 000 0001-0300 0000002", "[phone-A]-[phone-B]"),
+        ("0300 000 0001-03000000002", "[phone-A]-[phone-B]"),
+    ],
+)
+def test_where_two_numbers_side_by_side_are_cut(call_data, text, after):
+    assert text_after(call_data, text) == after
+
+
+WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+STYLES = [
+    lambda d: d,
+    lambda d: f"{d[:4]} {d[4:]}",
+    lambda d: f"{d[:4]}-{d[4:]}",
+    lambda d: f"+92 {d[1:4]} {d[4:]}",
+    lambda d: f"{d[:4]} {d[4:7]} {d[7:]}",
+    lambda d: " ".join(d),
+    lambda d: " ".join(WORDS[int(c)] for c in d),
+]
+
+
+@pytest.mark.parametrize("gap", [" ", ". ", ", ", "-", " and "])
+def test_no_digit_of_two_numbers_side_by_side_is_left_in_any_writing(call_data, gap):
+    numbers = iter(f"0300000{n:04d}" for n in range(1, 10**4))
+    for first in STYLES:
+        for second in STYLES:
+            text = first(next(numbers)) + gap + second(next(numbers))
+            left = re.sub(r"\[phone-[A-Z]+\]", "", text_after(call_data, text))
+            assert not re.search(r"\d", left) and not set(left.lower().split()) & set(WORDS), (text, left)

@@ -109,11 +109,38 @@ class _Labels:
         return value  # a number stays a number: as a label it would change what a test compares
 
     def _phones_out(self, text: str) -> str:
-        out, done = [], 0
-        for match in _PHONE.finditer(text.translate(_PLAIN)):
-            out += [text[done : match.start()], self._label("phone", _digits(match[0]))]
-            done = match.end()
+        work, out, done = text.translate(_PLAIN), [], 0
+        while match := _PHONE.search(work, done):
+            start, end = match.span()
+            if _MORE_DIGITS.match(work, end):
+                end = _first_number_ends(work, start, end)
+            out += [text[done:start], self._label("phone", _digits(work[start:end]))]
+            work, done = _blank(work, start, end), end
         return "".join([*out, text[done:]])
+
+
+# A match followed by more digit groups may have run into the next number: a pattern takes as many digits as a phone
+# number can have. "0300 1234567 0301 7654321" would leave "7654321" behind.
+_MORE_DIGITS = re.compile(r"[\s().,-]{1,3}\d")
+_GROUP_END = re.compile(r"\d(?=([\s().,-]{1,3})\d)")
+
+
+def _blank(work: str, start: int, end: int) -> str:
+    """A replaced number is no longer a digit before what follows it: the next number can start right after it,
+    although a number after a digit and a dash is otherwise taken for the tail of a longer one (_ALONE)."""
+    return work[:start] + "\0" * (end - start) + work[end:]
+
+
+def _first_number_ends(work: str, start: int, end: int) -> int:
+    """Where the first of two numbers side by side ends: at a gap after which the rest starts a phone number, the
+    first part being one too. A full stop or comma is the likelier gap; then the earliest. Otherwise ``end``."""
+    gaps = []
+    for gap in _GROUP_END.finditer(work, start, end):
+        cut, after = gap.end(), gap.end() + len(gap[1])
+        rest = _PHONE.match(_blank(work, start, cut), after)
+        if _PHONE.fullmatch(work, start, cut) and rest and rest.end() > end:
+            gaps.append((not re.search(r"[.,]", gap[1]), cut))
+    return min(gaps)[1] if gaps else end
 
 
 def redact(call: CallRecord, settings: Redaction | None = None) -> tuple[CallRecord, dict[str, int]]:
