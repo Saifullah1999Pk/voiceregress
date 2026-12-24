@@ -82,3 +82,21 @@ gaps. With the clinic before its fix, 1 of 3 calls that first asked for a time t
 | fixed | 10 of 10 |
 
 So LiveKit depends on the signatures as Pipecat does, and the path works on both frameworks.
+
+## Re-check (2026-12-24, base 0f32442)
+
+The recorders, the folder reader and drafting around notes were re-checked with Milestones 3, 5 and 6. This re-check
+took the rest: 34 small breaks of signatures, notes in the replays, redaction and `check` (19 caught), and an
+independent review that ran LiveKit's and Pipecat's own Gemini conversions offline.
+
+| Found | Effect | Now (task) |
+| --- | --- | --- |
+| The Pipecat replay merged a batch of tool calls into one assistant message; Pipecat's Gemini adapter signs only a model message's last part | the first call's recorded signature was lost and Google's placeholder sent on both: Gemini in another state than on the call | one message per call, each followed by its result, as Pipecat's own context holds a batch (T007) |
+| The LiveKit replay gave the placeholder to every call of `already_done` with none recorded | the other calls of a signed batch were signed, where Gemini on the call left them unsigned (whether Gemini minds is not known) | only a batch with no recorded signature, on its first call (T008) |
+
+Checked and as on the call: a note mid-call reaches Gemini in its place as a user turn (LiveKit wraps it in
+`<instructions>`); signatures go only to Gemini; redaction leaves signatures and roles alone and redacts a note's text.
+
+Afterwards: the 15 breaks not caught at first were behaviour without a test (T009, T010); with 9 of the fixes' own,
+all 24 are caught (two first needed a test that could see them: a signature before a caller's line, and the same
+call in two different stores).

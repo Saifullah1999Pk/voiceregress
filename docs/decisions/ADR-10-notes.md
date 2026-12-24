@@ -6,7 +6,9 @@
 
 A message the agent's own code puts in the conversation during a call (a nudge after an empty turn, a note when the
 caller goes quiet) is a `note`, with its role (developer or system), in the call record and in a test, in its place.
-A replay sends it in that role. `draft` treats a note like a tool's result: the step after it is the one judged, and
+A replay sends it in that role, in its place, and the framework turns it into what its model takes, as it did on the
+call: to Gemini, LiveKit sends a user turn wrapped in `<instructions>`, Pipecat a user turn (checked in LiveKit 1.9.1
+and 1.9.6, Pipecat 1.17 and 1.19). `draft` treats a note like a tool's result: the step after it is the one judged, and
 on a record that does not keep a reply's own steps in order (Pipecat) the step after a note still drafts, since the
 code adds a note between two replies. The instructions before the first line are not a note.
 

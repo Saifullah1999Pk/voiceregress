@@ -609,3 +609,21 @@ def test_a_tool_batch_livekit_puts_in_the_history_after_its_event_is_written_onc
     job.end()
     ids = [line["id"] for line in lines_of(folder)]
     assert len(ids) == len(set(ids)) == 7
+
+
+def test_signatures_are_found_on_the_sessions_model_once_and_only_as_bytes(tmp_path):
+    """AgentSession(llm=google.LLM()) with an Agent of no model of its own is LiveKit's usual setup."""
+    session = FakeSession()
+    session.current_agent = FakeAgent()
+    shared, other = FakeGeminiModel(), FakeGeminiModel()
+    session.llm, session.current_agent.llm = shared, type("Hedged", (), {"models": [other]})()
+    other._thought_signatures["c1"] = b"\x01call"  # the same call in two stores: written once
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", agent_inputs={}, audio=False))
+    shared._thought_signatures.update({"c1": b"\x01call", "c2": "not bytes"})
+    session.tool("c1", "confirm", "{}", "{}")
+    session.tool("c2", "confirm", "{}", "{}")
+    job.end()
+    kinds = [line["type"] for line in lines_of(folder)]
+    assert kinds.count("thought_signature") == 1
+    assert json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"] == []

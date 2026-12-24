@@ -102,8 +102,8 @@ class TranscriptDriver:
         return Observation(said=said, tool_calls=tuple(calls), model=model.model)
 
 
-# Gemini 3 refuses a function call of the current turn that carries no thought signature, and a recording keeps none.
-# Google's placeholder skips that check; Pipecat's Gemini adapter sends the same one.
+# Gemini 3 refuses a function call of the current turn that carries no thought signature. A call recorded with its own
+# gets it back; for one with none, Google's placeholder skips that check (Pipecat's Gemini adapter sends the same one).
 GOOGLE_PLACEHOLDER_SIGNATURE = b"skip_thought_signature_validator"
 
 
@@ -115,9 +115,21 @@ def _sign_this_turn(case: TestCase, model: llm.LLM[Any]) -> None:
         for step in replay_steps(case):
             if isinstance(step, ToolCall) and step.signature:
                 signatures[step.id] = base64.b64decode(step.signature)  # the schema checked it is base64
-        for step in case.already_done or []:
-            if isinstance(step, ToolCall):
-                signatures.setdefault(step.id, GOOGLE_PLACEHOLDER_SIGNATURE)
+        for batch in _batches(case.already_done or []):  # Gemini signs a step's first call; the others go without
+            if not any(call.signature for call in batch):
+                signatures.setdefault(batch[0].id, GOOGLE_PLACEHOLDER_SIGNATURE)
+
+
+def _batches(steps: list[Any]) -> list[list[ToolCall]]:
+    """The tool calls made together: one after another, with nothing but calls between them."""
+    batches: list[list[ToolCall]] = []
+    for at, step in enumerate(steps):
+        if isinstance(step, ToolCall):
+            if at > 0 and isinstance(steps[at - 1], ToolCall):
+                batches[-1].append(step)
+            else:
+                batches.append([step])
+    return batches
 
 
 def _signature_stores(model: Any) -> list[dict[Any, Any]]:

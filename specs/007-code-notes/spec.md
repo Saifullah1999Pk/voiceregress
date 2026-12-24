@@ -2,7 +2,7 @@
 
 **Feature Branch**: `007-code-notes` (stacked on `006-later-step`)
 **Created**: 2026-12-23
-**Status**: Done, released in 0.2.0 (Milestone 7). SC-001 to SC-003 met (research.md)
+**Status**: Done, released in 0.2.0 (Milestone 7). SC-001 to SC-003 met (research.md); re-checked 2026-12-24 (T007-T011)
 **Input**: Milestone 6's proof did not replay: order-agent's code tells the model "You said nothing. Continue the call"
 after an empty turn, and neither its reports nor voiceregress keep that message. The recording reader drops such
 messages (since Milestone 6 it names them as a gap); a test has no step for them, so a failure right after one never

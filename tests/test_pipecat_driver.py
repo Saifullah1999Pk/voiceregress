@@ -186,11 +186,12 @@ async def test_a_later_step_goes_on_from_what_the_agent_already_did():
     later = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": done})
     llm = FakeLLM()
     await TranscriptDriver().run(later, lambda inputs, started: agent(llm))
-    assert [m["role"] for m in llm.seen][-5:] == ["user", "assistant", "assistant", "tool", "tool"]
-    assert [c["id"] for c in llm.seen[-3]["tool_calls"]] == ["b1", "b2"]
-    assert [(m["tool_call_id"], m["content"]) for m in llm.seen[-2:]] == [
-        ("b2", "Monday: 10:00"),
+    # as Pipecat's own context holds a batch: one message per call, each followed by its result
+    assert [m["role"] for m in llm.seen][-5:] == ["assistant", "assistant", "tool", "assistant", "tool"]
+    assert [[c["id"] for c in m["tool_calls"]] for m in (llm.seen[-4], llm.seen[-2])] == [["b1"], ["b2"]]
+    assert [(m["tool_call_id"], m["content"]) for m in (llm.seen[-3], llm.seen[-1])] == [
         ("b1", "Friday: 16:00"),
+        ("b2", "Monday: 10:00"),
     ]
 
 
@@ -304,3 +305,38 @@ def test_a_replay_that_would_test_nothing_is_found_first():
     assert driver.blockers(parse(TestCase, called.model_dump()), lambda i, s: agent()) == [
         "the tool book_appointment has no argument time"
     ]
+
+
+def test_what_pipecat_sends_gemini_keeps_each_signature_and_the_note_in_place():
+    """Pipecat's Gemini adapter puts a signature on the last part of a model message: a batch merged into one message
+    lost all but the last; and a note mid-call goes to Gemini in place, as on the call."""
+    from pipecat.adapters.services.gemini_adapter import GeminiLLMAdapter
+
+    from voiceregress.adapters.pipecat.transcript import _messages, _signatures
+
+    done = [
+        {"type": "tool_call", "id": "b1", "name": "check_availability", "arguments": {}, "signature": "UkVBTA=="},
+        {"type": "tool_call", "id": "b2", "name": "check_availability", "arguments": {}},
+        {"type": "tool_result", "call_id": "b1", "ok": True, "content": "a"},
+        {"type": "tool_result", "call_id": "b2", "ok": True, "content": "b"},
+        {"type": "note", "role": "developer", "text": "The caller is quiet."},
+    ]
+    case = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": done})
+    messages = [{"role": "system", "content": "You book."}, *_messages(case), *_signatures(case)]
+    sent = GeminiLLMAdapter()._from_universal_context_messages(messages).messages
+    parts = [(p.function_call.id, p.thought_signature) for m in sent for p in m.parts if p.function_call]
+    assert dict(parts)["b1"] == b"REAL"
+    assert sent[-1].role == "user" and "The caller is quiet." in sent[-1].parts[0].text
+
+
+def test_a_result_stays_after_what_the_agent_said_between_it_and_its_call():
+    from voiceregress.adapters.pipecat.transcript import _messages
+
+    done = [
+        {"type": "tool_call", "id": "b1", "name": "check_availability", "arguments": {}},
+        {"type": "turn", "speaker": "agent", "text": "One moment."},
+        {"type": "tool_result", "call_id": "b1", "ok": True, "content": "a"},
+    ]
+    case = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": done})
+    assert [m["role"] for m in _messages(case)][-3:] == ["assistant", "assistant", "tool"]
+    assert _messages(case)[-2]["content"] == "One moment."

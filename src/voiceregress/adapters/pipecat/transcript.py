@@ -65,7 +65,9 @@ def _tools(context: LLMContext) -> dict[str, set[str]]:
 
 
 def _messages(case: TestCase) -> list[dict[str, Any]]:
-    """The test's conversation in the OpenAI message format Pipecat's context uses."""
+    """The test's conversation in the OpenAI message format Pipecat's context uses, as it holds a batch of tool calls:
+    one assistant message per call, each followed by its result. Pipecat's Gemini adapter merges them itself, and puts
+    a thought signature only on the last part of a model message, so a batch in one message lost all but the last."""
     messages: list[dict[str, Any]] = []
     for step in replay_steps(case):
         if isinstance(step, Turn):
@@ -78,14 +80,22 @@ def _messages(case: TestCase) -> list[dict[str, Any]]:
                 "type": "function",
                 "function": {"name": step.name, "arguments": json.dumps(step.arguments)},
             }
-            last = messages[-1] if messages else None
-            if last is not None and last["role"] == "assistant" and "tool_calls" in last:
-                last["tool_calls"].append(call)  # tool calls made together are one message
-            else:
-                messages.append({"role": "assistant", "tool_calls": [call]})
+            messages.append({"role": "assistant", "tool_calls": [call]})
         elif isinstance(step, ToolResult):
-            messages.append({"role": "tool", "tool_call_id": step.call_id, "content": step.content})
+            result = {"role": "tool", "tool_call_id": step.call_id, "content": step.content}
+            messages.insert(_after_its_call(messages, step.call_id), result)
     return messages
+
+
+def _after_its_call(messages: list[dict[str, Any]], call_id: str) -> int:
+    """Where a result goes: right after its call, if the call is in the batch of calls and results just before it;
+    otherwise at the end (nothing the agent said is moved)."""
+    at = len(messages)
+    while at > 0 and (messages[at - 1]["role"] == "tool" or "tool_calls" in messages[at - 1]):
+        at -= 1
+        if any(c["id"] == call_id for c in messages[at].get("tool_calls", [])):
+            return at + 1
+    return len(messages)
 
 
 def _speaks_gemini(llm: Any) -> bool:
@@ -98,7 +108,8 @@ def _speaks_gemini(llm: Any) -> bool:
 
 def _signatures(case: TestCase) -> list[LLMSpecificMessage]:
     """The steps' recorded Gemini thought signatures, as Pipecat's Gemini adapter takes them: it puts each back on what
-    its bookmark names (a tool call's id, or a reply's text). Without them Gemini is in another state (ADR-10)."""
+    its bookmark names (a tool call's id, or a reply's text), on the last part of a model message, which is why each
+    call is a message of its own (``_messages``). Without them Gemini is in another state (ADR-10)."""
     found = []
     for step in replay_steps(case):
         if not isinstance(step, Turn | ToolCall) or not step.signature:
