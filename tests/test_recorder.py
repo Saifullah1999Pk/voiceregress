@@ -349,3 +349,263 @@ def test_a_session_with_no_agent_running_is_left_alone(tmp_path):
     session.say("assistant", "Hello.")  # must not raise into the call
     job.end()
     assert RecordingSource().load(folder).gaps == []
+
+
+def lines_of(folder):
+    return [json.loads(line) for line in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_one_item_that_cannot_be_written_stops_nothing_else(tmp_path):
+    session = FakeSession()
+    session.say("user", "Hello?")
+    session.history.items.append(object())  # an item the recorder cannot write, there before it started
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    session.say("assistant", "Bundu Khan.")  # still recorded: the handlers were attached
+    call = llm.FunctionCall(call_id="c1", name="confirm", arguments="{}")
+    session.emit(
+        "function_tools_executed",
+        type("Ev", (), {"function_calls": [object(), call], "function_call_outputs": []})(),
+    )
+    texts = [line.get("content") for line in lines_of(folder)]
+    assert ["Hello?"] in texts and ["Bundu Khan."] in texts
+    assert "c1" in [line.get("call_id") for line in lines_of(folder)]  # the rest of its batch too
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert [e.split(":")[0] for e in errors] == ["writing the session's history", "writing tool calls"]
+
+
+def test_items_livekit_adds_without_an_event_are_written_during_the_call(tmp_path):
+    """LiveKit 1.9 puts a late tool result (``<id>_final``: after an interruption or ``ctx.update()``) and changes of
+    instructions straight into the history, with no item event."""
+    session, _, folder = a_call(tmp_path)
+    late = llm.FunctionCall(call_id="c1_final", name="confirm", arguments="{}")
+    out = llm.FunctionCallOutput(call_id="c1_final", name="confirm", output='{"ok": true}', is_error=False)
+    session.history.items += [late, out]
+    session.emit("tool_execution_updated", object())  # LiveKit's event when the tool ends
+    ids = [line.get("call_id") for line in lines_of(folder)]
+    assert ids.count("c1_final") == 2  # on disk before the call ends
+    session.say("assistant", "Done.")
+    assert [line.get("call_id") for line in lines_of(folder)].count("c1_final") == 2  # and written once
+    call = RecordingSource().load(folder)  # the process stopped here: no report
+    assert [e.ok for e in call.events if e.type == "tool_result"] == [False, True]
+
+
+def test_agent_inputs_that_are_not_plain_json_are_written_as_text(tmp_path):
+    from datetime import datetime
+    from pathlib import Path
+
+    session = FakeSession()
+    inputs = {"menu": Path("menu.yaml"), "at": datetime(2026, 12, 24, 9, 30)}
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", agent_inputs=inputs, audio=False))
+    assert folder is not None
+    call = RecordingSource().load(folder)
+    assert call.agent_inputs == {"menu": "menu.yaml", "at": "2026-12-24 09:30:00"}
+    assert "recorder error: agent inputs written as text: menu, at" in call.gaps  # a replay may need the real ones
+
+
+@pytest.mark.parametrize("room", ["../../elsewhere/_x", "---", "a b/c"])
+def test_any_room_name_gives_a_folder_inside_the_one_given_named_as_its_call(tmp_path, room):
+    session = FakeSession()
+    job = FakeJob(session)
+    job.room.name = room
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    assert folder.parent == tmp_path
+    assert RecordingSource().load(folder).call_id == folder.name  # a valid call id
+
+
+def test_a_second_call_in_the_same_second_gets_its_own_folder(tmp_path, monkeypatch):
+    import voiceregress.adapters.folder_writer as writer
+
+    class Frozen(writer.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return writer.datetime(2026, 12, 24, 9, 30, tzinfo=tz)
+
+    monkeypatch.setattr(writer, "datetime", Frozen)
+    first, second = a_call(tmp_path)[2], a_call(tmp_path)[2]
+    assert (first.name, second.name) == ("order-room-20261224-093000", "order-room-20261224-093000-2")
+
+
+def test_recording_json_is_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
+    import voiceregress.adapters.folder_writer as writer
+
+    session, _, folder = a_call(tmp_path)
+    before = (folder / "recording.json").read_text(encoding="utf-8")
+
+    def fails(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(writer.os, "replace", fails)
+    session.emit("conversation_item_added", object())  # an error to write down: the write fails, the call goes on
+    assert (folder / "recording.json").read_text(encoding="utf-8") == before
+
+
+def test_a_long_error_is_cut(tmp_path):
+    session, _, folder = a_call(tmp_path)
+
+    class Unreadable:
+        @property
+        def item(self):
+            raise RuntimeError("x" * 1000)
+
+    session.emit("conversation_item_added", Unreadable())
+    [error] = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert len(error) == 300
+
+
+class ClosingFails(StartedRecorderIO):
+    async def aclose(self):
+        raise OSError("encoder gone")
+
+
+def test_an_error_closing_the_audio_never_reaches_the_call(tmp_path):
+    session = FakeSession()
+    session.input.audio, session.output.audio = "mic", "speaker"
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", _recorder_io=ClosingFails))
+    job.end()
+    assert any("closing the audio" in g and "encoder gone" in g for g in RecordingSource().load(folder).gaps)
+
+
+def test_audio_that_cannot_be_put_back_never_reaches_the_call(tmp_path):
+    class Locked:
+        def __init__(self):
+            self.__dict__["audio"] = "mic"
+
+        def __setattr__(self, name, value):
+            raise RuntimeError("locked")
+
+    session = FakeSession()
+    session.input, session.output.audio = Locked(), "speaker"
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", _recorder_io=StartedRecorderIO))
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert [e.split(":")[0] for e in errors] == ["starting the audio", "putting the call's audio back"]
+
+
+def test_a_session_with_audio_one_way_only_is_left_alone(tmp_path):
+    session = FakeSession()
+    session.input.audio = "mic"  # no output: wrapping it would make every reply wait
+    asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", _recorder_io=StartedRecorderIO))
+    assert (session.input.audio, session.output.audio) == ("mic", None)
+
+
+def test_errors_attaching_to_the_session_or_the_job_never_reach_the_call(tmp_path):
+    class Refuses(FakeSession):
+        def on(self, name, handler):
+            if name == "conversation_item_added":
+                raise ValueError(f"no event {name}")
+            super().on(name, handler)
+
+    session = Refuses()
+    job = FakeJob(session)
+    job.add_shutdown_callback = lambda callback: (_ for _ in ()).throw(RuntimeError("job is over"))
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    session.say("user", "Hello?")
+    session.tool("c1", "confirm", "{}", '{"ok": true}')  # the other handlers were still attached
+    call = RecordingSource().load(folder)
+    assert [e.type for e in call.events] == ["turn", "tool_call", "tool_result"]
+    assert any("conversation_item_added" in g for g in call.gaps)
+    assert any("registering the end of the call" in g for g in call.gaps)
+
+
+def late_result(session):
+    """A tool's late result, put in the history with no event, as LiveKit does."""
+    late = llm.FunctionCall(call_id="c1_final", name="confirm", arguments="{}")
+    session.history.items += [
+        late,
+        llm.FunctionCallOutput(call_id="c1_final", name="confirm", output="ok", is_error=False),
+    ]
+
+
+@pytest.mark.parametrize("then", ["a line", "a tool batch", "the end of the call"])
+def test_items_added_with_no_event_are_written_at_the_next_event(tmp_path, then):
+    session, job, folder = a_call(tmp_path)
+    late_result(session)
+    if then == "a line":
+        session.say("assistant", "Done.")
+    elif then == "a tool batch":
+        session.tool("c2", "note", "{}", "done")
+    else:
+        job.end()
+    lines = lines_of(folder)
+    assert [line.get("call_id") for line in lines].count("c1_final") == 2
+    if then != "the end of the call":  # in the history's order: a clock may give them the same time
+        assert [line.get("call_id") or line["content"][0] for line in lines][4:] == [
+            "c1_final",
+            "c1_final",
+            "Done." if then == "a line" else "c2",
+            *([] if then == "a line" else ["c2"]),
+        ]
+
+
+def test_each_item_is_written_once(tmp_path):
+    _, job, folder = a_call(tmp_path)
+    job.end()
+    ids = [line["id"] for line in lines_of(folder)]
+    assert len(ids) == len(set(ids)) == 4
+
+
+def test_what_was_said_before_the_recorder_started_is_on_disk_at_once(tmp_path):
+    session = FakeSession()
+    session.say("user", "Hello?")
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", audio=False))
+    assert [line.get("content") for line in lines_of(folder)] == [["Hello?"]]  # before any event
+
+
+def test_a_tool_batch_is_written_from_its_event(tmp_path):
+    session, _, folder = a_call(tmp_path)
+    call = llm.FunctionCall(call_id="c2", name="note", arguments="{}")
+    out = llm.FunctionCallOutput(call_id="c2", name="note", output="done", is_error=False)
+    session.emit(
+        "function_tools_executed", type("Ev", (), {"function_calls": [call], "function_call_outputs": [out]})()
+    )
+    assert [line.get("type") for line in lines_of(folder) if line.get("call_id") == "c2"] == [
+        "function_call",
+        "function_call_output",
+    ]
+
+
+def test_events_and_files_the_recorder_cannot_use_never_reach_the_call(tmp_path):
+    session, job, folder = a_call(tmp_path)
+    session.emit("function_tools_executed", object())  # no calls, no outputs
+    (folder / "events.jsonl").unlink()
+    (folder / "events.jsonl").mkdir()  # the next write fails
+    session.say("assistant", "Still here.")
+    job.end()
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert {e.split(":")[0] for e in errors} >= {"writing tool calls", "writing a conversation item"}
+
+
+def test_a_history_that_cannot_be_read_never_reaches_the_call(tmp_path):
+    class NoHistory(FakeSession):
+        @property
+        def history(self):
+            raise RuntimeError("closed")
+
+        @history.setter
+        def history(self, value):
+            pass
+
+    session = NoHistory()
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    session.emit("conversation_item_added", type("Ev", (), {"item": llm.ChatMessage(role="user", content=["Hi."])})())
+    job.end()
+    call = RecordingSource().load(folder)
+    assert [e.text for e in call.events] == ["Hi."]
+    assert any("reading the session's history" in g for g in call.gaps)
+
+
+def test_a_tool_batch_livekit_puts_in_the_history_after_its_event_is_written_once(tmp_path):
+    """LiveKit fires ``function_tools_executed`` first and then adds the batch to the history."""
+    session, job, folder = a_call(tmp_path)
+    call = llm.FunctionCall(call_id="c2", name="note", arguments="{}")
+    out = llm.FunctionCallOutput(call_id="c2", name="note", output="done", is_error=False)
+    session.emit(
+        "function_tools_executed", type("Ev", (), {"function_calls": [call], "function_call_outputs": [out]})()
+    )
+    session.history.items += [call, out]
+    session.say("assistant", "Noted.")
+    job.end()
+    ids = [line["id"] for line in lines_of(folder)]
+    assert len(ids) == len(set(ids)) == 7

@@ -2,7 +2,7 @@
 
 **Feature Branch**: `003-livekit-recorder`
 **Created**: 2026-12-22
-**Status**: Done, released in 0.1.0; the live proof (T005) measured on 2026-12-23 (Milestone 3 of the engineering plan reviewed with the project's mentor). SC-001 to SC-004 met (research.md)
+**Status**: Done, released in 0.1.0; the live proof (T005) measured on 2026-12-23 (Milestone 3 of the engineering plan reviewed with the project's mentor). SC-001 to SC-004 met (research.md); re-checked 2026-12-24 (T007-T015)
 **Input**: new failures must arrive complete, so they can be replayed. The first planned failure (17 December) could
 not be replayed because order-agent's own report left out tool calls the caller had cut off.
 

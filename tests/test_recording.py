@@ -89,7 +89,7 @@ def test_a_recording_becomes_a_call_record(folder):
     ]
     assert call.events[0].offset_ms == 2500
     assert call.events[1].interrupted is True
-    assert call.ended_at.timestamp() == pytest.approx(T0 + 9)
+    assert call.ended_at.timestamp() == pytest.approx(T0 + 9, abs=0.001)  # the report's time
     assert call.gaps == []
 
 
@@ -239,3 +239,154 @@ def test_messages_the_agents_code_added_are_notes_in_place(folder):
         assert [(n.role, n.text) for n in notes] == [("developer", "You said nothing. Continue the call.")]
         assert not any("added during the call" in g for g in call.gaps)
         assert "You are a customer." not in [n.text for n in notes]  # the instructions before the call stay out
+
+
+def test_lines_that_cannot_be_read_are_counted(folder):
+    path = folder(report=False)
+    lines = (path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    lines.insert(2, '{"id": "broken", "type": "mess')  # a write that failed half-way
+    (path / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    call = RecordingSource().load(path)
+    assert "1 line(s) of events.jsonl could not be read" in call.gaps
+    assert len(call.events) == len(RecordingSource().load(folder(report=False)).events)
+
+
+def test_a_tool_result_without_its_call_is_listed(folder):
+    orphan = item("function_call_output", 7.5, call_id="c9", name="confirm", output="done", is_error=False)
+    call = RecordingSource().load(folder(report=False, events=[*ITEMS, orphan]))
+    assert not any(getattr(e, "call_id", None) == "c9" for e in call.events)
+    assert any("c9" in g and "no tool call" in g for g in call.gaps)
+
+
+def test_a_change_of_instructions_during_the_call_is_listed(folder):
+    first = item("agent_config_update", 1, instructions="You order food.", tools_added=["confirm"])
+    later = item("agent_config_update", 5.5, instructions="Ask for the total.")
+    assert RecordingSource().load(folder(events=[first, *ITEMS], report=False)).gaps == [  # every call starts with one
+        "no session report: built from what was written during the call"
+    ]
+    for report in (True, False):
+        path = folder(events=[first, *ITEMS[:5], later, *ITEMS[5:]], report=report)
+        if report:
+            body = json.loads((path / "session_report.json").read_text(encoding="utf-8"))
+            body["chat_history"]["items"] = [first, *ITEMS[:5], later, *ITEMS[5:]]
+            (path / "session_report.json").write_text(json.dumps(body), encoding="utf-8")
+        gaps = RecordingSource().load(path).gaps
+        assert any("instructions or tools changed during the call" in g for g in gaps)
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty"])
+def test_audio_that_was_started_but_is_not_there_is_listed(folder, damage):
+    path = folder()
+    if damage == "missing":
+        (path / "audio.ogg").unlink()
+    else:
+        (path / "audio.ogg").write_bytes(b"")
+    call = RecordingSource().load(path)
+    assert call.audio == []
+    assert any("audio" in g and damage in g for g in call.gaps)
+
+
+def test_without_the_report_the_call_ends_at_its_last_item(folder):
+    call = RecordingSource().load(folder(report=False))
+    assert call.ended_at.timestamp() == pytest.approx(T0 + 8, abs=0.001)
+
+
+def test_items_written_out_of_order_are_put_in_order(folder):
+    call = RecordingSource().load(folder(report=False, events=ITEMS[::-1]))
+    assert [e.offset_ms for e in call.events] == sorted(e.offset_ms for e in call.events)
+    assert call.events[0].text == "Bundu Khan, hello."
+
+
+def test_a_line_that_was_not_cut_off_says_nothing_about_it(folder):
+    """``interrupted: false`` is left out, so the hashes of tests drafted before the field existed stay the same."""
+    assert RecordingSource().load(folder()).events[0].interrupted is None
+
+
+@pytest.mark.parametrize(
+    ("output", "ok"), [('{"success": false}', False), ('{"ok": true}', True), ('["ok", false]', True), ("", True)]
+)
+def test_what_a_tool_answered_decides_whether_it_failed(folder, output, ok):
+    events = [
+        *ITEMS[:3],
+        item("function_call", 4, call_id="c1", name="confirm", arguments="{}"),
+        item("function_call_output", 4.2, call_id="c1", name="confirm", output=output, is_error=False),
+    ]
+    [result] = [
+        e for e in RecordingSource().load(folder(report=False, events=events)).events if e.type == "tool_result"
+    ]
+    assert result.ok is ok
+
+
+def test_arguments_that_are_json_but_not_an_object_are_invalid(folder):
+    events = [*ITEMS[:3], item("function_call", 4, call_id="c1", name="confirm", arguments="[1750]")]
+    [call] = [e for e in RecordingSource().load(folder(report=False, events=events)).events if e.type == "tool_call"]
+    assert call.arguments == {"invalid_json": "[1750]"}
+
+
+def test_audio_without_its_start_time_is_not_referenced(folder):
+    path = folder(audio_started_at=None)
+    assert (path / "audio.ogg").exists()
+    assert RecordingSource().load(path).audio == []
+
+
+def test_a_report_whose_items_are_not_a_list_is_not_used(folder):
+    path = folder()
+    (path / "session_report.json").write_text(json.dumps({"chat_history": {"items": 5}}), encoding="utf-8")
+    call = RecordingSource().load(path)
+    assert len(call.events) == len(RecordingSource().load(folder()).events)
+    assert any("session report could not be read" in g for g in call.gaps)
+
+
+def test_an_item_written_twice_counts_as_written_last(folder):
+    """A realtime model's tool call is in the history when the tool starts (so the recorder may write it then) and
+    comes again, as LiveKit last made it, with the tool batch."""
+    early = item("function_call", 4, call_id="c1", name="confirm", arguments="{}")
+    events = [*ITEMS[:3], early, *ITEMS[3:]]
+    [call] = [
+        e
+        for e in RecordingSource().load(folder(report=False, events=events)).events
+        if isinstance(e, ToolCallEvent) and e.id == "c1"
+    ]
+    assert call.arguments == {"total": 1750}
+
+
+def test_a_new_agent_starting_is_not_a_change_of_instructions(folder):
+    """LiveKit puts a handoff, then the new agent's instructions, in the history at each change of agent (at the start,
+    at a handoff, when an agent task ends): only a change with no handoff before it is one the record lacks."""
+    handoff = item("agent_handoff", 5.4, old_agent_id="a", new_agent_id="b")
+    config = item("agent_config_update", 5.5, instructions="You take payments.")
+    events = [*ITEMS[:5], handoff, config, *ITEMS[5:]]
+    gaps = RecordingSource().load(folder(events=events, report=False)).gaps
+    assert not any("instructions or tools changed" in g for g in gaps)
+
+
+def test_a_tool_call_the_report_lacks_comes_from_what_was_written_during_the_call(folder):
+    """An interrupted realtime turn puts only the tool's output in the history; the call was written as it came."""
+    path = folder()
+    body = json.loads((path / "session_report.json").read_text(encoding="utf-8"))
+    body["chat_history"]["items"] = [i for i in ITEMS if i.get("call_id") != "c3" or i["type"] != "function_call"]
+    (path / "session_report.json").write_text(json.dumps(body), encoding="utf-8")
+    call = RecordingSource().load(path)
+    assert [e.name for e in call.events if isinstance(e, ToolCallEvent)] == ["confirm", "add", "note"]
+    assert call.gaps == []
+
+
+def test_a_line_that_is_json_but_not_an_item_is_counted(folder):
+    path = folder(report=False)
+    with (path / "events.jsonl").open("a", encoding="utf-8") as file:
+        file.write("[1, 2]\n")
+    assert "1 line(s) of events.jsonl could not be read" in RecordingSource().load(path).gaps
+
+
+def test_items_without_an_id_never_take_the_place_of_one_with_a_number_for_id(folder):
+    lines = [{**say("user", "Hello.", 1), "id": "1"}, {k: v for k, v in say("user", "Again.", 2).items() if k != "id"}]
+    call = RecordingSource().load(folder(report=False, events=lines))
+    assert [e.text for e in call.events] == ["Hello.", "Again."]
+
+
+def test_a_tool_call_the_report_lacks_with_no_output_stays_out(folder):
+    """A call LiveKit turned down before it ran never entered the model's history: the record holds what it saw."""
+    refused = item("function_call", 7.2, call_id="c8", name="cancel", arguments="{}")
+    call = RecordingSource().load(folder(events=[*ITEMS, refused]))
+    assert "c8" not in [e.id for e in call.events if isinstance(e, ToolCallEvent)]
+    assert call.gaps == []

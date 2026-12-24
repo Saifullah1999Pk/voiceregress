@@ -23,10 +23,19 @@ MAX_ERRORS = 20
 
 
 def write_json(path: Path, value: Any) -> None:
-    """Whole or not at all: a crash while writing leaves the previous file."""
+    """Whole or not at all: a crash while writing leaves the previous file. What JSON has no form for (a time, a
+    path) is written as its text, so that odd agent inputs never leave a call unrecorded."""
     part = path.with_name(path.name + ".part")
-    part.write_text(json.dumps(value, indent=2), encoding="utf-8")
+    part.write_text(json.dumps(value, indent=2, default=str), encoding="utf-8")  # a time or a path as text
     os.replace(part, path)
+
+
+def _plain(value: Any) -> bool:
+    try:
+        json.dumps(value)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def new_folder(root: Path, name: str) -> Path:
@@ -67,6 +76,8 @@ class FolderWriter:
             "errors": [],
         }
         self.save()
+        if as_text := [key for key, value in (agent_inputs or {}).items() if not _plain(value)]:
+            self.note(f"agent inputs written as text: {', '.join(map(str, as_text))}")
 
     def save(self) -> None:
         write_json(self.folder / "recording.json", self.meta)
