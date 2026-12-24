@@ -476,3 +476,12 @@ def test_an_audio_approval_without_the_listening_is_not_an_approval(call):
     approved = approve(call, audio_test(), "Saif", datetime(2026, 12, 22, tzinfo=UTC), listened=True)
     edited = approved.model_copy(update={"approval": approved.approval.model_copy(update={"listened": None})})
     assert is_approved(approved) and not is_approved(edited)
+
+
+def test_a_run_says_why_an_audio_approval_does_not_count(call):
+    from voiceregress.regression.run import run_case
+
+    approved = approve(call, audio_test(), "Saif", datetime(2026, 12, 22, tzinfo=UTC), listened=True)
+    edited = approved.model_copy(update={"approval": approved.approval.model_copy(update={"listened": None})})
+    result = asyncio.run(run_case(edited, driver=None, target=None))
+    assert result.errors == ["not approved: the approval does not say the clip was listened to"]

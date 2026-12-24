@@ -554,3 +554,14 @@ def test_the_audio_driver_is_told_where_each_test_is(project, monkeypatch, capsy
     run("run")
     assert given["audio"]["call-1-5-heard"].resolve() == (project / "voice-tests").resolve()
     capsys.readouterr()
+
+
+def test_a_clip_ends_where_the_command_says(project):
+    import wave
+
+    ramp_wav(project / "call.wav")
+    assert run("import", "call.json") == 0
+    argv = ["draft-audio", "call-1", "5", "--said", "x", "--number", "1", "--audio", "call.wav", "--to-ms", "1400"]
+    assert run(*argv) == 0
+    with wave.open(str(project / "voice-tests/clips/call-1-5-heard.wav"), "rb") as clip:
+        assert clip.getnframes() == (1400 - 900) * 16

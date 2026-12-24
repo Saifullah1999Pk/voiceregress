@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from voiceregress.evaluation.checks import judge
 from voiceregress.regression.approval import is_approved
 from voiceregress.schema.base import unknown_fields
-from voiceregress.schema.cases import TestCase
+from voiceregress.schema.cases import TestCase, content_hash
 from voiceregress.schema.contracts import CaseResult, Observation, ReplayDriver, Target
 
 RETRY_WAIT_SECS = 5.0
@@ -30,8 +30,12 @@ async def run_case(
     while it runs, and providers limit how many are open (LiveKit's free plan: 5)."""
     result = CaseResult(case.test_id)
     if not is_approved(case):
-        edited = case.approval is not None
-        result.errors.append("not approved: it was edited after its approval" if edited else "not approved")
+        if case.approval is None:
+            result.errors.append("not approved")
+        elif case.approval.content_hash != content_hash(case):
+            result.errors.append("not approved: it was edited after its approval")
+        else:
+            result.errors.append("not approved: the approval does not say the clip was listened to")
         return result
     if unknown := unknown_fields(case):  # a newer release wrote it; this one could replay or judge the wrong thing
         result.errors.append(f"it has fields this version does not know ({', '.join(unknown)}): upgrade voiceregress")
