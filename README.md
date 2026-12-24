@@ -6,8 +6,8 @@ When a voice agent gets a real call wrong, someone fixes the prompt and tries a 
 mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
 and makes a test that replays that moment against your agent.
 
-`voiceregress` is a working name. Version 0.1, an early version: transcript replay on LiveKit Agents and Pipecat, audio
-replay on LiveKit, recorders for both, four kinds of rule. To plug in your own agent, read
+`voiceregress` is a working name. Version 0.2, an early version: transcript and audio replay on LiveKit Agents and
+Pipecat, recorders for both, four kinds of rule. To plug in your own agent, read
 [docs/new-agent.md](docs/new-agent.md) and the small example in [examples/clinic](examples/clinic).
 
 ## Install

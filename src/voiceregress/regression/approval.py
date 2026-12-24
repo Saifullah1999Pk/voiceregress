@@ -45,4 +45,7 @@ def approve(call: CallRecord, case: TestCase, by: str, at: datetime, *, listened
 
 
 def is_approved(case: TestCase) -> bool:
-    return case.approval is not None and case.approval.content_hash == content_hash(case)
+    """The approval is not part of the test's hash, so an audio test's says again that someone listened to the clip."""
+    if case.approval is None or case.approval.content_hash != content_hash(case):
+        return False
+    return case.mode != "audio" or case.approval.listened is True

@@ -33,14 +33,16 @@ approval, and `run` refuses a clip whose bytes no longer match.
 | --- | --- |
 | `schema/cases.py` | `AudioClip`, `TestCase.clip`, `HeardCheck`, `HeardNumberCheck`, `Approval.listened: bool \| None` |
 | `schema/contracts.py` | `Observation.heard: str` |
-| `store/audio.py` | `read_audio(ref) -> (samples, rate)` (WAV; Ogg through PyAV when installed), `cut(...)`, `write_wav(...)` |
-| `regression/draft.py` | `draft_audio(call, seq, *, said, heard, number, bounds, audio) -> (TestCase, samples, rate)` |
+| `store/audio.py` | `read_wav(path, track) -> Audio`, `cut(audio, from_ms, to_ms)`, `wav_bytes(audio)`: standard library only |
+| `adapters/livekit/audio_file.py` | `read_audio(path, track) -> Audio`: the recorder's Ogg, through PyAV (which LiveKit Agents needs) |
+| `regression/draft.py` | `clip_bounds(call, seq, *, from_ms, to_ms)`; `draft_audio(call, seq, *, said, heard, number, clip) -> TestCase` (the command line cuts and writes the clip) |
 | `evaluation/checks.py` | judges `heard` (pattern, as `not_said` matches) and `heard_number` (`said_numbers`) |
 | `adapters/livekit/audio.py` | `AudioDriver`: blockers, then the clip in 20 ms frames into the recogniser's stream (or `recognize` when it does not stream); final transcripts joined |
 | `cli/config.py` | optional `recogniser: package.module:function`, called as `(agent_inputs, started_at)` |
 | `cli/main.py` | `draft-audio`; `verify` and `approve --listened` for audio tests; `run` drives each mode and prints them apart |
 
-`draft-audio <call> <event> --said "..." --heard <pattern> [--number N] [--from-ms --to-ms] [--audio file --audio-at-ms N]`.
+`draft-audio <call> <event> --said "..." [--heard <pattern>] [--number N] [--from-ms --to-ms] [--audio file --audio-at-ms N]`,
+with `--heard`, `--number` or both.
 Without bounds the clip runs from the event before the line to the moment the line was final. `--audio` names the
 caller's audio for a call whose record has none (order-agent's older calls).
 

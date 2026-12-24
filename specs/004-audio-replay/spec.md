@@ -2,7 +2,7 @@
 
 **Feature Branch**: `004-audio-replay`
 **Created**: 2026-12-22
-**Status**: Done, released in 0.1.0 (Milestone 4 of the engineering plan reviewed with the project's mentor). SC-002 and SC-003 met; SC-001 not met as written (its outcome below)
+**Status**: Done, released in 0.1.0 (Milestone 4 of the engineering plan reviewed with the project's mentor). SC-002 and SC-003 met; SC-001 not met as written (its outcome below); re-checked 2026-12-24 (T008-T014)
 **Input**: a mishearing becomes a test. On the 18 December call (20261218-154424) the restaurant said "chicken karahi
 for 1450" and the agent heard "Could I For 14, 15?". Transcript replay cannot show this: it starts from the words that
 were heard.

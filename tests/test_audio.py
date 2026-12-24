@@ -82,3 +82,29 @@ def test_a_wav_cut_short_is_read_to_its_last_whole_sample(tmp_path):
     path = write_wav(tmp_path / "a.wav", range(100))
     path.write_bytes(path.read_bytes()[:-1])  # a recording that stopped mid-write
     assert len(read_wav(path).samples) == 99
+
+
+def test_lengths_and_cuts_follow_the_audios_own_rate():
+    audio = Audio(array("h", [i % 30000 for i in range(72000)]), 48000)
+    assert audio.ms == 1500
+    clip = cut(audio, 200, 500)
+    assert len(clip.samples) == 14400 and clip.samples[0] == 9600
+
+
+def test_a_stereo_wav_cut_short_keeps_its_tracks_apart(tmp_path):
+    path = write_wav(tmp_path / "s.wav", [v for i in range(1, 101) for v in (i, -i)], channels=2)
+    path.write_bytes(path.read_bytes()[:-2])  # half of the last frame
+    left, right = read_wav(path, track=0).samples, read_wav(path, track=1).samples
+    assert len(left) == len(right) == 99  # the half frame is dropped from both tracks
+    assert all(v > 0 for v in left) and all(v < 0 for v in right)
+
+
+def test_reading_other_audio_without_pyav_says_what_to_install(tmp_path, monkeypatch):
+    import sys
+
+    from voiceregress.cli.config import ConfigError
+    from voiceregress.cli.main import _read_audio
+
+    monkeypatch.setitem(sys.modules, "av", None)  # PyAV not installed
+    with pytest.raises(ConfigError, match=r"voiceregress\[livekit\]"):
+        _read_audio(tmp_path / "call.ogg", None)

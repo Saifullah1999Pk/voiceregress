@@ -449,3 +449,39 @@ async def test_repeats_that_fail_and_repeats_that_could_not_run_make_a_failure(c
     result = await run(approved, FakeDriver(ASKS, invents(call), DOWN), repeat=3, retries=0)
     assert (result.passed, len(result.failures), len(result.errors)) == (1, 1, 1)
     assert exit_code([result]) == 1  # a failure was seen: the errors do not hide it
+
+
+def test_an_audio_draft_needs_a_caller_line_and_what_the_caller_said(call):
+    from voiceregress.regression.draft import draft_audio
+    from voiceregress.schema.cases import AudioClip
+
+    clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=900, to_ms=990)
+    with pytest.raises(DraftError, match="what the caller really said"):
+        draft_audio(call, 5, said="  ", heard="karahi", number=None, clip=clip)
+    with pytest.raises(DraftError, match="caller line"):
+        draft_audio(call, 6, said="x", heard="karahi", number=None, clip=clip)  # the agent's line
+    case = draft_audio(call, 5, said="  It's zero.  ", heard=None, number=0, clip=clip)
+    assert case.caller_lines == ["It's zero."]
+    assert [(e.check, e.number) for e in case.expect] == [("heard_number", 0)]
+
+
+def test_a_clip_ends_where_it_is_told_to(call):
+    from voiceregress.regression.draft import clip_bounds
+
+    assert clip_bounds(call, 5, to_ms=1200) == (900, 1200)
+
+
+def test_an_audio_approval_without_the_listening_is_not_an_approval(call):
+    """The approval is not part of the test's hash: one edited by hand would otherwise run as approved."""
+    approved = approve(call, audio_test(), "Saif", datetime(2026, 12, 22, tzinfo=UTC), listened=True)
+    edited = approved.model_copy(update={"approval": approved.approval.model_copy(update={"listened": None})})
+    assert is_approved(approved) and not is_approved(edited)
+
+
+def test_a_run_says_why_an_audio_approval_does_not_count(call):
+    from voiceregress.regression.run import run_case
+
+    approved = approve(call, audio_test(), "Saif", datetime(2026, 12, 22, tzinfo=UTC), listened=True)
+    edited = approved.model_copy(update={"approval": approved.approval.model_copy(update={"listened": None})})
+    result = asyncio.run(run_case(edited, driver=None, target=None))
+    assert result.errors == ["not approved: the approval does not say the clip was listened to"]
