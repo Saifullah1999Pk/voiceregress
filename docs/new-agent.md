@@ -28,8 +28,9 @@ the way a call starts, with its real prompt, tools and model:
 A replay asks the model for its next step and records the tool calls it asks for. **Your tools never run**, so build
 them as in a call; nothing behind them is reached.
 
-For audio tests (LiveKit), `recogniser` names a function with the same arguments that returns the recogniser your
-calls use, without any fallback that would hide its failures.
+For audio tests, `recogniser` names a function with the same arguments that returns the recogniser your calls use
+(a LiveKit `stt.STT`, or with `driver: pipecat` a Pipecat `STTService`), without any fallback that would hide its
+failures.
 
 ## 3. Name your tools in rules
 

@@ -10,6 +10,7 @@ import pytest
 
 pytest.importorskip("pipecat")
 from pipecat.frames.frames import (
+    CancelFrame,
     ErrorFrame,
     InputAudioRawFrame,
     TranscriptionFrame,
@@ -25,18 +26,18 @@ from voiceregress.schema.cases import TestCase
 RATE = 16000
 
 
-def clip(tmp_path, seconds=1.0):
+def clip(tmp_path, seconds=1.0, rate=RATE, channels=1):
     path = tmp_path / "clips" / "a.wav"
     path.parent.mkdir(exist_ok=True)
     with wave.open(str(path), "wb") as out:
-        out.setnchannels(1)
+        out.setnchannels(channels)
         out.setsampwidth(2)
-        out.setframerate(RATE)
-        out.writeframes(array("h", [1000, -1000] * int(RATE * seconds / 2)).tobytes())
+        out.setframerate(rate)
+        out.writeframes(array("h", [1000, -1000] * channels * int(rate * seconds / 2)).tobytes())
     return path
 
 
-def case_for(path):
+def case_for(path, rate=RATE):
     return parse(
         TestCase,
         {
@@ -48,7 +49,7 @@ def case_for(path):
             "clip": {
                 "file": "clips/a.wav",
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                "sample_rate": RATE,
+                "sample_rate": rate,
                 "from_ms": 0,
                 "to_ms": 1000,
             },
@@ -61,12 +62,22 @@ def case_for(path):
 class Whisperish(SegmentedSTTService):
     """Waits for the end of the caller's speech, as Pipecat's Whisper does."""
 
-    def __init__(self, words="Chicken tikka for 600.", **kwargs):
+    def __init__(self, words="Chicken tikka for 600.", delay=0.0, fail_to_start=False, fail=False, **kwargs):
         super().__init__(**kwargs)
-        self.words, self.heard_bytes = words, 0
+        self.words, self.heard_bytes, self.delay = words, 0, delay
+        self.fail_to_start, self.fail = fail_to_start, fail
+
+    async def start(self, frame):
+        if self.fail_to_start:
+            raise RuntimeError("the model file is missing")
+        await super().start(frame)
 
     async def run_stt(self, audio: bytes):
         self.heard_bytes = len(audio)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fail:
+            raise RuntimeError("out of memory")
         if self.words is not None:
             yield TranscriptionFrame(self.words, "caller", "now")
 
@@ -83,6 +94,8 @@ class Streaming(STTService):
         yield None
 
     async def process_frame(self, frame, direction):
+        if isinstance(frame, CancelFrame) and self.behaviour == "wont_stop":
+            await asyncio.sleep(3)  # holds the pipeline's cancel up
         await super().process_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame):
             self.frames += 1
@@ -91,12 +104,32 @@ class Streaming(STTService):
                 await self.push_frame(TranscriptionFrame("tikka", "caller", "now"))
             if self.frames >= 20 and self.behaviour == "error":
                 await self.push_error("the recogniser's key was refused")  # on every frame: shown once
+            if self.frames == 20 and self.behaviour == "each_finalized":  # Google's and Azure's: every final marked
+                await self.push_frame(TranscriptionFrame("the chicken tikka", "caller", "now", finalized=True))
+                self.later.append(asyncio.create_task(self._after(0.3, "was for 600", finalized=True)))
+            if self.frames == 20 and self.behaviour == "marked_by_frame":  # Deepgram's empty finalize answer
+                from pipecat.frames.frames import TranscriptionFinalizedFrame
+
+                await self.push_frame(TranscriptionFrame("chicken tikka", "caller", "now"))
+                await self.push_frame(TranscriptionFinalizedFrame())
+            if self.frames == 20 and self.behaviour == "untidy":
+                await self.push_frame(TranscriptionFrame("  chicken ", "caller", "now"))
+                await self.push_frame(TranscriptionFrame("", "caller", "now"))
+                await self.push_frame(TranscriptionFrame("tikka", "caller", "now", finalized=True))
+            if self.frames == 20 and self.behaviour == "wont_stop":
+                await self.push_frame(TranscriptionFrame("chicken tikka", "caller", "now", finalized=True))
+            if self.frames == 20 and self.behaviour == "error_down":
+                await self.push_frame(ErrorFrame("the stream broke"))
             if self.frames == 20 and self.behaviour in ("late", "finalized"):
                 await self.push_frame(TranscriptionFrame("the chicken", "caller", "now"))
                 if self.behaviour == "late":
                     self.later.append(asyncio.create_task(self._late()))
                 else:
                     await self.push_frame(TranscriptionFrame("tikka", "caller", "now", finalized=True))
+
+    async def _after(self, seconds, text, **kwargs):
+        await asyncio.sleep(seconds)
+        await self.push_frame(TranscriptionFrame(text, "caller", "now", **kwargs))
 
     async def _late(self):
         await asyncio.sleep(2.0)  # a second final, two seconds after the first, ending the line
@@ -145,7 +178,7 @@ async def test_the_end_of_the_line_ends_the_listening(tmp_path):
         case_for(clip(tmp_path)), lambda i, s: Streaming("finalized")
     )
     assert seen.heard == "the chicken tikka"
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 2.5  # a short quiet after the final marked finalized, not the long one
 
 
 def test_what_would_make_the_replay_meaningless_is_found_first(tmp_path):
@@ -180,3 +213,149 @@ def test_the_frames_mark_the_speech(tmp_path):
     assert all(f.sample_rate == RATE and len(f.audio) == RATE * 2 // 50 for f in audio)  # 20 ms each
     assert len(audio) == 75  # one second of clip and half a second of silence
     assert not any(isinstance(f, ErrorFrame) for f in frames)
+
+
+@pytest.mark.parametrize("delay", [1000, 6])
+async def test_a_waiting_recogniser_that_does_not_answer_in_time_could_not_run(tmp_path, delay):
+    started = time.monotonic()
+    seen = await AudioDriver({"t": tmp_path}, timeout=3).run(
+        case_for(clip(tmp_path)), lambda i, s: Whisperish(delay=delay)
+    )
+    assert seen.heard == "" and "no final transcript within 3 s" in (seen.error or "")
+    assert time.monotonic() - started < 15
+
+
+@pytest.mark.parametrize(("options", "words"), [({"fail_to_start": True}, ""), ({"fail": True}, "out of memory")])
+async def test_a_waiting_recogniser_that_fails_could_not_run(tmp_path, options, words):
+    started = time.monotonic()
+    seen = await AudioDriver({"t": tmp_path}, timeout=3).run(
+        case_for(clip(tmp_path)), lambda i, s: Whisperish(**options)
+    )
+    assert seen.heard == "" and seen.error is not None and words in seen.error
+    assert time.monotonic() - started < 15
+
+
+async def test_a_recogniser_that_marks_every_final_is_heard_to_the_end(tmp_path):
+    seen = await AudioDriver({"t": tmp_path}, timeout=10).run(
+        case_for(clip(tmp_path)), lambda i, s: Streaming("each_finalized")
+    )
+    assert seen.heard == "the chicken tikka was for 600"
+
+
+async def test_a_streaming_recogniser_is_heard_soon_after_its_words(tmp_path):
+    for behaviour in ("ok", "marked_by_frame"):
+        started = time.monotonic()
+        seen = await AudioDriver({"t": tmp_path}, timeout=30).run(
+            case_for(clip(tmp_path)), lambda i, s, b=behaviour: Streaming(b)
+        )
+        assert seen.heard == "chicken tikka"
+        assert time.monotonic() - started < (2.5 if behaviour == "marked_by_frame" else 6)
+
+
+async def test_finals_are_trimmed_and_empty_ones_left_out(tmp_path):
+    seen = await AudioDriver({"t": tmp_path}, timeout=10).run(
+        case_for(clip(tmp_path)), lambda i, s: Streaming("untidy")
+    )
+    assert seen.heard == "chicken tikka"
+
+
+async def test_an_error_sent_downstream_could_not_run(tmp_path):
+    seen = await AudioDriver({"t": tmp_path}, timeout=3).run(
+        case_for(clip(tmp_path)), lambda i, s: Streaming("error_down")
+    )
+    assert "the stream broke" in (seen.error or "")
+
+
+async def test_a_clip_at_its_own_rate_reaches_the_recogniser_at_that_rate(tmp_path):
+    path = clip(tmp_path, rate=8000)
+    recogniser = Whisperish()
+    seen = await AudioDriver({"t": tmp_path}, timeout=10).run(case_for(path, rate=8000), lambda i, s: recogniser)
+    assert seen.error is None and recogniser.sample_rate == 8000
+    assert recogniser.heard_bytes == 8000 * 2 * 2 + 44  # one second, two half seconds of silence, a WAV header
+
+
+async def test_the_recognisers_model_is_named(tmp_path):
+    from types import SimpleNamespace
+
+    whisper = Whisperish()
+    whisper._settings = SimpleNamespace(model="small")
+    seen = await AudioDriver({"t": tmp_path}, timeout=10).run(case_for(clip(tmp_path)), lambda i, s: whisper)
+    assert seen.model == "small"
+    named = Whisperish()
+    named._settings, named.model_name = None, "base"
+    assert (
+        await AudioDriver({"t": tmp_path}, timeout=10).run(case_for(clip(tmp_path)), lambda i, s: named)
+    ).model == "base"
+
+
+async def test_a_recogniser_that_cannot_be_built_at_run_time_could_not_run(tmp_path):
+    def broken(inputs, started):
+        raise RuntimeError("no model")
+
+    seen = await AudioDriver({"t": tmp_path}, timeout=3).run(case_for(clip(tmp_path)), broken)
+    assert "no model" in (seen.error or "")
+
+
+def test_more_that_would_make_the_replay_meaningless_is_found_first(tmp_path):
+    path = clip(tmp_path)
+    driver = AudioDriver({"t": tmp_path})
+    case = case_for(path)
+    assert "could not be built" in driver.blockers(case, lambda i, s: 1 / 0)[0]
+    assert driver.blockers(case, lambda i, s: Streaming(sample_rate=8000)) == []  # it resamples what it is given
+    path.write_bytes(b"not a wav")
+    unreadable = case.model_copy(
+        update={"clip": case.clip.model_copy(update={"sha256": hashlib.sha256(b"not a wav").hexdigest()})}
+    )
+    assert "not a WAV file" in driver.blockers(unreadable, lambda i, s: Whisperish())[0]
+    path.unlink()
+    assert "there is no clip" in driver.blockers(case, lambda i, s: Whisperish())[0]
+
+
+async def test_a_stereo_clip_is_heard_from_its_first_track(tmp_path):
+    path = clip(tmp_path, channels=2)
+    recogniser = Whisperish()
+    seen = await AudioDriver({"t": tmp_path}, timeout=10).run(case_for(path), lambda i, s: recogniser)
+    assert seen.error is None and recogniser.heard_bytes == RATE * 2 * 2 + 44
+
+
+def test_a_clip_that_does_not_fill_its_last_frame_is_padded(tmp_path):
+    from voiceregress.adapters.pipecat.audio import _frames
+    from voiceregress.store.audio import read_wav
+
+    audio = [f for f in _frames(read_wav(clip(tmp_path, seconds=1.01))) if isinstance(f, InputAudioRawFrame)]
+    assert {len(f.audio) for f in audio} == {RATE * 2 // 50}
+
+
+def test_the_configured_time_limit_reaches_the_driver(tmp_path):
+    from voiceregress.cli.config import load_config
+    from voiceregress.cli.main import build_driver
+
+    (tmp_path / "voiceregress.yaml").write_text(
+        "version: 1\ndriver: pipecat\ntarget: a:b\nrecogniser: a:c\ntimeout: 7\nrules: []\n", encoding="utf-8"
+    )
+    assert build_driver(load_config(tmp_path / "voiceregress.yaml"), "audio", {})._timeout == 7
+
+
+async def test_a_pipeline_that_does_not_stop_could_not_run(tmp_path, monkeypatch):
+    from voiceregress.adapters.pipecat import audio
+
+    monkeypatch.setattr(audio, "STOP_SECS", 0.5)
+    seen = await AudioDriver({"t": tmp_path}, timeout=10).run(
+        case_for(clip(tmp_path)), lambda i, s: Streaming("wont_stop")
+    )
+    assert (seen.heard, seen.error) == ("", "the replay's pipeline did not stop within 0.5 s")
+    await asyncio.sleep(3)  # let the held-up pipeline finish before the test's loop closes
+
+
+async def test_a_waiting_recogniser_is_heard_once_all_its_words_have_arrived(tmp_path):
+    """Its transcription can end before the last of its words has travelled to the collector."""
+    from voiceregress.adapters.pipecat.audio import _Heard
+
+    heard = _Heard()
+    heard.transcribed, heard.expected, heard.finals = True, 2, ["chicken"]
+    waiting = asyncio.create_task(AudioDriver({"t": tmp_path}, timeout=10)._transcribed(heard))
+    await asyncio.sleep(0.2)
+    assert not waiting.done()
+    heard.finals.append("tikka")
+    heard.changed.set()
+    await asyncio.wait_for(waiting, 1)

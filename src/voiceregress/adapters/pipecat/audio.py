@@ -4,10 +4,13 @@ The recogniser target builds the agent's own speech-to-text service. It runs alo
 and a collector of its words, at the clip's sample rate. The clip goes in between the voice-activity signals a call's
 VAD would send (a segmented recogniser such as Whisper transcribes when the speech stops), as 20 ms frames, then half a
 second of silence. What it heard is its final transcripts, joined:
-- a recogniser that transcribes when the speech stops (segmented, such as Whisper) gets the end of the stream after the
-  clip, so it is heard once the pipeline has ended; no words is a hearing of nothing (a failure), as on LiveKit;
-- a streaming one is heard when it marks the line as finalized, or after a quiet when it never does; no final at all
-  in the time limit is an error.
+- a recogniser that transcribes when the speech stops (segmented, such as Whisper) is heard once its transcription of
+  the clip has ended (its ``run_stt`` is followed on this copy of the service); no words is a hearing of nothing (a
+  failure), as on LiveKit; a transcription that has not ended in the time limit, or a service that never started, is
+  an error;
+- a streaming one is heard a short quiet after it marks a final as finalized (some services mark every final), or a
+  longer quiet after its last final when it marks none; no final at all in the time limit is an error.
+The pipeline is then cancelled, which stops a segmented service's transcription at once.
 """
 
 from __future__ import annotations
@@ -19,7 +22,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pipecat.frames.frames import (
-    EndFrame,
     ErrorFrame,
     Frame,
     InputAudioRawFrame,
@@ -40,7 +42,9 @@ from voiceregress.store.audio import Audio, AudioError, read_wav
 
 FRAME_MS = 20
 TAIL_MS = 500
-QUIET_SECS = 3.0  # a streaming recogniser that never marks a line finalized: the quiet after its last final
+QUIET_SECS = 3.0  # a streaming recogniser that has not marked a final finalized: the quiet after its last final
+AFTER_FINALIZED_SECS = 0.75  # after a final marked finalized: Google's and Azure's mark every one, not only the last
+STOP_SECS = 10.0
 
 
 def _reason(exc: BaseException) -> str:
@@ -82,6 +86,8 @@ class _Heard(FrameProcessor):
         self.errors: list[str] = []
         self.finalized = False
         self.changed = asyncio.Event()
+        self.transcribed = False  # a segmented service's transcription of the clip has ended
+        self.expected = 0  # the transcripts it gave: all of them must have reached this processor
 
     def fail(self, error: str) -> None:
         if (text := error[:300]) not in self.errors:  # a failing service may repeat it on every frame
@@ -135,74 +141,94 @@ class AudioDriver:
         if not isinstance(recogniser, STTService):
             return [f"the recogniser target returned {type(recogniser).__name__}, not a Pipecat STT service"]
         fixed = getattr(recogniser, "_init_sample_rate", None)
-        if fixed and fixed != case.clip.sample_rate:  # it would hear the clip at the wrong speed
+        segmented = isinstance(recogniser, SegmentedSTTService)  # buffers the audio as it comes; others resample it
+        if segmented and fixed and fixed != case.clip.sample_rate:  # it would hear the clip at the wrong speed
             return [f"the recogniser takes {fixed} Hz audio, and the clip's sample rate is {case.clip.sample_rate} Hz"]
         return []
 
     async def run(self, case: TestCase, target: Target) -> Observation:
         recogniser: Any = None
+        stuck = False
         try:
             audio = read_wav(self._clip(case))
             recogniser = target(case.agent_inputs, case.started_at)
             heard = _Heard()
+            segmented = isinstance(recogniser, SegmentedSTTService)
+            if segmented:
+                _follow(recogniser, heard)
             task = PipelineTask(
                 Pipeline([_Errors(heard), recogniser, heard]), params=PipelineParams(audio_in_sample_rate=audio.rate)
             )
             runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
-            segmented = isinstance(recogniser, SegmentedSTTService)
-            ended = False
             try:
                 for frame in _frames(audio):
                     await task.queue_frame(frame)
-                if segmented:  # it transcribes when the speech stops, before the end of the stream reaches it
-                    await task.queue_frame(EndFrame())
-                    ended = await self._until(runner, heard)
-                else:
-                    await self._listen(heard)
+                await (self._transcribed(heard) if segmented else self._listen(heard))
             finally:
                 if not runner.done():
-                    await task.cancel()
-                await asyncio.wait_for(runner, 10)
-        except TimeoutError:
-            return Observation(error="the replay's pipeline did not stop within 10 s")
+                    await task.cancel()  # a segmented service drops its transcription at once
+                done, _ = await asyncio.wait({runner}, timeout=STOP_SECS)
+                stuck = not done
         except Exception as exc:
             return Observation(error=_reason(exc))
         model = _model(recogniser)
         if heard.errors:
             return Observation(error="; ".join(heard.errors), model=model)
-        if not heard.finals and not ended:  # a segmented one that ended with no words heard nothing
+        if stuck:
+            return Observation(error=f"the replay's pipeline did not stop within {STOP_SECS:g} s", model=model)
+        if not heard.finals and not heard.transcribed:  # a segmented one that ended with no words heard nothing
             return Observation(error=f"the recogniser gave no final transcript within {self._timeout:g} s", model=model)
         return Observation(heard=" ".join(f for f in heard.finals if f), model=model)
 
-    async def _until(self, runner: asyncio.Task[None], heard: _Heard) -> bool:
-        """A segmented recogniser: until the pipeline has ended (it transcribed first), an error, or the time limit.
-        True when it ended."""
-        failed = asyncio.ensure_future(_errors(heard))
-        try:
-            await asyncio.wait({runner, failed}, timeout=self._timeout, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            failed.cancel()
-        return runner.done()
+    async def _transcribed(self, heard: _Heard) -> None:
+        """A segmented recogniser: until its transcription of the clip has ended and its words have arrived, an
+        error, or the time limit."""
 
-    async def _listen(self, heard: _Heard) -> None:
-        """A streaming recogniser: until an error, the line marked finalized, or a quiet after its last final; at most
-        the driver's time limit."""
+        def over() -> bool:
+            return bool(heard.errors) or (heard.transcribed and len(heard.finals) >= heard.expected)
+
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout
-        while not heard.errors and not heard.finalized and loop.time() < deadline:
+        while not over():
             heard.changed.clear()
-            wait = QUIET_SECS if heard.finals else deadline - loop.time()
+            try:
+                await asyncio.wait_for(heard.changed.wait(), max(0.0, deadline - loop.time()))
+            except TimeoutError:
+                return
+
+    async def _listen(self, heard: _Heard) -> None:
+        """A streaming recogniser: until an error, a short quiet after a final marked finalized, or a longer quiet
+        after its last final; at most the driver's time limit."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._timeout
+        while not heard.errors and loop.time() < deadline:
+            heard.changed.clear()
+            if heard.finalized:
+                wait = AFTER_FINALIZED_SECS
+            elif heard.finals:
+                wait = QUIET_SECS
+            else:
+                wait = deadline - loop.time()
             try:
                 await asyncio.wait_for(heard.changed.wait(), max(0.0, min(wait, deadline - loop.time())))
             except TimeoutError:
-                if heard.finals:
-                    return  # quiet after the words, and no end-of-line mark from this service: the line is heard
+                if heard.finals or heard.finalized:
+                    return  # quiet after the words: the line is heard
 
 
-async def _errors(heard: _Heard) -> None:
-    while not heard.errors:
-        heard.changed.clear()
-        await heard.changed.wait()
+def _follow(recogniser: Any, heard: _Heard) -> None:
+    """On this copy of a segmented service: count the transcripts its ``run_stt`` gives, and say when it has ended."""
+    original = recogniser.run_stt
+
+    async def run_stt(audio: bytes) -> Any:
+        async for frame in original(audio):
+            if isinstance(frame, TranscriptionFrame):
+                heard.expected += 1
+            yield frame
+        heard.transcribed = True
+        heard.changed.set()
+
+    recogniser.run_stt = run_stt
 
 
 def _model(recogniser: Any) -> str | None:
