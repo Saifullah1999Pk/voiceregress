@@ -1,7 +1,7 @@
 """Taking phone numbers, and whatever else a project names, out of a call before it is stored.
 
 The same number always gets the same label, however it was written, so a test can still tell two numbers apart. Labels
-use letters: a digit in one would look like a number the caller had said. Where a run of digits could be prices or a
+use letters: a digit in one would look like a number the caller had said. Where a run of digits could be amounts or a
 phone number, only shapes that phone numbers have are replaced.
 """
 
@@ -21,7 +21,7 @@ from voiceregress.schema.calls import CallRecord
 _WORDS = {"zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5"}
 _WORDS |= {"six": "6", "seven": "7", "eight": "8", "nine": "9"}
 _SPOKEN = rf"(?:(?:double|triple)\s)?(?:\d(?!\d)|(?:{'|'.join(_WORDS)})\b)"
-_ALONE = r"(?<!\d)(?<!\d[.,:-])"  # not the tail of a longer number, a price, a time or a date
+_ALONE = r"(?<!\d)(?<!\d[.,:-])"  # not the tail of a longer number, an amount, a time or a date
 _PHONE = re.compile(
     "|".join(
         (

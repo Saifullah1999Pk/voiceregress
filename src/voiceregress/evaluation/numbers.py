@@ -102,7 +102,7 @@ def _as_digits(tokens: list[str]) -> tuple[str, set[Decimal]]:
             out.append(f"{current.value.normalize():f}")
             found.add(current.value)
             if before and before.spelled and current.spelled and 0 < before.value < 100 and 10 <= current.value < 100:
-                found.add(before.value * 100 + current.value)  # a price said in two halves: "fourteen fifty"
+                found.add(before.value * 100 + current.value)  # an amount said in two halves: "fourteen fifty"
         before, current = current, None
 
     for i, token in enumerate(tokens):

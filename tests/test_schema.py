@@ -32,6 +32,7 @@ def test_a_call_survives_a_save_and_reload(call_data):
     [
         (lambda d: d.update(started_at="2026-12-18T15:44:24"), "started_at"),
         (lambda d: d["events"][3].update(seq=2), "events.3.seq"),
+        (lambda d: d["events"][3].update(seq=3), "events.3.seq"),  # repeated, not only going back
         (lambda d: d.update(schema_version=2), "schema_version"),
         (lambda d: d.pop("schema_version"), "schema_version"),
         (lambda d: d.update(call_id="../x"), "call_id"),

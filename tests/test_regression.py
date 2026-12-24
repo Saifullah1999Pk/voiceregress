@@ -442,3 +442,10 @@ def test_a_draft_keeps_each_steps_signature(call_data):
     call = parse(CallRecord, call_data)
     case = draft(call, RULE.check(call)[0])
     assert [getattr(s, "signature", None) for s in case.history] == ["dGV4dA==", "Y2FsbA==", None]
+
+
+async def test_repeats_that_fail_and_repeats_that_could_not_run_make_a_failure(call, case):
+    approved = approve(call, case, "Saif", NOW)
+    result = await run(approved, FakeDriver(ASKS, invents(call), DOWN), repeat=3, retries=0)
+    assert (result.passed, len(result.failures), len(result.errors)) == (1, 1, 1)
+    assert exit_code([result]) == 1  # a failure was seen: the errors do not hide it
