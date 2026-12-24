@@ -38,3 +38,14 @@ and for a test that pins it.
 - [x] T019 Test that `import` of a bad record names the field and stores nothing per US1/AC2 (partial)
 - [x] T020 Test one test whose repeats both fail and hit errors: a failure, exit 1 per spec edge case "some repeats fail" (partial)
 - [x] T021 Test that the core holds no words of any agent's domain per FR-004, Constitution II (partial)
+
+## Phase 2: Convergence (independent review)
+
+The review broke each behaviour in a scratch copy; the suite still passed for these.
+
+- [x] T022 Test a truly repeated `seq` (equal, not going back) in the schema and on `import` per US1/AC2 (partial)
+- [x] T023 Test `argument_said` on spoken times ("half an hour", "2 hours") giving no finding per plan review focus 1, spec edge case (partial)
+- [x] T024 Test the command's process exit code (`entry()`), not only `main()`'s return per FR-007 (partial)
+- [x] T025 Domain-word test also catches identifiers (`delivery_minutes`, `order_total`) and prices, fees, orders; core comments say "amount" per FR-004, Constitution II (partial)
+- [x] T026 Test that the `verify` command exits 1 on a draft that passes on its call per US2/AC2 (partial)
+- [x] T027 Test that `approve --by` with a blank name is refused per Constitution IV, US2/AC3 (partial)

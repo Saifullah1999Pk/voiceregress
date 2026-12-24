@@ -429,7 +429,6 @@ def test_an_approved_test_runs_from_a_folder_with_only_the_test_and_the_configur
     for name in (TEST, "voiceregress.yaml", agent.name):
         (clean / name).write_bytes((project / name).read_bytes())
     monkeypatch.chdir(clean)
-    monkeypatch.syspath_prepend(str(clean))
     assert sorted(p.name for p in clean.iterdir()) == sorted([agent.name, "voice-tests", "voiceregress.yaml"])
     assert run("run") == 0
     assert not (clean / ".voiceregress").exists()  # the call store was neither needed nor made
@@ -439,7 +438,7 @@ def test_an_approved_test_runs_from_a_folder_with_only_the_test_and_the_configur
     ("change", "field"),
     [
         (lambda d: d.update(started_at="2026-12-18T15:44:24"), "started_at"),
-        (lambda d: d["events"][3].update(seq=2), "seq"),
+        (lambda d: d["events"][3].update(seq=3), "events.3.seq"),  # the same seq twice
         (lambda d: d.update(schema_version=2), "schema_version"),
     ],
 )
@@ -449,3 +448,34 @@ def test_import_refuses_a_bad_record_naming_the_field_and_stores_nothing(project
     assert run("import", "call.json") == 2
     assert field in capsys.readouterr().err
     assert not (project / ".voiceregress").exists()
+
+
+def test_the_command_exits_with_the_code_of_the_run(project, monkeypatch, capsys):
+    for step in (["import", "call.json"], ["draft", "call-1", "1"], ["approve", TEST, "--by", "Saif"]):
+        assert run(*step) == 0
+    monkeypatch.setattr(FakeDriver, "said", Observation())  # the agent says nothing: a failure
+    for argv, code in ((["run"], 1), (["check", "nope"], 2)):
+        monkeypatch.setattr(sys, "argv", ["voiceregress", *argv])
+        with pytest.raises(SystemExit) as stopped:
+            cli.entry()
+        assert stopped.value.code == code
+    capsys.readouterr()
+
+
+def test_verify_refuses_a_draft_that_passes_on_its_own_call(project, capsys):
+    assert run("import", "call.json") == 0
+    assert run("draft", "call-1", "1") == 0
+    text = (project / TEST).read_text(encoding="utf-8")
+    assert "unit: minutes" in text
+    (project / TEST).write_text(text.replace("argument: minutes", "argument: total"), encoding="utf-8")  # 1750 was said
+    assert run("verify", TEST) == 1
+    assert "Not useful" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_an_approval_needs_a_persons_name(project, capsys, name):
+    assert run("import", "call.json") == 0
+    assert run("draft", "call-1", "1") == 0
+    assert run("approve", TEST, "--by", name) == 2
+    assert "name" in capsys.readouterr().err
+    assert "approval:" not in (project / TEST).read_text(encoding="utf-8")

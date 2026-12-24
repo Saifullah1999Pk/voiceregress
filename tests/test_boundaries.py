@@ -55,17 +55,22 @@ def test_the_check_itself_catches_a_forbidden_import(line):
     assert violations("regression", line)
 
 
-# Words of the agents voiceregress was proven on: none may appear in the core's code (Constitution II, FR-004).
+# Words of the agents voiceregress was proven on, and the business words Constitution II names: none may appear in the
+# core's code (FR-004). Only letters bound a word, so identifiers such as delivery_minutes are caught too.
 DOMAIN_WORDS = re.compile(
-    r"\b(restaurants?|rupees?|karahi|tikka|menu|confirm_order|delivery|clinic|appointment|dental)\b", re.I
+    r"(?<![a-z])(restaurants?|rupees?|karahi|tikka|menus?|deliver(y|ies)?|clinics?|appointments?|dental|prices?|fees?"
+    r"|orders?_[a-z_]+|confirm_order)(?![a-z])",
+    re.IGNORECASE,
 )
 
 
 def test_the_core_holds_no_words_of_any_agents_domain():
-    found = []
+    found, files = [], 0
     for package in ("schema", "store", "evaluation", "regression"):
         for path in sorted((ROOT / package).rglob("*.py")):
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if DOMAIN_WORDS.search(line):
                     found.append(f"{path.relative_to(ROOT)}:{n}: {line.strip()}")
+            files += 1
+    assert files >= 20  # the walk found the core
     assert found == []

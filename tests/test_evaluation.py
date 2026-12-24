@@ -257,3 +257,10 @@ def test_a_number_from_a_tools_result_counts_as_given():
     counted = case.model_copy(update={"expect": [case.expect[0].model_copy(update={"from_tools": True})]})
     assert judge(counted, seen) == []
     assert judge(counted, Observation(tool_calls=(Call(id="c", name="confirm", arguments={"minutes": 50}),))) != []
+
+
+@pytest.mark.parametrize(("said", "minutes"), [("ready in half an hour", 30), ("about 2 hours", 120)])
+def test_a_time_said_in_words_is_no_finding_when_the_tool_gets_it_in_minutes(call_data, said, minutes):
+    call_data["events"][4]["text"] = f"It’s 1,750 rupees, {said}."
+    call_data["events"][5]["arguments"]["minutes"] = minutes
+    assert ArgumentSaid("confirm", "minutes", "minutes").check(parse(CallRecord, call_data)) == []
