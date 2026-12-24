@@ -3,7 +3,7 @@
 **Feature Branch**: `005-pipecat`
 **Created**: 2026-12-22
 **Status**: Done, released in 0.1.0 (Milestone 5 of the engineering plan). Publishing waited on the decisions on the
-repository and the name; they were made on 2026-12-22 and 0.1.0 went out that day. SC-001 to SC-003 met (research.md)
+repository and the name; they were made on 2026-12-22 and 0.1.0 went out that day. SC-001 to SC-003 met (research.md); re-checked 2026-12-24 (T008-T015)
 **Input**: show that the core knows no framework and no agent. Everything so far was proven on order-agent over
 LiveKit; a second framework and a second agent must go the whole way without changing the core.
 
@@ -55,5 +55,6 @@ LiveKit; a second framework and a second agent must go the whole way without cha
 
 - Pipecat 1.17 (the version order-agent uses). Its model services announce tool calls before running them, and every
   service reaches its tools through one method; the replay replaces that method on its own copy of the service.
+  (Pipecat 1.19 added a second path, for extensions; every path ends in one last method, which is replaced too.)
 - The example agent's calls are made with a simulated caller in text (no audio); the recorder's audio path is tested
   with frames.

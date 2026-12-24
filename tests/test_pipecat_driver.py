@@ -41,12 +41,35 @@ class FakeLLM(LLMService):
         if not isinstance(frame, LLMContextFrame):
             await self.push_frame(frame, direction)
             return
-        self.seen = frame.context.get_messages()
+        self.seen, self.context = frame.context.get_messages(), frame.context
         if self.behaviour == "hang":
             return
         await self.push_frame(LLMFullResponseStartFrame())
         if self.behaviour == "error":
             await self.push_error("quota exceeded")
+        elif self.behaviour == "error_down":
+            from pipecat.frames.frames import ErrorFrame
+
+            await self.push_frame(ErrorFrame("bad request"))
+        elif self.behaviour in ("direct", "twice", "tools_only"):
+            from pipecat.services.llm_service import FunctionCallRunnerItem
+
+            call = FunctionCallFromLLM("book_appointment", "t9", {"day": "Friday"}, frame.context)
+            if self.behaviour == "twice":
+                await self.run_function_calls([call])
+            if self.behaviour == "tools_only":
+                await self.run_function_calls([call])
+            else:  # the last step of every path to a tool, called straight
+                item = FunctionCallRunnerItem(
+                    registry_item=self._functions["book_appointment"],
+                    function_name="book_appointment",
+                    tool_call_id="t9",
+                    arguments={"day": "Friday"},
+                    context=frame.context,
+                )
+                await self._run_function_call(item)
+        elif self.behaviour == "spaces":
+            await self.push_frame(LLMTextFrame("  Booking it now.  "))
         else:
             await self.push_frame(LLMTextFrame("Booking it now."))
             calls = [FunctionCallFromLLM("book_appointment", "t9", {"day": "Friday"}, frame.context)]
@@ -209,3 +232,75 @@ async def test_signatures_go_only_to_a_gemini_model():
     llm = FakeLLM()  # not Gemini: Pipecat would log every Google-only message as incompatible
     await TranscriptDriver().run(parse(TestCase, signed), lambda inputs, started: agent(llm))
     assert not [m for m in llm.seen if isinstance(m, LLMSpecificMessage)]
+
+
+def case_with(**fields):
+    return CASE.model_copy(update=fields)
+
+
+async def test_the_last_step_to_a_tool_never_runs_it_when_called_straight():
+    llm = FakeLLM("direct")
+    seen = await TranscriptDriver().run(CASE, lambda i, s: agent(llm))
+    assert llm.ran == [] and [c.name for c in seen.tool_calls] == ["book_appointment"]
+
+
+async def test_a_call_recorded_at_two_of_its_steps_counts_once():
+    seen = await TranscriptDriver().run(CASE, lambda i, s: agent(FakeLLM("twice")))
+    assert [c.id for c in seen.tool_calls] == ["t9"]
+
+
+async def test_a_reply_that_is_only_tool_calls_ends_the_step():
+    seen = await TranscriptDriver(timeout=2).run(CASE, lambda i, s: agent(FakeLLM("tools_only")))
+    assert seen.error is None and seen.said == "" and [c.name for c in seen.tool_calls] == ["book_appointment"]
+
+
+async def test_an_error_sent_downstream_could_not_run():
+    seen = await TranscriptDriver(timeout=2).run(CASE, lambda i, s: agent(FakeLLM("error_down")))
+    assert seen.error is not None and "bad request" in seen.error
+
+
+async def test_what_the_model_said_is_trimmed_and_its_name_kept():
+    from types import SimpleNamespace
+
+    llm = FakeLLM("spaces")
+    llm._settings = SimpleNamespace(model="gemini-flash")
+    seen = await TranscriptDriver().run(CASE, lambda i, s: agent(llm))
+    assert (seen.said, seen.model) == ("Booking it now.", "gemini-flash")
+
+
+async def test_the_model_gets_the_agents_tools_and_tool_choice_and_json_arguments():
+    import json
+
+    llm = FakeLLM()
+    built = agent(llm)
+    built.context.set_tool_choice("required")
+    history = [*CASE.history]
+    history[1] = history[1].model_copy(update={"arguments": {"day": "Friday"}})
+    await TranscriptDriver().run(case_with(history=history), lambda i, s: built)
+    assert llm.context.tools is built.context.tools and llm.context.tool_choice == "required"
+    assert json.loads(llm.seen[2]["tool_calls"][0]["function"]["arguments"]) == {"day": "Friday"}
+
+
+async def test_an_agent_that_cannot_be_built_at_run_time_could_not_run():
+    def broken(inputs, started):
+        raise RuntimeError("no key")
+
+    seen = await TranscriptDriver().run(CASE, broken)
+    assert seen.error is not None and "no key" in seen.error
+
+
+def test_a_replay_that_would_test_nothing_is_found_first():
+    driver = TranscriptDriver()
+    audio = CASE.model_copy(update={"mode": "audio"})
+    assert "audio replay is not supported" in driver.blockers(audio, lambda i, s: agent())[0]
+    assert "not a Pipecat LLMService" in driver.blockers(CASE, lambda i, s: ReplayAgent(object(), agent().context))[0]
+    said = case_with(
+        expect=[{"check": "argument_said", "tool": "book_appointment", "argument": "time", "unit": "minutes"}]
+    )
+    assert driver.blockers(parse(TestCase, said.model_dump()), lambda i, s: agent()) == [
+        "the tool book_appointment has no argument time"
+    ]
+    called = case_with(expect=[{"check": "tool_called", "tool": "book_appointment", "arguments": {"time": "3pm"}}])
+    assert driver.blockers(parse(TestCase, called.model_dump()), lambda i, s: agent()) == [
+        "the tool book_appointment has no argument time"
+    ]
