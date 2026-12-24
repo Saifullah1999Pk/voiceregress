@@ -1,6 +1,7 @@
 """The core knows no framework and no agent under test (constitution II)."""
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -52,3 +53,19 @@ def test_core_packages_import_only_what_they_may(package):
 )
 def test_the_check_itself_catches_a_forbidden_import(line):
     assert violations("regression", line)
+
+
+# Words of the agents voiceregress was proven on: none may appear in the core's code (Constitution II, FR-004).
+DOMAIN_WORDS = re.compile(
+    r"\b(restaurants?|rupees?|karahi|tikka|menu|confirm_order|delivery|clinic|appointment|dental)\b", re.I
+)
+
+
+def test_the_core_holds_no_words_of_any_agents_domain():
+    found = []
+    for package in ("schema", "store", "evaluation", "regression"):
+        for path in sorted((ROOT / package).rglob("*.py")):
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if DOMAIN_WORDS.search(line):
+                    found.append(f"{path.relative_to(ROOT)}:{n}: {line.strip()}")
+    assert found == []

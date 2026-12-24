@@ -416,3 +416,36 @@ def test_two_tests_with_one_id_are_refused(project, capsys):
     shutil.copy(project / "voice-tests/call-1-5-heard.yaml", project / "voice-tests/copy.yaml")
     assert run("run") == 2
     assert "same test id" in capsys.readouterr().out
+
+
+def test_an_approved_test_runs_from_a_folder_with_only_the_test_and_the_configuration(
+    project, tmp_path_factory, monkeypatch
+):
+    for step in (["import", "call.json"], ["draft", "call-1", "1"], ["approve", TEST, "--by", "Saif"]):
+        assert run(*step) == 0
+    clean = tmp_path_factory.mktemp("clean")
+    (clean / "voice-tests").mkdir()
+    agent = next(project.glob("agent_*.py"))
+    for name in (TEST, "voiceregress.yaml", agent.name):
+        (clean / name).write_bytes((project / name).read_bytes())
+    monkeypatch.chdir(clean)
+    monkeypatch.syspath_prepend(str(clean))
+    assert sorted(p.name for p in clean.iterdir()) == sorted([agent.name, "voice-tests", "voiceregress.yaml"])
+    assert run("run") == 0
+    assert not (clean / ".voiceregress").exists()  # the call store was neither needed nor made
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        (lambda d: d.update(started_at="2026-12-18T15:44:24"), "started_at"),
+        (lambda d: d["events"][3].update(seq=2), "seq"),
+        (lambda d: d.update(schema_version=2), "schema_version"),
+    ],
+)
+def test_import_refuses_a_bad_record_naming_the_field_and_stores_nothing(project, call_data, capsys, change, field):
+    change(call_data)
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    assert run("import", "call.json") == 2
+    assert field in capsys.readouterr().err
+    assert not (project / ".voiceregress").exists()
