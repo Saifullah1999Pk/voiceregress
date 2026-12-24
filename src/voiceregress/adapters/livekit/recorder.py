@@ -60,8 +60,8 @@ class _Recorder(FolderWriter):
         """Each item on its own: one that cannot be written is noted, and the others still are."""
         lines = []
         for item in items:
-            self._seen.add(_key(item))
             try:
+                self._seen.add(_key(item))
                 lines.append(_item(item))
             except Exception as exc:
                 self.error(where, exc)
@@ -75,8 +75,8 @@ class _Recorder(FolderWriter):
         """What LiveKit put in the history with no event: a tool's late result (``<id>_final``, after an interruption
         or ``ctx.update()``) and changes of the agent's instructions or tools. Before an event's own items (``coming``),
         so that the file keeps the history's order even where the clock gives two items the same time."""
-        skip = self._seen | {_key(item) for item in coming}
         try:
+            skip = self._seen | {_key(item) for item in coming}
             new = [item for item in self._session.history.items if _key(item) not in skip]
         except Exception as exc:
             self.error("reading the session's history", exc)

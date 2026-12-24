@@ -114,6 +114,9 @@ the `livekit` extra; importing a folder does not.
 - **The recorder never breaks a call.** An error is logged and written into the folder, and `import` lists the record
   as incomplete. If the process stops mid-call, what was said up to then is on disk.
 - A session with no audio input or output is recorded without audio.
+- **What a record lacks is said.** `import` lists, as known gaps, a line of the folder it could not read, a tool
+  result with no call, a change of the agent's instructions or tools during the call, audio that is missing, and
+  agent inputs that had to be written as text.
 - A folder holds the call as it happened, with real numbers and voices. Keep `recordings/` out of git: redaction
   happens on `import`.
 

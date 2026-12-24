@@ -398,7 +398,9 @@ def test_agent_inputs_that_are_not_plain_json_are_written_as_text(tmp_path):
     inputs = {"menu": Path("menu.yaml"), "at": datetime(2026, 12, 24, 9, 30)}
     folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", agent_inputs=inputs, audio=False))
     assert folder is not None
-    assert RecordingSource().load(folder).agent_inputs == {"menu": "menu.yaml", "at": "2026-12-24 09:30:00"}
+    call = RecordingSource().load(folder)
+    assert call.agent_inputs == {"menu": "menu.yaml", "at": "2026-12-24 09:30:00"}
+    assert "recorder error: agent inputs written as text: menu, at" in call.gaps  # a replay may need the real ones
 
 
 @pytest.mark.parametrize("room", ["../../elsewhere/_x", "---", "a b/c"])
@@ -592,3 +594,18 @@ def test_a_history_that_cannot_be_read_never_reaches_the_call(tmp_path):
     call = RecordingSource().load(folder)
     assert [e.text for e in call.events] == ["Hi."]
     assert any("reading the session's history" in g for g in call.gaps)
+
+
+def test_a_tool_batch_livekit_puts_in_the_history_after_its_event_is_written_once(tmp_path):
+    """LiveKit fires ``function_tools_executed`` first and then adds the batch to the history."""
+    session, job, folder = a_call(tmp_path)
+    call = llm.FunctionCall(call_id="c2", name="note", arguments="{}")
+    out = llm.FunctionCallOutput(call_id="c2", name="note", output="done", is_error=False)
+    session.emit(
+        "function_tools_executed", type("Ev", (), {"function_calls": [call], "function_call_outputs": [out]})()
+    )
+    session.history.items += [call, out]
+    session.say("assistant", "Noted.")
+    job.end()
+    ids = [line["id"] for line in lines_of(folder)]
+    assert len(ids) == len(set(ids)) == 7

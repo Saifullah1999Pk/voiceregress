@@ -40,3 +40,50 @@ LiveKit's gateway, as on the server. The recording is then read by `RecordingSou
 The break: the conversation file is swapped for a folder of the same name, so the recorder's next write fails, and
 put back when the agent's turn is over. The first try heard nothing: LiveKit's agent listens only to a track
 published as a microphone, which the script now does.
+
+## Re-check (2026-12-24, base 8b7b001)
+
+Spec Kit's converge step, by hand: the spec, its edge cases and the plan's review focus against the code; 76 small
+breaks of the recorder, the folder reader, replay modes and `import` (mutation testing); an independent review that
+read the recorder against LiveKit Agents 1.9.6's source. 49 breaks were caught, 27 were not. The review found what
+the breaks could not:
+
+| Found | Effect | Now (task) |
+| --- | --- | --- |
+| The history's first write and both handlers shared one `try` | one item that could not be written left the whole call unrecorded | each step and each item on its own (T007) |
+| LiveKit 1.9 puts some items in the history with no event: a tool's late result (`<id>_final`, after an interruption releases a tool still running, or `ctx.update()`) and `agent_config_update` | written only in the report: a call that stopped early kept the placeholder "still in progress" as the result | written at the next event, when a tool ends and at the end (T008) |
+| Agent inputs that are not plain JSON (a time, a path) | `record()` gave up: no recording | written as their text (T009) |
+| Unreadable lines of `events.jsonl`, a tool result with no call, a change of instructions or tools during the call, audio started but missing or empty | left out in silence | each listed in `gaps` (T010) |
+| The LiveKit recorder kept its own copies of whole-file writing, folder names and the error cap, and its docstring promised errors "once per kind" | two copies to keep alike; a promise the code did not keep | it uses the shared folder writer (T015) |
+
+Every call starts with one `agent_config_update` (the agent's first instructions; seen in all four saved LiveKit
+reports), so only one after the first line is a gap. order-agent never changes its instructions or tools mid-call.
+
+The 27 breaks not caught: 3 change nothing anyone can see (offsets are never negative, since the call starts at its
+earliest item; LiveKit has no message roles besides the four; LiveKit sets the audio's start when recording starts,
+so writing it again at the end changes nothing). The others were behaviour without a test, now pinned (T011-T014).
+One was a test too weak to see a change: `pytest.approx` without `abs=` is relative, about half an hour on a Unix time.
+
+Pinning found one more fault: catching up on the history after an event's own items put a late line after the tool
+batch that followed it when a coarse clock gave both the same time; it now catches up first.
+
+Afterwards, 101 breaks in all (the 49 original ones whose code had not changed, 52 of the new and moved code): all
+caught but four that change nothing a user sees (the three above, and writing `recording.json` a second time after it
+is replaced, which differs only if the process dies between the two writes).
+
+Left as they are: audio that holds no caller frame at all (RecorderIO writes the file at start) is still referenced:
+telling silence from speech needs the audio decoded, and an audio test's own run reports what it heard. SC-003 is
+shown with the 18 December call's record, which has no caller audio, as the 17 December one did.
+
+A second review read the re-check's changes against LiveKit 1.9.6 (and order-agent's 1.9.1) and broke the new code in
+16 places of its own; all were caught. It confirmed the catch-up costs well under a millisecond per event in a long
+call, that a later write of an item is never the less complete one (so the last one counts), and that Pipecat's
+folders are unaffected. What it found, now done:
+
+| Found | Now |
+| --- | --- |
+| LiveKit adds a handoff, then the new agent's instructions, at every change of agent (a handoff, an agent task starting or ending): the gap for a change of instructions would have fired on every such call | a change right after a handoff is a new agent starting, not a gap |
+| A realtime model's turn that is interrupted puts only a tool's output in LiveKit's history | its call is taken from `events.jsonl`; a call with no output there stays out, as the model never saw it |
+| Agent inputs written as text were not said to be | listed in `gaps`: a replay may need the real ones |
+| A JSON line that is not an item was skipped uncounted; an item with no id could take the place of one whose id is a number | counted; keyed by its line |
+| Two lines of the recorder were outside its `try` | inside |

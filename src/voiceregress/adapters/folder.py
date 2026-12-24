@@ -61,14 +61,15 @@ def _written_during(folder: Path) -> tuple[list[dict[str, Any]], int]:
     unreadable = 0
     path = folder / "events.jsonl"
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
             try:
                 item = json.loads(line)
             except ValueError:
-                unreadable += bool(line.strip())
-                continue
+                item = None
             if isinstance(item, dict):
-                items[str(item.get("id", len(items)))] = item
+                items[f"line {n}" if item.get("id") is None else f"id {item['id']}"] = item
+            else:
+                unreadable += bool(line.strip())
     return sorted(items.values(), key=_in_order(0.0)), unreadable
 
 
@@ -196,7 +197,16 @@ class RecordingSource:
             # report): the recorder wrote them during the call (ADR-10).
             known = {i.get("id") for i in items if isinstance(i, dict)}
             during, unreadable_lines = _written_during(folder)
-            extra = [i for i in during if (_added(i) or _signed(i)) and i.get("id") not in known]
+            # An interrupted realtime turn puts only a tool's output in the history: its call was written as it came.
+            kinds = [(i.get("type"), i.get("call_id")) for i in items if isinstance(i, dict)]
+            called = {c for k, c in kinds if k == "function_call"}
+            lacking = {c for k, c in kinds if k == "function_call_output"} - called
+            extra = [
+                i
+                for i in during
+                if (_added(i) or _signed(i) or (i.get("type") == "function_call" and i.get("call_id") in lacking))
+                and i.get("id") not in known
+            ]
             if extra:  # by time; at the same time (a coarse clock) in the order they were written during the call
                 written = {i.get("id"): n for n, i in enumerate(during)}
                 when_written = _in_order(meta.started_at)
@@ -235,7 +245,7 @@ class RecordingSource:
             events.append({"type": kind, "seq": len(events) + 1, "offset_ms": offset, **fields})
 
         waiting_text: list[dict[str, Any]] = []  # signatures for a reply's text: Pipecat writes each before its reply
-        for item in items:
+        for n, item in enumerate(items):
             kind = item.get("type")
             if _signed(item) and isinstance(_bookmark(item).get("text"), str):
                 waiting_text.append(item)
@@ -270,7 +280,11 @@ class RecordingSource:
                     add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=content)
                 else:
                     gaps.append(f"the tool result for {item['call_id']} has no tool call: left out")
-            elif kind == "agent_config_update" and any(e["type"] == "turn" for e in events):  # one starts each call
+            elif (
+                kind == "agent_config_update"
+                and any(e["type"] == "turn" for e in events)
+                and not (n and items[n - 1].get("type") == "agent_handoff")  # a new agent's own instructions
+            ):
                 at = max(0.0, when(item) - started)
                 gaps.append(f"the agent's instructions or tools changed during the call, at {at:.1f} s: not recorded")
             ended = max(ended, _time(item, ended))

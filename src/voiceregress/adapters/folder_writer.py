@@ -30,6 +30,14 @@ def write_json(path: Path, value: Any) -> None:
     os.replace(part, path)
 
 
+def _plain(value: Any) -> bool:
+    try:
+        json.dumps(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def new_folder(root: Path, name: str) -> Path:
     """``<name>-<UTC time>`` inside ``root``, never one that exists. A name holding a phone number becomes "call"."""
     name = "call" if has_phone(name) else re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._") or "call"
@@ -68,6 +76,8 @@ class FolderWriter:
             "errors": [],
         }
         self.save()
+        if as_text := [key for key, value in (agent_inputs or {}).items() if not _plain(value)]:
+            self.note(f"agent inputs written as text: {', '.join(map(str, as_text))}")
 
     def save(self) -> None:
         write_json(self.folder / "recording.json", self.meta)
