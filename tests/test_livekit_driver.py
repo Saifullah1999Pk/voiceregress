@@ -206,7 +206,8 @@ class FakeGemini(FakeLLM):
 
 
 async def test_calls_in_the_replayed_turn_carry_googles_placeholder_signature(case):
-    """Gemini 3 refuses a function call of the current turn with no thought signature; a recording keeps none."""
+    """Gemini 3 refuses a function call of the current turn with no thought signature: one recorded with none gets the
+    placeholder, on the first call of its batch."""
     done = [
         {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}},
         {"type": "tool_call", "id": "q2", "name": "quote", "arguments": {}},
@@ -303,3 +304,60 @@ async def test_words_and_tool_calls_of_one_step_are_one_message_of_the_model(cas
     groups = group_tool_calls(model.asked)
     step = next(g for g in groups if any(getattr(c, "call_id", None) == "q1" for c in g.tool_calls))
     assert step.message is not None and step.message.text_content == "One moment."
+
+
+async def test_only_a_batch_with_no_signature_gets_the_placeholder_on_its_first_call(case):
+    """Gemini signs the first call of a step; Pipecat's adapter leaves the rest unsigned too."""
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}, "signature": "UkVBTA=="},
+        {"type": "tool_call", "id": "q2", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+        {"type": "tool_result", "call_id": "q2", "ok": True, "content": "b"},
+        {"type": "turn", "speaker": "agent", "text": "And one more."},
+        {"type": "tool_call", "id": "q3", "name": "quote", "arguments": {}},
+        {"type": "tool_call", "id": "q4", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "q3", "ok": True, "content": "c"},
+        {"type": "tool_result", "call_id": "q4", "ok": True, "content": "d"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeGemini(calls('{"minutes": 45}'))
+    model._thought_signatures = {}
+    await TranscriptDriver().run(later, target(model))
+    assert model._thought_signatures == {"q1": b"REAL", "q3": b"skip_thought_signature_validator"}
+
+
+@pytest.mark.parametrize("where", ["models", "_llm_instances"])
+def test_signature_stores_are_found_inside_a_wrapper(where):
+    from voiceregress.adapters.livekit.transcript import _signature_stores
+
+    inner = FakeGemini()
+    wrapper = type("Wrapper", (), {where: [inner]})()
+    assert _signature_stores(wrapper) == [inner._thought_signatures]
+
+
+async def test_what_livekit_sends_gemini_holds_the_note_in_place(case):
+    from voiceregress.adapters.livekit.transcript import _conversation
+
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+        {"type": "note", "role": "developer", "text": "The caller is quiet."},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    agent = target(FakeLLM())(later.agent_inputs, later.started_at)
+    turns, _ = _conversation(later, agent).to_provider_format("google")
+    assert turns[-1]["role"] == "user" and "The caller is quiet." in str(turns[-1]["parts"])
+
+
+async def test_a_batch_signed_on_any_call_gets_no_placeholder(case):
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}},
+        {"type": "tool_call", "id": "q2", "name": "quote", "arguments": {}, "signature": "UkVBTA=="},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+        {"type": "tool_result", "call_id": "q2", "ok": True, "content": "b"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeGemini(calls('{"minutes": 45}'))
+    model._thought_signatures = {}
+    await TranscriptDriver().run(later, target(model))
+    assert model._thought_signatures == {"q2": b"REAL"}

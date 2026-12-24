@@ -286,3 +286,13 @@ def test_already_done_refuses_two_calls_with_one_id():
     ]
     with pytest.raises(ValueError, match="two calls"):
         _check_already_done(steps)
+
+
+def test_a_signature_must_be_strict_base64():
+    from pydantic import TypeAdapter, ValidationError
+
+    from voiceregress.schema.base import Signature
+
+    assert TypeAdapter(Signature).validate_python("AnRleHQ=") == "AnRleHQ="
+    with pytest.raises(ValidationError, match="not base64"):
+        TypeAdapter(Signature).validate_python("An$Rle:HQ=")

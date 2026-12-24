@@ -396,3 +396,49 @@ def test_a_tool_that_raised_is_told_from_one_that_refused(folder):
     events = RecordingSource().load(folder()).events
     raised = {e.call_id: getattr(e, "raised", None) for e in events if isinstance(e, ToolResultEvent)}
     assert raised == {"c1": None, "c2": True, "c3": None}  # c1 answered {"ok": false}; c2 raised (is_error)
+
+
+def signature(at, data, **bookmark):
+    return {
+        "id": f"sig_{at}",
+        "type": "thought_signature",
+        "created_at": T0 + at,
+        "signature": data,
+        "bookmark": bookmark,
+    }
+
+
+def test_a_signature_goes_to_one_agent_reply_whose_text_it_names(folder):
+    lines = [
+        signature(0.5, "AAAA", text="Okay.  Which\ntime"),  # before the caller's "Okay.", which it also starts
+        say("user", "Okay.", 1),
+        say("assistant", "Okay. Which time would suit you?", 2),
+        say("assistant", "Okay. Which time would suit you?", 3),
+        signature(3.5, "", text=""),
+        say("assistant", "Anything else?", 4),
+    ]
+    events = RecordingSource().load(folder(report=False, events=lines)).events
+    assert [(e.speaker, e.signature) for e in events] == [
+        ("caller", None),
+        ("agent", "AAAA"),
+        ("agent", None),
+        ("agent", None),
+    ]
+
+
+def test_a_tool_calls_first_signature_is_kept(folder):
+    lines = [
+        *ITEMS[:4],
+        signature(4.1, "AAAA", function_call="c1"),
+        signature(4.15, "BBBB", function_call="c1"),
+        *ITEMS[4:5],
+    ]
+    [call] = [e for e in RecordingSource().load(folder(report=False, events=lines)).events if e.type == "tool_call"]
+    assert call.signature == "AAAA"
+
+
+def test_a_signature_that_is_not_text_and_a_message_in_another_role_are_left_out(folder):
+    lines = [*ITEMS[:4], signature(4.1, 1234, function_call="c1"), *ITEMS[4:5], say("critic", "Too slow.", 4.5)]
+    call = RecordingSource().load(folder(report=False, events=lines))
+    assert [e.signature for e in call.events if e.type == "tool_call"] == [None]
+    assert not [e for e in call.events if e.type == "note"]

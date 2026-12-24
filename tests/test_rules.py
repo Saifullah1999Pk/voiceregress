@@ -193,3 +193,35 @@ def test_a_pattern_that_matches_almost_anything_is_refused(pattern):
 
 def test_curly_quotes_in_a_pattern_match_straight_ones():
     assert found({"rule": "never_say", "pattern": "don’t know"}, ("caller", "Hi"), ("agent", "I don't know.")) == [2]
+
+
+def test_a_number_the_agents_code_gave_counts_only_with_from_tools():
+    """ADR-10: a note's words came from the agent's code, as a tool's answer would."""
+    call = a_call(("caller", "Book me in, please."), ("book", {"minutes": 10}))
+    events = [e.model_dump(mode="json") for e in call.events]
+    events.insert(
+        1,
+        {
+            "type": "note",
+            "seq": 0,
+            "offset_ms": 50,
+            "role": "developer",
+            "text": "The next free slot is in 10 minutes.",
+        },
+    )
+    for i, event in enumerate(events):
+        event["seq"] = i + 1
+    with_note = parse(CallRecord, {**call.model_dump(mode="json"), "events": events})
+    rule = {"rule": "argument_said", "tool": "book", "argument": "minutes", "unit": "minutes"}
+    assert [f.event_seq for f in build_rule(rule).check(with_note)] == [3]  # by default only the caller counts
+    assert build_rule({**rule, "from_tools": True}).check(with_note) == []
+    case = draft(with_note, build_rule(rule).check(with_note)[0])
+    counted = case.model_copy(update={"expect": [case.expect[0].model_copy(update={"from_tools": True})]})
+    asked = Observation(tool_calls=case_call(minutes=10))
+    assert judge(case, asked) != [] and judge(counted, asked) == []
+
+
+def case_call(**arguments):
+    from voiceregress.schema.cases import ToolCall
+
+    return (ToolCall(id="r1", name="book", arguments=arguments),)

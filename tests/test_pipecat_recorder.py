@@ -631,3 +631,24 @@ async def test_a_failed_tool_with_words_of_its_own_is_known_by_its_result_frame(
     await rec.finish()
     [result] = [e for e in RecordingSource().load(rec.folder).events if e.type == "tool_result"]
     assert result.ok is False
+
+
+async def test_only_googles_signatures_with_a_bookmark_are_kept_as_given(tmp_path):
+    from pipecat.processors.aggregators.llm_context import LLMSpecificMessage
+
+    other = LLMSpecificMessage(
+        llm="openai", message={"type": "thought_signature", "signature": b"x", "bookmark": {"text": "Hi."}}
+    )
+    unmarked = LLMSpecificMessage(llm="google", message={"type": "thought_signature", "signature": b"y"})
+    as_text = LLMSpecificMessage(
+        llm="google", message={"type": "thought_signature", "signature": "AnRleHQ=", "bookmark": {"text": "Hi."}}
+    )
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, USER, other, unmarked, as_text, {"role": "assistant", "content": "Hi."})
+    await rec.finish()
+    signed = [
+        line
+        for line in (rec.folder / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if "thought_signature" in line
+    ]
+    assert len(signed) == 1 and '"AnRleHQ="' in signed[0]
