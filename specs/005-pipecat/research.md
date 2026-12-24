@@ -94,3 +94,22 @@ Left as they are:
 - **Audio at the very end.** Pipecat cancels an observer's queue before it calls `cleanup()`, so audio frames still in
   the queue then are lost (the context is read once more, so no line is).
 - A replay pipeline that hangs while stopping is reported ("did not stop within 10 s"), but no test makes one hang.
+
+A second review drove the changed recorder with Pipecat's own aggregator pair (1.17 and 1.19) and an LLM whose handler
+raises. It confirmed the result frame with the error comes before the context that holds the result, in both. It found
+faults in the first fixes, now done (T016):
+
+| Found | Now |
+| --- | --- |
+| Known by how many times an object was written: a nudge repeated twice, the older trimmed away, then a new caller line and the nudge again: the line was taken for a rewrite and lost | each frame is matched in order against the context's previous frame |
+| Copies matched by content anywhere: Pipecat Flows resets the context to new objects, and a new "yes" equal to an earlier one was not written | only a leading run, in order, each earlier message once |
+| A second model with its own context (a turn judge) gave false "tools changed" gaps, and its messages were written as the call's lines | the call's context is the first one seen; another's is left out, and said |
+| An observer that falls behind sees a failed tool's result before its frame | Pipecat's own failure words (also "is not currently available") mark it failed |
+
+Left as they are:
+- Pipecat's summariser with `min_messages_after_summary=0` leaves `[system, summary]`: the summary is written as a
+  caller line (as before the re-check).
+- Only `standard_tools` are compared, so a change of a model's own tools (`custom_tools`, such as Gemini's search) is not
+  seen. With Pipecat Flows every node sets its tools, so every Flows call says its tools changed: true, and said.
+- An app that swaps its context object for a new one mid-call is not followed after the swap; the gap says another
+  context passed.
