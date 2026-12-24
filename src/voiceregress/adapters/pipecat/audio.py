@@ -9,8 +9,10 @@ second of silence. What it heard is its final transcripts, joined:
   failure), as on LiveKit; a transcription that has not ended in the time limit, or a service that never started, is
   an error;
 - a streaming one is heard a short quiet after it marks a final as finalized (some services mark every final), or a
-  longer quiet after its last final when it marks none; no final at all in the time limit is an error.
-The pipeline is then cancelled, which stops a segmented service's transcription at once.
+  longer quiet after its last final when it marks none; a line finalized with no words is a hearing of nothing; no
+  final at all in the time limit is an error.
+The pipeline is then cancelled, which stops a segmented service's transcription at once. A pipeline that fails is an
+error at once, one that does not stop within 10 s an error.
 """
 
 from __future__ import annotations
@@ -88,6 +90,11 @@ class _Heard(FrameProcessor):
         self.changed = asyncio.Event()
         self.transcribed = False  # a segmented service's transcription of the clip has ended
         self.expected = 0  # the transcripts it gave: all of them must have reached this processor
+        self.ended = False  # the pipeline itself has ended (it failed): nothing more will come
+
+    def end(self) -> None:
+        self.ended = True
+        self.changed.set()
 
     def fail(self, error: str) -> None:
         if (text := error[:300]) not in self.errors:  # a failing service may repeat it on every frame
@@ -160,6 +167,7 @@ class AudioDriver:
                 Pipeline([_Errors(heard), recogniser, heard]), params=PipelineParams(audio_in_sample_rate=audio.rate)
             )
             runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
+            runner.add_done_callback(lambda _: heard.end())
             try:
                 for frame in _frames(audio):
                     await task.queue_frame(frame)
@@ -174,9 +182,15 @@ class AudioDriver:
         model = _model(recogniser)
         if heard.errors:
             return Observation(error="; ".join(heard.errors), model=model)
-        if stuck:
+        if runner.done() and not runner.cancelled() and (failure := runner.exception()) is not None:
+            return Observation(error=_reason(failure), model=model)
+        if stuck:  # left to Pipecat, which gives up on a cancel itself (20 s by default)
             return Observation(error=f"the replay's pipeline did not stop within {STOP_SECS:g} s", model=model)
-        if not heard.finals and not heard.transcribed:  # a segmented one that ended with no words heard nothing
+        if segmented:
+            waited = not heard.transcribed or len(heard.finals) < heard.expected  # words still on their way
+        else:
+            waited = not heard.finals and not heard.finalized  # a line finalized with no words heard nothing
+        if waited:
             return Observation(error=f"the recogniser gave no final transcript within {self._timeout:g} s", model=model)
         return Observation(heard=" ".join(f for f in heard.finals if f), model=model)
 
@@ -185,7 +199,7 @@ class AudioDriver:
         error, or the time limit."""
 
         def over() -> bool:
-            return bool(heard.errors) or (heard.transcribed and len(heard.finals) >= heard.expected)
+            return bool(heard.errors) or heard.ended or (heard.transcribed and len(heard.finals) >= heard.expected)
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout
@@ -201,7 +215,7 @@ class AudioDriver:
         after its last final; at most the driver's time limit."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout
-        while not heard.errors and loop.time() < deadline:
+        while not heard.errors and not heard.ended and loop.time() < deadline:
             heard.changed.clear()
             if heard.finalized:
                 wait = AFTER_FINALIZED_SECS

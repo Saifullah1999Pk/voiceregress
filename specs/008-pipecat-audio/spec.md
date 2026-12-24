@@ -2,7 +2,7 @@
 
 **Feature Branch**: `008-pipecat-audio` (stacked on `007-code-notes`)
 **Created**: 2026-12-23
-**Status**: Done, released in 0.2.0 (Milestone 8). SC-001 to SC-003 met (research.md); re-checked 2026-12-24 (T005-T009)
+**Status**: Done, released in 0.2.0 (Milestone 8). SC-001 to SC-003 met (research.md); re-checked 2026-12-24 (T005-T010)
 **Input**: the project spec's phase 3, "the same tests run against a Pipecat agent". Audio tests run only on LiveKit
 today: `run` refuses them when the project's driver is Pipecat.
 

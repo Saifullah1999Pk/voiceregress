@@ -18,3 +18,4 @@ names), then the code.
 - [x] T007 [US1] The sample-rate blocker refuses only a segmented service, which buffers the clip as it comes; a streaming one resamples it per edge case "a rate the recogniser does not take" (bug: every fixed rate was refused)
 - [x] T008 [US1] Pinned: trimmed and empty finals, an error sent downstream, 8 kHz and stereo clips whole at their own rate, the last frame padded, the model's name, a run-time build failure, every blocker, the configured time limit, the quiet timings, a pipeline that does not stop, a word that arrives after the transcription has ended (unpinned)
 - [x] T009 `docs/new-agent.md`, README and plan say what the Pipecat audio driver takes and how it waits (doc)
+- [x] T010 [US1] Second review: a Whisper word still on its way at the time limit and a pipeline that fails could not run (at once for the latter, with its error); a streaming line finalized with no words heard nothing, as on LiveKit per US1.2, SC-001 (minor bugs)

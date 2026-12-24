@@ -74,3 +74,16 @@ Limits:
 - The time limit and the quiets are real time: the module's tests take about 50 s.
 - `blockers` still builds the recogniser once more; Pipecat's deprecated `PipelineTask`/`PipelineRunner` stay (both
   drivers; to move before Pipecat 2.0).
+
+Second review (of the re-checked driver, against Pipecat 1.19 and 1.17's source): nothing important; Whisper's
+`run_stt` is called on the instance (so it is followed), its errors travel upstream, `_init_sample_rate` is the
+service's fixed rate, a `start()` failure is only logged, and a normal run leaves no task behind. Four minor, fixed
+test-first (T010) or answered:
+
+| Found | Now |
+| --- | --- |
+| A Whisper word still on its way to the collector at the time limit gave `heard=""`: a failed test for a slow recogniser | could not run ("no final transcript within N s") |
+| A streaming line finalized with no words (Deepgram's empty finalize answer) gave "no final transcript within 30 s" after 0.75 s | a hearing of nothing, as Whisper's no words and LiveKit's |
+| A pipeline that failed was waited for until the time limit, and its error lost | could not run at once, with its error |
+| `_follow`'s count of words was not seen by any test of a whole run; a start failure's test took any error | a test whose words never arrive; the start failure's test names the time limit |
+| A pipeline that does not stop is left running after the verdict | left so: cancelling the runner would not stop it sooner (Pipecat waits for the cancel again inside); Pipecat gives up on it itself (20 s by default) |

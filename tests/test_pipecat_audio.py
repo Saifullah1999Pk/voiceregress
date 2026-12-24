@@ -17,6 +17,7 @@ from pipecat.frames.frames import (
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.stt_service import SegmentedSTTService, STTService
 
 from voiceregress.adapters.pipecat.audio import AudioDriver
@@ -62,10 +63,15 @@ def case_for(path, rate=RATE):
 class Whisperish(SegmentedSTTService):
     """Waits for the end of the caller's speech, as Pipecat's Whisper does."""
 
-    def __init__(self, words="Chicken tikka for 600.", delay=0.0, fail_to_start=False, fail=False, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, words="Chicken tikka for 600.", delay=0.0, fail_to_start=False, fail=False, lose=False, **kw):
+        super().__init__(**kw)
         self.words, self.heard_bytes, self.delay = words, 0, delay
-        self.fail_to_start, self.fail = fail_to_start, fail
+        self.fail_to_start, self.fail, self.lose = fail_to_start, fail, lose
+
+    async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        if self.lose and isinstance(frame, TranscriptionFrame):
+            return  # its words never reach the collector: as words still on their way at the time limit
+        await super().push_frame(frame, direction)
 
     async def start(self, frame):
         if self.fail_to_start:
@@ -118,6 +124,10 @@ class Streaming(STTService):
                 await self.push_frame(TranscriptionFrame("tikka", "caller", "now", finalized=True))
             if self.frames == 20 and self.behaviour == "wont_stop":
                 await self.push_frame(TranscriptionFrame("chicken tikka", "caller", "now", finalized=True))
+            if self.frames == 20 and self.behaviour == "finalized_empty":  # the line ended with no words
+                from pipecat.frames.frames import TranscriptionFinalizedFrame
+
+                await self.push_frame(TranscriptionFinalizedFrame())
             if self.frames == 20 and self.behaviour == "error_down":
                 await self.push_frame(ErrorFrame("the stream broke"))
             if self.frames == 20 and self.behaviour in ("late", "finalized"):
@@ -225,7 +235,10 @@ async def test_a_waiting_recogniser_that_does_not_answer_in_time_could_not_run(t
     assert time.monotonic() - started < 15
 
 
-@pytest.mark.parametrize(("options", "words"), [({"fail_to_start": True}, ""), ({"fail": True}, "out of memory")])
+@pytest.mark.parametrize(
+    ("options", "words"),
+    [({"fail_to_start": True}, "no final transcript within 3 s"), ({"fail": True}, "out of memory")],
+)
 async def test_a_waiting_recogniser_that_fails_could_not_run(tmp_path, options, words):
     started = time.monotonic()
     seen = await AudioDriver({"t": tmp_path}, timeout=3).run(
@@ -359,3 +372,39 @@ async def test_a_waiting_recogniser_is_heard_once_all_its_words_have_arrived(tmp
     heard.finals.append("tikka")
     heard.changed.set()
     await asyncio.wait_for(waiting, 1)
+
+
+async def test_words_still_on_their_way_at_the_time_limit_could_not_run(tmp_path):
+    """Its transcription ended with a final that never reached the collector: not a hearing of nothing."""
+    seen = await AudioDriver({"t": tmp_path}, timeout=1).run(
+        case_for(clip(tmp_path)), lambda i, s: Whisperish(lose=True)
+    )
+    assert (seen.heard, seen.error) == ("", "the recogniser gave no final transcript within 1 s")
+
+
+async def test_a_line_finalized_with_no_words_heard_nothing(tmp_path):
+    """As a segmented recogniser with no words, and as LiveKit: a hearing of nothing, judged."""
+    started = time.monotonic()
+    seen = await AudioDriver({"t": tmp_path}, timeout=30).run(
+        case_for(clip(tmp_path)), lambda i, s: Streaming("finalized_empty")
+    )
+    assert (seen.heard, seen.error) == ("", None)
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("kind", [Streaming, Whisperish])
+async def test_a_pipeline_that_fails_could_not_run_at_once(tmp_path, monkeypatch, kind):
+    from voiceregress.adapters.pipecat import audio
+
+    class Broken:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run(self, task):
+            raise RuntimeError("the pipeline broke")
+
+    monkeypatch.setattr(audio, "PipelineRunner", Broken)
+    started = time.monotonic()
+    seen = await AudioDriver({"t": tmp_path}, timeout=30).run(case_for(clip(tmp_path)), lambda i, s: kind())
+    assert "the pipeline broke" in (seen.error or "")
+    assert time.monotonic() - started < 5
