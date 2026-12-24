@@ -80,39 +80,31 @@ keeps the recorded tool results, so a change to the wording of order-agent's ref
 Every requirement, scenario, edge case and review-focus item checked for code and a test; then 45 small breaks of this
 milestone's code, one at a time. The rules, the phrase matching, the patterns and the import were caught every time;
 five breaks in redaction were not ("double" and "triple", the label after `[phone-Z]`, an underscore in a call id, the
-guard for the tail of a longer number). Their tests found a leak:
+guard for the tail of a longer number). They are pinned now (T009-T012), and their tests found a hole:
 
-| Text | Stored before | Stored now |
-| --- | --- | --- |
-| `0300 1234567 0301 7654321` | `[phone-A] 7654321` | `[phone-A] [phone-B]` |
-| `0300-1234567. 0301-7654321.` | `[phone-A]-7654321.` | `[phone-A]. [phone-B].` |
-| `0300 000 0001-0300 0000002` | `[phone-A] 0000002` | `[phone-A]-[phone-B]` |
+| Text | Stored |
+| --- | --- |
+| `0300 1234567 0301 7654321` | `[phone-A] 7654321` |
+| `0300-1234567. 0301-7654321.` | `[phone-A]-7654321.` |
+| `0300 0000001 150 rupees` | `[phone-A] rupees` |
 
-A pattern takes as many digits as a phone number can have, so it ran into the number after it, and what was left of
-that one was no phone number on its own. A first fix cut such a match where both sides were phone numbers; an
-independent review showed it cut numbers read digit by digit in the middle (a new leak, and dates after them lost).
-The redaction now follows five rules, each with its tests:
+A pattern takes as many digits as a phone number can have, so it runs into a number right after it. Three ways of
+cutting such a match were built and measured (T013, T015-T020). Each closed what it was built for and opened another
+hole, found by an independent review each time: a number read digit by digit cut in the middle, with the date after it
+lost; then `+92 300 123 45 67` stored as `[phone-A] 67`, and `0300. 1234567` (a recogniser's full stop at a pause) not
+replaced at all. Telling where one number ends from patterns alone keeps trading one hole for another, so the three
+were taken back (T023): redaction is 0.2.0's, and the holes are written down, in the README and as tests that are
+expected to fail (`test_a_known_hole`), so that a change which closes one shows. Closing them is a milestone of its own.
 
-- a number is cut from the next only where a whole number (10 digits) comes before the gap;
-- a number in figures ends at a full stop, and a dot sits inside one only between groups (0300.1234567);
-- a number in figures that is whole before its last group, after a space, ends there ("0300 1234567 150 rupees");
-- the next number may open with a bracket or a plus, or be in words, and may start right after the one replaced;
-- "1,750" and "1.5" are no spoken digits.
+Google's libphonenumber was tried on the same cases (region PK, then US). It is no fix by itself: for
+`0300 1234567 0301 7654321` its strict matcher finds nothing and its loose one leaves `0300`; the loose one also takes
+`1450 650 250`, order ids and timestamps; and it finds only the numbers of the region it is given. It does read
+`+92 300 123 45 67`, `+49 30 0000 0000 12` and `0300. 1234567` right. Its likelier use is to check a cut: of the ways
+to split a run of digits, keep the one whose parts are real numbers of the project's country.
 
-Each condition was broken on purpose and the suite failed; conditions whose removal never changed a result on random
-lines were taken out. Measured on 20,000 random lines of made-up numbers (seed 11; seeds 12 and 13 gave the same):
-
-| Case | 0.2.0 | Now |
-| --- | --- | --- |
-| Two or three numbers in a row (nine writings, seven gaps): a digit of one left | 4,570 | 0 |
-| A date, time, amount or price after a number, lost: after a full stop | 2,346 of 4,980 | 105 |
-| ... after a comma | 326 of 4,984 | 119 |
-| ... after a space | 2,377 of 5,011 | 114 |
-| Three numbers read digit by digit in a row: a digit left | 182 of 30,000 (with the first fix) | 0 of 10,000 |
-
-What is still lost after a number is a single digit right after one read digit by digit ("... six seven. 2 biryani"):
-it cannot be told from the number's last digit; the README says so. On the 7,929 texts of order-agent's saved reports
-the redaction gives exactly what 0.2.0 gave. A line of 200,000 characters of digits takes about 1 s (0.1 s in 0.2.0).
+Not one of these holes is in order-agent's saved reports: on their 7,929 texts every way of cutting tried gave what
+0.2.0 gives.
 
 Also from the review: two rules of one kind with no names gave their findings one test file name, so the second draft
-was refused; the configuration now refuses two rules with the same name and asks for names (FR-002).
+was refused. The configuration now refuses two rules with the same name and asks for names (FR-002), and `check`
+showing each finding's rule is tested.

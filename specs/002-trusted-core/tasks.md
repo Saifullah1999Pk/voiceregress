@@ -37,3 +37,11 @@ middle (a new leak, and a date after it lost). Redesigned, not patched again; ea
 - [x] T020 No copy of the text per number found: long lines stay linear per plan (partial: review R7)
 - [x] T021 Two rules of one kind must have names, or their findings and test files cannot be told apart; `check` shows each finding's rule per FR-002, spec edge case "two rules of one kind" (partial: review C1, C2)
 - [x] T022 README and research say what was measured, and the holes that are left per FR-006 (partial: review R5)
+
+## Phase 3: Convergence (second review)
+
+The second review found two new leaks in the T015-T020 redesign (`+92 300 123 45 67` gave `[phone-A] 67`; `0300.
+1234567` was not replaced). A third patched way of cutting was not tried.
+
+- [x] T023 Take back T013 and T015-T020: redaction is 0.2.0's again; what they found is written in the README and as tests expected to fail (`test_a_known_hole`), and goes to a milestone of its own per US2/AC1 (contradicts: second review)
+- [x] T024 Keep what holds on 0.2.0: T009-T012, T021, the tests of other countries' writings, and the guards that what follows a number stays per US2/AC1, US2/AC3
