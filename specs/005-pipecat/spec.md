@@ -2,8 +2,8 @@
 
 **Feature Branch**: `005-pipecat`
 **Created**: 2026-12-22
-**Status**: Accepted (Milestone 5 of the engineering plan, without publishing: that waits on the mentor's decisions on
-the repository and the name)
+**Status**: Done, released in 0.1.0 (Milestone 5 of the engineering plan). Publishing waited on the decisions on the
+repository and the name; they were made on 2026-12-22 and 0.1.0 went out that day. SC-001 to SC-003 met (research.md)
 **Input**: show that the core knows no framework and no agent. Everything so far was proven on order-agent over
 LiveKit; a second framework and a second agent must go the whole way without changing the core.
 

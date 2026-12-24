@@ -40,7 +40,7 @@ Google, Anthropic, AWS, OpenAI Responses) hands tool calls on before it ends its
 | Pipecat 1.19: an extension's tool calls go past `run_function_calls` and would run the real tool | the two later steps are replaced too; recorded once by id |
 | A tool result Pipecat fills in later was written twice, the placeholder first | tool results are written once filled in, at the time they first appeared; background (`async_tool`) results too |
 | Comparing contexts lost a repeated "yes" after a trim, and wrote a summary as a caller line | messages are known by the object Pipecat appended; a new one put before written ones is a rewrite, left out with a note |
-| Gemini's thought-signature messages were reported as a recorder error | left out quietly (the committed call still lists it: recorded before) |
+| Gemini's thought-signature messages were reported as a recorder error | left out quietly (the committed call still lists it: recorded before). Milestone 7 found the replay needs them: they are now recorded and sent back (ADR-10) |
 | Errors sent downstream, `tool_choice`, long error texts, the 10 s shutdown message, Pipecat's DEBUG log during `run` | fixed |
 | A Pipecat folder with no conversation imported with no gap | "no conversation was written" |
 | New example recordings were not git-ignored; the example's version ignored uncommitted changes | fixed |

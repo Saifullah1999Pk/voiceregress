@@ -10,7 +10,7 @@ the call was at 10:44 UTC). "At the call" below is that commit, in a frozen work
 `gateway_stt` (hint words: the restaurant's dish names). "Now" is `feat/voiceregress` (`replay_target.build_stt`: the same
 plus 25 common dish words, added 18 minutes after the call because of it).
 
-| Clip (call time) | Said (local Whisper, to be confirmed by ear) | Heard on the call | At the call | Now | Local Whisper |
+| Clip (call time) | Said (local Whisper; confirmed by ear when Saif approved both tests, 2026-12-23) | Heard on the call | At the call | Now | Local Whisper |
 | --- | --- | --- | --- | --- | --- |
 | event 16, 55.7-61.3 s | the chicken **tikka** was for 600 rupees | the chicken **pickup** | 0/10 heard "tikka" | 0/10 | 10/10 |
 | event 21, 68.0-72.6 s | so for chicken **karahi** only | for chicken **thigh** only | 0/10 heard "karahi" | 0/10 | 10/10 |

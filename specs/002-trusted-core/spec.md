@@ -2,7 +2,7 @@
 
 **Feature Branch**: `002-trusted-core`
 **Created**: 2026-12-22
-**Status**: Accepted (Milestone 2 of the engineering plan reviewed with the project's mentor)
+**Status**: Done, released in 0.1.0 (Milestone 2 of the engineering plan reviewed with the project's mentor). SC-001 to SC-005 met (research.md)
 **Input**: the path built for the first failure must also work for failures it was not designed around, and a call
 must not carry phone numbers or addresses into the store.
 
@@ -65,5 +65,6 @@ Already built in 001: one changed character cancels the approval, and `run` exit
 
 ## Not in this feature
 
-- order-agent's CI: it needs an installable voiceregress, so it waits for the decision on the repository.
+- order-agent's CI: it needs an installable voiceregress, so it waits for the decision on the repository. (Built
+  later, in order-agent's own repository.)
 - Finding names, or addresses without a pattern, and changing audio.
