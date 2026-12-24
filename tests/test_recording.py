@@ -239,3 +239,46 @@ def test_messages_the_agents_code_added_are_notes_in_place(folder):
         assert [(n.role, n.text) for n in notes] == [("developer", "You said nothing. Continue the call.")]
         assert not any("added during the call" in g for g in call.gaps)
         assert "You are a customer." not in [n.text for n in notes]  # the instructions before the call stay out
+
+
+def test_lines_that_cannot_be_read_are_counted(folder):
+    path = folder(report=False)
+    lines = (path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    lines.insert(2, '{"id": "broken", "type": "mess')  # a write that failed half-way
+    (path / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    call = RecordingSource().load(path)
+    assert "1 line(s) of events.jsonl could not be read" in call.gaps
+    assert len(call.events) == len(RecordingSource().load(folder(report=False)).events)
+
+
+def test_a_tool_result_without_its_call_is_listed(folder):
+    orphan = item("function_call_output", 7.5, call_id="c9", name="confirm", output="done", is_error=False)
+    call = RecordingSource().load(folder(report=False, events=[*ITEMS, orphan]))
+    assert not any(getattr(e, "call_id", None) == "c9" for e in call.events)
+    assert any("c9" in g and "no tool call" in g for g in call.gaps)
+
+
+def test_a_change_of_instructions_during_the_call_is_listed(folder):
+    first = item("agent_config_update", 1, instructions="You order food.", tools_added=["confirm"])
+    later = item("agent_config_update", 5.5, instructions="Ask for the total.")
+    assert RecordingSource().load(folder(events=[first, *ITEMS])).gaps == []  # every call starts with one
+    for report in (True, False):
+        path = folder(events=[first, *ITEMS[:5], later, *ITEMS[5:]], report=report)
+        if report:
+            body = json.loads((path / "session_report.json").read_text(encoding="utf-8"))
+            body["chat_history"]["items"] = [first, *ITEMS[:5], later, *ITEMS[5:]]
+            (path / "session_report.json").write_text(json.dumps(body), encoding="utf-8")
+        gaps = RecordingSource().load(path).gaps
+        assert any("instructions or tools changed during the call" in g for g in gaps)
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty"])
+def test_audio_that_was_started_but_is_not_there_is_listed(folder, damage):
+    path = folder()
+    if damage == "missing":
+        (path / "audio.ogg").unlink()
+    else:
+        (path / "audio.ogg").write_bytes(b"")
+    call = RecordingSource().load(path)
+    assert call.audio == []
+    assert any("audio" in g and damage in g for g in call.gaps)

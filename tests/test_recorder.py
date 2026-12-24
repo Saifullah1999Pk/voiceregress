@@ -349,3 +349,53 @@ def test_a_session_with_no_agent_running_is_left_alone(tmp_path):
     session.say("assistant", "Hello.")  # must not raise into the call
     job.end()
     assert RecordingSource().load(folder).gaps == []
+
+
+def lines_of(folder):
+    return [json.loads(line) for line in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_one_item_that_cannot_be_written_stops_nothing_else(tmp_path):
+    session = FakeSession()
+    session.say("user", "Hello?")
+    session.history.items.append(object())  # an item the recorder cannot write, there before it started
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    session.say("assistant", "Bundu Khan.")  # still recorded: the handlers were attached
+    call = llm.FunctionCall(call_id="c1", name="confirm", arguments="{}")
+    session.emit(
+        "function_tools_executed",
+        type("Ev", (), {"function_calls": [object(), call], "function_call_outputs": []})(),
+    )
+    texts = [line.get("content") for line in lines_of(folder)]
+    assert ["Hello?"] in texts and ["Bundu Khan."] in texts
+    assert "c1" in [line.get("call_id") for line in lines_of(folder)]  # the rest of its batch too
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert [e.split(":")[0] for e in errors] == ["writing the session's history", "writing tool calls"]
+
+
+def test_items_livekit_adds_without_an_event_are_written_during_the_call(tmp_path):
+    """LiveKit 1.9 puts a late tool result (``<id>_final``: after an interruption or ``ctx.update()``) and changes of
+    instructions straight into the history, with no item event."""
+    session, _, folder = a_call(tmp_path)
+    late = llm.FunctionCall(call_id="c1_final", name="confirm", arguments="{}")
+    out = llm.FunctionCallOutput(call_id="c1_final", name="confirm", output='{"ok": true}', is_error=False)
+    session.history.items += [late, out]
+    session.emit("tool_execution_updated", object())  # LiveKit's event when the tool ends
+    ids = [line.get("call_id") for line in lines_of(folder)]
+    assert ids.count("c1_final") == 2  # on disk before the call ends
+    session.say("assistant", "Done.")
+    assert [line.get("call_id") for line in lines_of(folder)].count("c1_final") == 2  # and written once
+    call = RecordingSource().load(folder)  # the process stopped here: no report
+    assert [e.ok for e in call.events if e.type == "tool_result"] == [False, True]
+
+
+def test_agent_inputs_that_are_not_plain_json_are_written_as_text(tmp_path):
+    from datetime import datetime
+    from pathlib import Path
+
+    session = FakeSession()
+    inputs = {"menu": Path("menu.yaml"), "at": datetime(2026, 12, 24, 9, 30)}
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", agent_inputs=inputs, audio=False))
+    assert folder is not None
+    assert RecordingSource().load(folder).agent_inputs == {"menu": "menu.yaml", "at": "2026-12-24 09:30:00"}
