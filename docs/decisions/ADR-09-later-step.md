@@ -29,11 +29,18 @@ The agent's earlier steps in the reply are facts of the call, like the history: 
 Asking the model to redo them would test them again and let a different earlier step hide or create the failure. On
 order-agent's saved calls 20 of 163 findings were in a later step, 4 of 7 `total-again` ones among them.
 
-Gemini 3 refuses a function call of the current turn that carries no thought signature, and a recording keeps none, so
-the replayed turn's calls are sent with Google's placeholder (`skip_thought_signature_validator`): Pipecat's Gemini
-adapter does so itself, the LiveKit driver does it for LiveKit's Google plugin. That plugin keeps signatures in a
-private store (`_thought_signatures`); behind a wrapper (a fallback adapter) or after a rename it is not found, and Gemini
-then refuses the replay: a test that could not run, never a wrong pass.
+Gemini 3 refuses a function call of the current turn that carries no thought signature. When this was decided a
+recording kept none, so the replayed turn's calls are sent with Google's placeholder (`skip_thought_signature_validator`):
+Pipecat's Gemini adapter does so itself, the LiveKit driver does it for LiveKit's Google plugin. Since Milestone 7 a
+recording keeps the signatures and the replay sends them ([ADR-10](ADR-10-notes.md)); the placeholder is for a call
+with none. The plugin keeps signatures in a private store (`_thought_signatures`), found also inside a wrapper
+(`models`, a fallback adapter's `_llm_instances`); after a rename of that store it is not found, and Gemini then refuses
+the replay: a test that could not run, never a wrong pass.
+
+Afterwards (re-check, 2026-12-24): `already_done` may also end with a note of the agent's code (ADR-10); a tool that
+raised is replayed as an error (`raised`), not as an answer; the agent's words and the calls of one step are one message
+of the model, as on the call; and `verify` refuses a test whose `already_done` no longer lists the agent's steps before
+the failing one, since the replay would judge another step.
 
 A test about a later step keeps checking the context of the call even when a fixed agent would never reach it (it
 might not call the earlier tools at all). The first step has its own test when it failed too.

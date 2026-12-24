@@ -149,7 +149,15 @@ def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
     ctx.items += agent.chat_ctx.copy().items
     names: dict[str, str] = {}
     group = ""
-    for step in replay_steps(case):
+    steps = replay_steps(case)
+    for at, step in enumerate(steps):
+        after = steps[at + 1] if at + 1 < len(steps) else None
+        if isinstance(step, Turn) and step.speaker == "agent" and isinstance(after, ToolCall):
+            # the agent's words and the calls of the same step: LiveKit groups a message by its id, and the
+            # provider is sent one message with both, as on the call
+            group = f"step-{after.id}"
+            ctx.add_message(role="assistant", content=step.text, id=group)
+            continue
         if isinstance(step, Turn):
             ctx.add_message(role="user" if step.speaker == "caller" else "assistant", content=step.text)
         elif isinstance(step, Note):
@@ -161,10 +169,11 @@ def _conversation(case: TestCase, agent: Agent) -> llm.ChatContext:
             ctx.items.append(llm.FunctionCall(call_id=step.id, name=step.name, arguments=arguments, group_id=group))
             continue
         else:
-            # A refusal is an answer the agent reads, not a crashed tool, so is_error stays False.
+            # A refusal is an answer the agent reads (is_error False); a tool that raised gave the model an error.
             name = names.get(step.call_id, "")
+            raised = step.raised is True
             ctx.items.append(
-                llm.FunctionCallOutput(call_id=step.call_id, name=name, output=step.content, is_error=False)
+                llm.FunctionCallOutput(call_id=step.call_id, name=name, output=step.content, is_error=raised)
             )
         group = ""
     return ctx

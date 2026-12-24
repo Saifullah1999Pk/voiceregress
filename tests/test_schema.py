@@ -274,3 +274,15 @@ def test_a_signature_that_is_not_base64_is_refused_by_name():
             TestCase,
             {**CASE, "history": [{"type": "turn", "speaker": "agent", "text": "Hi", "signature": "not base64!"}]},
         )
+
+
+def test_already_done_refuses_two_calls_with_one_id():
+    from voiceregress.schema.cases import ToolCall, ToolResult, _check_already_done
+
+    steps = [
+        ToolCall(id="a", name="x", arguments={}),
+        ToolCall(id="a", name="x", arguments={}),
+        ToolResult(call_id="a", ok=True, content=""),
+    ]
+    with pytest.raises(ValueError, match="two calls"):
+        _check_already_done(steps)

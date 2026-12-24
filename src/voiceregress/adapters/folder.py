@@ -277,7 +277,8 @@ class RecordingSource:
             elif kind == "function_call_output":
                 if any(e.get("id") == item["call_id"] for e in events):
                     content = str(item.get("output", ""))
-                    add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=content)
+                    raised = True if item.get("is_error") else None  # an error, not an answer the agent read
+                    add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=content, raised=raised)
                 else:
                     gaps.append(f"the tool result for {item['call_id']} has no tool call: left out")
             elif (

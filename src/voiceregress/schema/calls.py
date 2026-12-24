@@ -51,6 +51,11 @@ class ToolResultEvent(CallEvent):
     call_id: str = Field(description="The id of the tool call it answers")
     ok: bool
     content: str = Field(description="Exactly what the agent's model was given")
+    raised: bool | None = Field(
+        default=None,
+        description="True when the tool raised: the model was given an error, not an answer (a refusal is ok=false "
+        "without it)",
+    )
 
 
 class NoteEvent(CallEvent):

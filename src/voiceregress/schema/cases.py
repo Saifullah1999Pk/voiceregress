@@ -40,6 +40,7 @@ class ToolResult(Model):
     call_id: str
     ok: bool
     content: str
+    raised: bool | None = Field(default=None, description="The tool raised: the replay gives the model an error")
 
 
 class Note(Model):
@@ -189,6 +190,8 @@ def _check_already_done(steps: list[Step]) -> None:
     if not isinstance(steps[-1], ToolResult | Note):
         raise ValueError("already_done must end with a tool's result or a note")
     calls = [s.id for s in steps if isinstance(s, ToolCall)]
+    if twice := sorted({c for c in calls if calls.count(c) > 1}):
+        raise ValueError(f"already_done: two calls with the id {', '.join(twice)}")
     made: set[str] = set()
     answered: set[str] = set()
     for step in steps:
