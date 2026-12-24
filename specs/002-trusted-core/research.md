@@ -74,3 +74,37 @@ Seen while fixing, not fixed: on the 18 December test the fixed agent gives its 
 delivery take?" again, although the restaurant has just said it. The cause is an older refusal in the recorded history
 ("Ask them how long delivery will take"): with that sentence taken out of a copy, 6 of 6 replies were clean. A replay
 keeps the recorded tool results, so a change to the wording of order-agent's refusals cannot be tested this way.
+
+## Re-check (2026-12-24)
+
+Every requirement, scenario, edge case and review-focus item checked for code and a test; then 45 small breaks of this
+milestone's code, one at a time. The rules, the phrase matching, the patterns and the import were caught every time;
+five breaks in redaction were not ("double" and "triple", the label after `[phone-Z]`, an underscore in a call id, the
+guard for the tail of a longer number). They are pinned now (T009-T012), and their tests found a hole:
+
+| Text | Stored |
+| --- | --- |
+| `0300 1234567 0301 7654321` | `[phone-A] 7654321` |
+| `0300-1234567. 0301-7654321.` | `[phone-A]-7654321.` |
+| `0300 0000001 150 rupees` | `[phone-A] rupees` |
+
+A pattern takes as many digits as a phone number can have, so it runs into a number right after it. Three ways of
+cutting such a match were built and measured (T013, T015-T020). Each closed what it was built for and opened another
+hole, found by an independent review each time: a number read digit by digit cut in the middle, with the date after it
+lost; then `+92 300 123 45 67` stored as `[phone-A] 67`, and `0300. 1234567` (a recogniser's full stop at a pause) not
+replaced at all. Telling where one number ends from patterns alone keeps trading one hole for another, so the three
+were taken back (T023): redaction is 0.2.0's, and the holes are written down, in the README and as tests that are
+expected to fail (`test_a_known_hole`), so that a change which closes one shows. Closing them is a milestone of its own.
+
+Google's libphonenumber was tried on the same cases (region PK, then US). It is no fix by itself: for
+`0300 1234567 0301 7654321` its strict matcher finds nothing and its loose one leaves `0300`; the loose one also takes
+`1450 650 250`, order ids and timestamps; and it finds only the numbers of the region it is given. It does read
+`+92 300 123 45 67`, `+49 30 0000 0000 12` and `0300. 1234567` right. Its likelier use is to check a cut: of the ways
+to split a run of digits, keep the one whose parts are real numbers of the project's country.
+
+Not one of these holes is in order-agent's saved reports: on their 7,929 texts every way of cutting tried gave what
+0.2.0 gives.
+
+Also from the review: two rules of one kind with no names gave their findings one test file name, so the second draft
+was refused. The configuration now refuses two rules with the same name and asks for names (FR-002), and `check`
+showing each finding's rule is tested.

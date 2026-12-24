@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -62,6 +63,11 @@ def load_config(path: Path) -> Config:
         rules = tuple(build_rule(r) for r in file.rules)
     except SchemaError as exc:
         raise ConfigError(f"{path.name}: {exc}") from exc
+    if shared := sorted(rule_id for rule_id, n in Counter(r.id for r in rules).items() if n > 1):
+        raise ConfigError(
+            f"{path.name}: two rules are both called {', '.join(shared)}: give each a 'name', so that their findings "
+            "and test files can be told apart"
+        )
     folder = path.parent
     return Config(
         folder=folder,

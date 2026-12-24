@@ -184,7 +184,10 @@ your agent's code.
 
 It is a net with holes. A number split over two lines, an address the recogniser misheard, names, and the audio itself
 are not caught. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
-what a test compares. A string of ten spoken digits can be taken for a phone number. `import` prints what it replaced: read it, and
+what a test compares. Two phone numbers right next to each other can leave the end of the second in the text ("0300
+1234567 0301 7654321" gives "[phone-A] 7654321"); a short number right after one can go with it ("0300 1234567 150
+rupees"); some writings are not seen at all ("415 555 0132"), and a list of times or prices can be taken for a phone
+number. A string of ten spoken digits can be taken for a phone number. `import` prints what it replaced: read it, and
 read a call before you publish a test made from it.
 
 ## What it does not do yet

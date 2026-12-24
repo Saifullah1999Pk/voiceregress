@@ -5,7 +5,7 @@ import pytest
 from voiceregress.evaluation.numbers import said_numbers
 from voiceregress.schema.base import SchemaError, parse
 from voiceregress.schema.calls import CallRecord
-from voiceregress.store.redact import Redaction, redact
+from voiceregress.store.redact import Redaction, has_phone, redact
 
 
 def text_after(call_data, text, **options):
@@ -192,3 +192,96 @@ def test_a_signature_and_a_notes_role_are_never_redacted(call_data):
     settings = parse(Redaction, {"patterns": {"order": [r"\d{5,}", "MTIz", "dev"]}})
     clean, _ = redact(parse(CallRecord, call_data), settings)
     assert clean.events[0].signature == "MTIzNDU2Nzg5MDEyMzQ1Ng==" and clean.events[4].role == "developer"
+
+
+def test_a_number_read_with_double_or_triple_has_the_label_of_its_figures(call_data):
+    call_data["events"][4]["text"] = (
+        "03001234567, oh three double zero one two three four five six seven. "
+        "03000001234, zero three zero zero triple zero one two three four."
+    )
+    clean, _ = redact(parse(CallRecord, call_data))
+    assert clean.events[4].text == "[phone-A], [phone-A]. [phone-B], [phone-B]."
+
+
+def test_every_number_keeps_a_label_of_its_own_past_z(call_data):
+    call_data["events"][4]["text"] = " ".join(f"0300 12345{n:02d}," for n in range(28))
+    clean, counts = redact(parse(CallRecord, call_data))
+    labels = clean.events[4].text.split()
+    assert counts == {"phone": 28}
+    assert len(set(labels)) == 28
+    assert labels[25:] == ["[phone-Z],", "[phone-AA],", "[phone-AB],"]
+
+
+@pytest.mark.parametrize("call_id", ["room_92_300_1234567", "call_0_3_0_0_1_2_3_4_5_6_7"])
+def test_a_phone_number_joined_by_underscores_is_seen(call_id):
+    assert has_phone(call_id)
+
+
+@pytest.mark.parametrize("text", ["It is 12.03001234567 litres.", "Code 1,03001234567.", "At 3:03001234567."])
+def test_the_tail_of_a_longer_number_is_not_a_phone_number(call_data, text):
+    assert text_after(call_data, text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        # what comes after a number stays: a number read digit by digit is not cut inside
+        ("0 3 0 0 0 0 0 0 0 0 1. 92 300 0000002", "[phone-A]. [phone-B]"),
+        ("0 3 0 0 0 0 0 0 0 0 1. 2026-12-18", "[phone-A]. 2026-12-18"),
+        ("0 3 0 0 0 0 0 0 0 0 1. 18.12.2026", "[phone-A]. 18.12.2026"),
+        ("0 3 0 0 0 0 0 0 0 0 1, 150-200 rupees", "[phone-A], 150-200 rupees"),
+        ("+92 300 0000001 1450 650 250", "[phone-A] 1450 650 250"),
+        ("03000000001 40-45 minutes", "[phone-A] 40-45 minutes"),
+        ("Call (0 3 0 0 0 0 0 0 0 0 1 now.", "Call [phone-A] now."),
+        ("It is 0300.0000001, please.", "It is [phone-A], please."),
+        ("0300 0000001 and 0300 0000002", "[phone-A] and [phone-B]"),
+    ],
+)
+def test_what_comes_after_a_number_stays(call_data, text, after):
+    assert text_after(call_data, text) == after
+
+
+# Known holes of the phone patterns (specs/002-trusted-core/research.md, "Re-check"), written down so that a change
+# which closes one shows here. Two numbers side by side: a pattern takes as many digits as a phone number can have and
+# runs into the next one. A number in figures takes a short number after it. Some writings are not seen at all.
+KNOWN_HOLES = [
+    ("0300 1234567 0301 7654321", "[phone-A] [phone-B]"),  # stored: [phone-A] 7654321
+    ("0300-1234567. 0301-7654321.", "[phone-A]. [phone-B]."),
+    ("0300 000 0001-0300 0000002", "[phone-A]-[phone-B]"),
+    ("04 123 4567 04 123 4568", "[phone-A] [phone-B]"),
+    (
+        "oh three double zero one two three four five six seven oh three double zero one two three four five six eight",
+        "[phone-A] [phone-B]",
+    ),
+    ("0300 0000001 (415) 555-0101", "[phone-A] [phone-B]"),
+    ("0300 0000001 150 rupees", "[phone-A] 150 rupees"),  # stored: [phone-A] rupees
+    ("0300 0000001 22:00", "[phone-A] 22:00"),
+    ("0300-0000001. 2026-12-18", "[phone-A]. 2026-12-18"),
+    ("Call 415 555 0132.", "Call [phone-A]."),  # not seen
+    ("Call 138 0000 0000.", "Call [phone-A]."),
+    ("The slots are 09 00 10 00 11 00.", "The slots are 09 00 10 00 11 00."),  # taken for a phone number
+]
+
+
+@pytest.mark.parametrize(("text", "after"), KNOWN_HOLES)
+@pytest.mark.xfail(strict=True, reason="a known hole of the phone patterns; README 'It is a net with holes'")
+def test_a_known_hole(call_data, text, after):
+    assert text_after(call_data, text) == after
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "+44 20 7946 0958",
+        "0044 20 7946 0958",
+        "+1 415 555 0101",
+        "+971 50 000 0001",
+        "+86 138 0000 0001",
+        "+91 90000 00001",
+        "+880 1700 000001",
+        "+61 4 0000 0001",
+        "0092 300 0000001",
+    ],
+)
+def test_a_number_grouped_the_way_its_country_writes_it_is_replaced_whole(call_data, number):
+    assert text_after(call_data, f"It is {number}, please.") == "It is [phone-A], please."
