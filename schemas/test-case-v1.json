@@ -367,6 +367,19 @@
         "content": {
           "title": "Content",
           "type": "string"
+        },
+        "raised": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tool raised: the replay gives the model an error",
+          "title": "Raised"
         }
       },
       "required": [

@@ -2,7 +2,7 @@
 
 **Feature Branch**: `006-later-step`
 **Created**: 2026-12-22
-**Status**: Done, released in 0.2.0 (Milestone 6, after the first release). SC-001 and SC-003 met; SC-002 not met: the two failures tried do not replay from their reports (research.md)
+**Status**: Done, released in 0.2.0 (Milestone 6, after the first release). SC-001 and SC-003 met; SC-002 not met: the two failures tried do not replay from their reports (research.md); re-checked 2026-12-24 (T006-T011)
 **Input**: `draft` refuses a failure that comes after a tool's result in the same reply. On order-agent's 224 saved
 conversations that is 20 of 163 findings, and 4 of the 7 `total-again` ones: the agent asks for a total right after a
 tool told it the total.
@@ -34,7 +34,8 @@ tool told it the total.
 
 - **FR-001**: The new part of a test is optional; schema version stays 1, and a test without it has the same content
   hash as before (approvals stay valid).
-- **FR-002**: A test is refused if what the agent already did holds a caller line, does not end with a tool's result, or
+- **FR-002**: A test is refused if what the agent already did holds a caller line, does not end with a tool's result (or,
+  since Milestone 7, a note of the agent's code), or
   has a call without a result or a result without a call.
 - **FR-003**: The replay never runs a tool (as before).
 - **FR-004**: Unit tests use no network and no model.

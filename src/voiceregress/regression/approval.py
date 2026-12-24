@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 
 from voiceregress.evaluation.checks import judge
-from voiceregress.regression.draft import DraftError, recorded_response
+from voiceregress.regression.draft import DraftError, recorded_response, recorded_steps
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.calls import CallRecord, TurnEvent
-from voiceregress.schema.cases import Approval, TestCase, content_hash
+from voiceregress.schema.cases import Approval, Step, TestCase, ToolCall, ToolResult, content_hash
 from voiceregress.schema.contracts import Observation
 
 
@@ -26,9 +26,24 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
             raise ApprovalError(f"event {case.origin.event_seq} of call {call.call_id} is not a caller line")
         return judge(case, Observation(heard=line.text))  # what was heard on the call: no recogniser, no cost
     try:
+        recorded = recorded_steps(call, case.origin.event_seq)
+        if _which(case.already_done) != _which(recorded):  # the step judged is the one after these
+            raise ApprovalError(
+                f"already_done does not hold the agent's steps before event {case.origin.event_seq} of the call "
+                f"({len(recorded or [])} of them): the replay would judge another step than the one that failed"
+            )
         return judge(case, recorded_response(call, case.origin.event_seq))
     except DraftError as exc:
         raise ApprovalError(str(exc)) from exc
+
+
+def _which(steps: list[Step] | None) -> list[tuple[str, str]]:
+    """Which steps these are (their kinds and ids), whatever their words: those may be corrected."""
+    named: list[tuple[str, str]] = []
+    for s in steps or []:
+        about = s.id if isinstance(s, ToolCall) else s.call_id if isinstance(s, ToolResult) else ""
+        named.append((s.type, about))
+    return named
 
 
 def approve(call: CallRecord, case: TestCase, by: str, at: datetime, *, listened: bool = False) -> TestCase:

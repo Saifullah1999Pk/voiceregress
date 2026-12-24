@@ -12,7 +12,7 @@ optional (v1 kept, ADR-09); core stays framework-free; drivers still never run a
 | File | Holds |
 | --- | --- |
 | `schema/cases.py` | `TestCase.already_done: list[Step] \| None = None` (None, so old hashes are unchanged); validator: transcript only, not empty, no caller turn, ends with a tool result, every call answered in it and every result answering a call in it; `replay_steps(case) -> list[Step]`: history, caller lines as caller turns, then `already_done` |
-| `regression/draft.py` | `_step_start(call, seq) -> int` (after the last tool result since the caller's line, before the finding); `draft` fills `already_done`, refuses a call still waiting for its result; `recorded_response` starts at `_step_start` |
+| `regression/draft.py` | `_step_start(call, seq) -> (start, step)` (the reply's start, and its step's: after the last tool result or note since the caller's line, before the finding); `draft` fills `already_done`, refuses a call still waiting for its result; `recorded_response` starts at the step; `recorded_steps` is what `verify` checks `already_done` against (re-check) |
 | `adapters/livekit/transcript.py`, `adapters/pipecat/transcript.py` | build the context from `replay_steps` |
 | `docs/decisions/ADR-09-later-step.md`, README | the decision; the limit line removed |
 

@@ -34,7 +34,7 @@ def _step(event: Event) -> Step:
         return ToolCall(id=event.id, name=event.name, arguments=event.arguments, signature=event.signature)
     if isinstance(event, NoteEvent):
         return Note(role=event.role, text=event.text)
-    return ToolResult(call_id=event.call_id, ok=event.ok, content=event.content)
+    return ToolResult(call_id=event.call_id, ok=event.ok, content=event.content, raised=event.raised)
 
 
 def _response_start(call: CallRecord, event_seq: int) -> int:
@@ -78,6 +78,11 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
             "the failure came after a tool's result, and this recording does not keep the order of the agent's steps "
             "within a reply, so the step cannot be replayed"
         )
+    results = [e.call_id for e in done if isinstance(e, ToolResultEvent)]
+    if twice := sorted({c for c in results if results.count(c) > 1}):
+        raise DraftError(
+            f"the tool call {', '.join(twice)} has two results in the record; that step cannot be replayed"
+        )
     if waiting := [e.name for e in done if isinstance(e, ToolCallEvent) and e.id not in answered]:
         raise DraftError(f"{', '.join(waiting)} had no result yet when the agent went on; that step cannot be replayed")
     first = start
@@ -98,9 +103,15 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
     )
 
 
+def recorded_steps(call: CallRecord, event_seq: int) -> list[Step] | None:
+    """What a test of this event holds as ``already_done``: the agent's steps in its reply before the failing one."""
+    start, step = _step_start(call, event_seq)
+    return [_step(e) for e in call.events[start:step]] or None
+
+
 def recorded_response(call: CallRecord, event_seq: int) -> Observation:
     """What the agent did in this event's step on the call itself: from the caller's last line, or the last tool result
-    before the event, to the next tool result or caller line.
+    or note of its code before the event, to the next tool result, note or caller line.
 
     A replay sees exactly this much, so a test that only fails on something later would never fail again."""
     said: list[str] = []

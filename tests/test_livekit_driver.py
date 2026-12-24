@@ -272,3 +272,34 @@ async def test_signatures_reach_a_model_inside_a_wrapper(case):
     later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
     await TranscriptDriver().run(later, target(outer))
     assert inner._thought_signatures["q1"] == b"\x01call"
+
+
+async def test_a_tool_that_raised_reaches_the_model_as_an_error(case):
+    done = [
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}},
+        {"type": "tool_call", "id": "q2", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "q1", "ok": False, "content": "boom", "raised": True},
+        {"type": "tool_result", "call_id": "q2", "ok": False, "content": '{"ok": false}'},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    crashed, refused = model.asked.items[-2:]
+    assert (crashed.is_error, refused.is_error) == (True, False)
+
+
+async def test_words_and_tool_calls_of_one_step_are_one_message_of_the_model(case):
+    """LiveKit groups an assistant message with the calls of its step: OpenAI then gets one message with both."""
+    from livekit.agents.llm._provider_format.utils import group_tool_calls
+
+    done = [
+        {"type": "turn", "speaker": "agent", "text": "One moment."},
+        {"type": "tool_call", "id": "q1", "name": "quote", "arguments": {}},
+        {"type": "tool_result", "call_id": "q1", "ok": True, "content": "a"},
+    ]
+    later = parse(TestCase, {**case.model_dump(mode="json", exclude_none=True), "already_done": done})
+    model = FakeLLM(calls('{"minutes": 45}'))
+    await TranscriptDriver().run(later, target(model))
+    groups = group_tool_calls(model.asked)
+    step = next(g for g in groups if any(getattr(c, "call_id", None) == "q1" for c in g.tool_calls))
+    assert step.message is not None and step.message.text_content == "One moment."

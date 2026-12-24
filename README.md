@@ -198,8 +198,9 @@ read a call before you publish a test made from it.
 - Show interruptions or timing: an audio test plays one clip into the recogniser and judges the words.
 - Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
-- Replay a later step of a reply recorded on Pipecat. Pipecat keeps a reply's parallel tool calls as separate messages
-  and its words after them, so the order of the steps is not known; `draft` refuses those.
+- Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
+  reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;
+  `draft` refuses those.
 - See a tool call an OpenAI-style Pipecat service dropped because its arguments were not valid JSON (Pipecat only
   logs a warning), so a `tool_not_called` test can pass on it.
 - Run the agent's own checks on a tool call. It tests what the model asks for.

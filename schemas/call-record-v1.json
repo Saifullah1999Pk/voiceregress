@@ -247,6 +247,19 @@
           "description": "Exactly what the agent's model was given",
           "title": "Content",
           "type": "string"
+        },
+        "raised": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "True when the tool raised: the model was given an error, not an answer (a refusal is ok=false without it)",
+          "title": "Raised"
         }
       },
       "required": [

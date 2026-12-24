@@ -390,3 +390,9 @@ def test_a_tool_call_the_report_lacks_with_no_output_stays_out(folder):
     call = RecordingSource().load(folder(events=[*ITEMS, refused]))
     assert "c8" not in [e.id for e in call.events if isinstance(e, ToolCallEvent)]
     assert call.gaps == []
+
+
+def test_a_tool_that_raised_is_told_from_one_that_refused(folder):
+    events = RecordingSource().load(folder()).events
+    raised = {e.call_id: getattr(e, "raised", None) for e in events if isinstance(e, ToolResultEvent)}
+    assert raised == {"c1": None, "c2": True, "c3": None}  # c1 answered {"ok": false}; c2 raised (is_error)

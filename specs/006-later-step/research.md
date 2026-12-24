@@ -91,3 +91,23 @@ This is the Milestone 1 lesson again (a record's gaps decide whether a failure r
   again: their reports cannot give the signatures back.
 - Milestone 3's live calls were made on 2026-12-23 by a script in place of a person (`specs/003-livekit-recorder/`).
   Neither of them made a later-step failure, so SC-002 stays not met until a recorded call does.
+
+## Re-check (2026-12-24, base e3f2ed4)
+
+Spec Kit's converge step, by hand: 37 small breaks (33 caught) and an independent review that read the replays
+against LiveKit Agents 1.9.6.
+
+| Found | Effect | Now (task) |
+| --- | --- | --- |
+| The replay sent every tool result with `is_error=False`; the record folded a raise and a refusal into `ok=false` | the step after a crashed tool, which a later-step test judges, saw an answer where the model on the call saw an error (Gemini: `{"error": ...}`) | `raised`, an optional field, from the recording to `is_error` (T006) |
+| The agent's words had their own id and its calls a group of their own | an OpenAI-style model got two assistant messages where the call had one (Gemini merges them, so order-agent was not affected) | the words take the calls' group as their id (T007) |
+| `verify` judged the call's step, whatever `already_done` the test held | a test with `already_done` taken out verified, then judged the first step, which never failed | refused unless `already_done` lists the call's steps (kinds and ids) (T008) |
+| Two results for one call in a record reached the schema in `draft` | a traceback instead of a reason | refused by `draft`; two calls with one id by the schema (T009) |
+
+Afterwards: the 3 survivors that were behaviour without a test and 10 of the fixes' own breaks: all caught but two
+that change nothing (the same expression written another way; a group the first call gives itself the same name).
+
+Not confirmed, left as it is: the review thought parallel calls might reach the model in the order they finished on the
+call but in the order they were made in the replay. The record sorts results by the time each was made, and calls by
+theirs, which should be the order LiveKit puts them in its context; no recording with results out of order was at hand to
+check it.

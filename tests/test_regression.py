@@ -485,3 +485,62 @@ def test_a_run_says_why_an_audio_approval_does_not_count(call):
     edited = approved.model_copy(update={"approval": approved.approval.model_copy(update={"listened": None})})
     result = asyncio.run(run_case(edited, driver=None, target=None))
     assert result.errors == ["not approved: the approval does not say the clip was listened to"]
+
+
+def test_a_tool_that_raised_stays_one_that_raised_in_the_draft(call_data):
+    call = _later_step(call_data, LOOK_UP, {**FOUND, "ok": False, "content": "KeyError: 'day'", "raised": True})
+    [result] = [s for s in draft(call, RULE.check(call)[0]).already_done or [] if s.type == "tool_result"]
+    assert (result.ok, result.raised) == (False, True)
+
+
+def test_a_tool_that_refused_is_an_answer_in_the_draft(call_data):
+    call = _later_step(call_data, LOOK_UP, {**FOUND, "ok": False, "content": '{"ok": false}'})
+    [answer] = [s for s in draft(call, RULE.check(call)[0]).already_done or [] if s.type == "tool_result"]
+    assert (answer.ok, answer.raised) == (False, None)  # a refusal is an answer, not a crash
+
+
+def test_what_the_agent_said_in_the_failing_step_is_its_recorded_response(call_data):
+    call = _later_step(call_data, LOOK_UP, FOUND)
+    events = [e for e in call_data["events"]]
+    at = next(i for i, e in enumerate(events) if e["type"] == "tool_call" and e["name"] == "confirm")
+    call_data["events"][at:at] = [{"type": "turn", "offset_ms": 1180, "speaker": "agent", "text": "So that is it."}]
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    confirm = next(e.seq for e in call.events if getattr(e, "name", None) == "confirm")
+    assert recorded_response(call, confirm).said == "So that is it."
+
+
+def test_the_judged_step_stops_at_a_note_of_the_agents_code(call_data):
+    """A finding before a note must not be judged on the agent's answer to the note."""
+    nudge = {"type": "note", "offset_ms": 1150, "role": "developer", "text": "You said nothing. Go on."}
+    okay = {"type": "turn", "offset_ms": 1100, "speaker": "agent", "text": "Okay."}
+    call = _later_step(call_data, okay, nudge)
+    okay_seq = next(e.seq for e in call.events if getattr(e, "text", None) == "Okay.")
+    assert recorded_response(call, okay_seq).tool_calls == ()
+
+
+def test_verify_refuses_a_test_whose_already_done_was_changed(call_data):
+    call = _later_step(call_data, LOOK_UP, FOUND)
+    case = draft(call, RULE.check(call)[0])
+    assert verify(call, case)
+    extra = [case.already_done[0].model_copy(update={"id": "t7"}), *case.already_done[:1], case.already_done[-1]]
+    extra.insert(2, case.already_done[-1].model_copy(update={"call_id": "t7"}))
+    renamed = [
+        case.already_done[0].model_copy(update={"id": "t5"}),
+        case.already_done[1].model_copy(update={"call_id": "t5"}),
+    ]
+    for changed in (None, extra, renamed):  # left out; a step added; another call
+        edited = case.model_copy(update={"already_done": changed})
+        with pytest.raises(ApprovalError, match="already_done"):
+            verify(call, edited)
+    words = case.model_copy(
+        update={"already_done": [case.already_done[0], case.already_done[1].model_copy(update={"content": "y"})]}
+    )
+    assert verify(call, words)  # what the steps say may be corrected; which steps they are may not
+
+
+def test_two_results_for_one_call_cannot_be_drafted(call_data):
+    call = _later_step(call_data, LOOK_UP, FOUND, {**FOUND, "offset_ms": 1160, "content": "again"})
+    with pytest.raises(DraftError, match="two results"):
+        draft(call, RULE.check(call)[0])
