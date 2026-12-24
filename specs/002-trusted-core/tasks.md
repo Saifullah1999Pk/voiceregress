@@ -23,3 +23,17 @@ patterns and the import were all caught; five breaks in redaction were not.
 - [x] T012 Test that the tail of a longer number, a decimal or a time is not taken for a phone number per US2/AC3 (partial)
 - [x] T013 Two phone numbers side by side (a space, a dash or a full stop between them) are both replaced whole: a match ran into the next number and left its tail in the store ("0300 1234567 0301 7654321" gave "[phone-A] 7654321") per US2/AC1, FR-005 (contradicts; found while writing T010)
 - [x] T014 README: a price said right after a phone number with nothing between them is taken as part of it, and three numbers read digit by digit with nothing between them may not be cut where they end per US2/AC1, US2/AC3 (partial: known limits, written down)
+
+## Phase 2: Convergence (independent review)
+
+The review broke the T013 fix on purpose and measured it against main: it cut a number read digit by digit in the
+middle (a new leak, and a date after it lost). Redesigned, not patched again; each rule below has its tests.
+
+- [x] T015 A number is cut from the next only where a whole number (10 digits) comes before the gap per US2/AC1, US2/AC3 (contradicts: review R1, R2)
+- [x] T016 A number in figures ends at a full stop; a dot sits inside one only between groups, as in 0300.1234567, not in "1.5", "12.50" or a date per US2/AC3 (partial: review R6)
+- [x] T017 The second of two numbers may open with a bracket or a plus, and may be in words with "double" per US2/AC1 (partial: review R3, R4)
+- [x] T018 A number in figures that is whole before its last group, after a space, ends there ("0300 1234567 150 rupees"); an "00" prefix is no digit of it per US2/AC3 (partial: found by measuring)
+- [x] T019 Three numbers in a row: the second is cut from the third as the first from the second per US2/AC1 (partial: found by measuring)
+- [x] T020 No copy of the text per number found: long lines stay linear per plan (partial: review R7)
+- [x] T021 Two rules of one kind must have names, or their findings and test files cannot be told apart; `check` shows each finding's rule per FR-002, spec edge case "two rules of one kind" (partial: review C1, C2)
+- [x] T022 README and research say what was measured, and the holes that are left per FR-006 (partial: review R5)

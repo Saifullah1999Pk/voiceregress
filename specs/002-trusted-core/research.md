@@ -79,8 +79,8 @@ keeps the recorded tool results, so a change to the wording of order-agent's ref
 
 Every requirement, scenario, edge case and review-focus item checked for code and a test; then 45 small breaks of this
 milestone's code, one at a time. The rules, the phrase matching, the patterns and the import were caught every time;
-five breaks in redaction were not (a number read with "double" or "triple", the label after `[phone-Z]`, an underscore
-in a call id, the guard for the tail of a longer number). Their tests (T009-T012) found a real leak:
+five breaks in redaction were not ("double" and "triple", the label after `[phone-Z]`, an underscore in a call id, the
+guard for the tail of a longer number). Their tests found a leak:
 
 | Text | Stored before | Stored now |
 | --- | --- | --- |
@@ -88,11 +88,31 @@ in a call id, the guard for the tail of a longer number). Their tests (T009-T012
 | `0300-1234567. 0301-7654321.` | `[phone-A]-7654321.` | `[phone-A]. [phone-B].` |
 | `0300 000 0001-0300 0000002` | `[phone-A] 0000002` | `[phone-A]-[phone-B]` |
 
-A pattern takes as many digits as a phone number can have, so it ran into a number right after, and what was left of
-that one was no phone number on its own (or, after a digit and a dash, was taken for the tail of a longer number).
-Now such a match is cut where the first part is a phone number and the rest starts one (a full stop or comma first),
-and a replaced number no longer counts as a digit before the next. Random lines of two made-up numbers side by side,
-seven ways of writing each and five gaps between them: none leaves a digit. With three in a row, only numbers read
-digit by digit with nothing between them still can (182 of 30,000 random lines), written in the README with the other
-holes. On the 7,929 texts of order-agent's saved reports the redaction gives exactly what it gave before: the leak never
-happened there.
+A pattern takes as many digits as a phone number can have, so it ran into the number after it, and what was left of
+that one was no phone number on its own. A first fix cut such a match where both sides were phone numbers; an
+independent review showed it cut numbers read digit by digit in the middle (a new leak, and dates after them lost).
+The redaction now follows five rules, each with its tests:
+
+- a number is cut from the next only where a whole number (10 digits) comes before the gap;
+- a number in figures ends at a full stop, and a dot sits inside one only between groups (0300.1234567);
+- a number in figures that is whole before its last group, after a space, ends there ("0300 1234567 150 rupees");
+- the next number may open with a bracket or a plus, or be in words, and may start right after the one replaced;
+- "1,750" and "1.5" are no spoken digits.
+
+Each condition was broken on purpose and the suite failed; conditions whose removal never changed a result on random
+lines were taken out. Measured on 20,000 random lines of made-up numbers (seed 11; seeds 12 and 13 gave the same):
+
+| Case | 0.2.0 | Now |
+| --- | --- | --- |
+| Two or three numbers in a row (nine writings, seven gaps): a digit of one left | 4,570 | 0 |
+| A date, time, amount or price after a number, lost: after a full stop | 2,346 of 4,980 | 105 |
+| ... after a comma | 326 of 4,984 | 119 |
+| ... after a space | 2,377 of 5,011 | 114 |
+| Three numbers read digit by digit in a row: a digit left | 182 of 30,000 (with the first fix) | 0 of 10,000 |
+
+What is still lost after a number is a single digit right after one read digit by digit ("... six seven. 2 biryani"):
+it cannot be told from the number's last digit; the README says so. On the 7,929 texts of order-agent's saved reports
+the redaction gives exactly what 0.2.0 gave. A line of 200,000 characters of digits takes about 1 s (0.1 s in 0.2.0).
+
+Also from the review: two rules of one kind with no names gave their findings one test file name, so the second draft
+was refused; the configuration now refuses two rules with the same name and asks for names (FR-002).

@@ -268,22 +268,102 @@ def test_where_two_numbers_side_by_side_are_cut(call_data, text, after):
 
 
 WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+
+
+def _in_words(digits):
+    words, i = [], 0
+    while i < len(digits):  # a repeated digit as "double", as people say it
+        if digits[i : i + 2] == digits[i] * 2:
+            words += ["double", WORDS[int(digits[i])]]
+            i += 2
+        else:
+            words.append(WORDS[int(digits[i])])
+            i += 1
+    return " ".join(words)
+
+
 STYLES = [
     lambda d: d,
     lambda d: f"{d[:4]} {d[4:]}",
     lambda d: f"{d[:4]}-{d[4:]}",
     lambda d: f"+92 {d[1:4]} {d[4:]}",
+    lambda d: f"92 {d[1:4]} {d[4:]}",
     lambda d: f"{d[:4]} {d[4:7]} {d[7:]}",
     lambda d: " ".join(d),
-    lambda d: " ".join(WORDS[int(c)] for c in d),
+    _in_words,
+    lambda d: f"(415) 555-{d[-4:]}",
 ]
 
 
-@pytest.mark.parametrize("gap", [" ", ". ", ", ", "-", " and "])
+@pytest.mark.parametrize("gap", [" ", ". ", ", ", "-", " and ", " - "])
 def test_no_digit_of_two_numbers_side_by_side_is_left_in_any_writing(call_data, gap):
     numbers = iter(f"0300000{n:04d}" for n in range(1, 10**4))
     for first in STYLES:
         for second in STYLES:
             text = first(next(numbers)) + gap + second(next(numbers))
             left = re.sub(r"\[phone-[A-Z]+\]", "", text_after(call_data, text))
-            assert not re.search(r"\d", left) and not set(left.lower().split()) & set(WORDS), (text, left)
+            assert not re.search(r"\d", left) and not set(left.lower().split()) & {*WORDS, "double"}, (text, left)
+
+
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        # a number read digit by digit is never cut inside: what follows is another number, a date or a price
+        ("0 3 0 0 0 0 0 0 0 0 1. 92 300 0000002", "[phone-A]. [phone-B]"),
+        ("0 3 0 0 0 0 0 0 0 0 1. 2026-12-18", "[phone-A]. 2026-12-18"),
+        ("0 3 0 0 0 0 0 0 0 0 1. 18.12.2026", "[phone-A]. 18.12.2026"),
+        ("0 3 0 0 0 0 0 0 0 0 1, 150-200 rupees", "[phone-A], 150-200 rupees"),
+        ("0 3 0 0 0 0 0 0 0 0 1. 1,750 rupees", "[phone-A]. 1,750 rupees"),
+        ("0 3 0 0 0 0 0 0 0 0 1, 1.5 litres", "[phone-A], 1.5 litres"),
+        # a number in figures ends at a full stop
+        ("0300-0000001. 2026-12-18", "[phone-A]. 2026-12-18"),
+        ("0300 0000001. 150 rupees", "[phone-A]. 150 rupees"),
+        # a group that opens a time, an amount, a decimal or a date is not a phone number's last
+        ("0300 0000001 22:00", "[phone-A] 22:00"),
+        ("0300 0000001 1,750 rupees", "[phone-A] 1,750 rupees"),
+        ("0300 0000001 18.12.2026", "[phone-A] 18.12.2026"),
+        ("0300 0000001 1.5 litres", "[phone-A] 1.5 litres"),
+        ("0300 0000001 12.50 rupees", "[phone-A] 12.50 rupees"),
+        ("0300 0000001 (1.500 kg)", "[phone-A] (1.500 kg)"),
+        # a number in figures that is already whole takes no further group after a space
+        ("0300 0000001 150 rupees", "[phone-A] 150 rupees"),
+        ("0300 0000001 2 biryani", "[phone-A] 2 biryani"),
+        ("+92 300 0000001 1450 650 250", "[phone-A] 1450 650 250"),
+        ("Call 0300 0000001 2026-12-18.", "Call [phone-A] 2026-12-18."),
+        ("03000000001 40-45 minutes", "[phone-A] 40-45 minutes"),
+        ("0300 0000001 40-45 minutes", "[phone-A] 40-45 minutes"),
+        # but a number read digit by digit keeps every digit, also after a bracket
+        ("Call (0 3 0 0 0 0 0 0 0 0 1 now.", "Call [phone-A] now."),
+        ("It is 0300.0000001, please.", "It is [phone-A], please."),
+        # three in a row: the second is cut from the third as the first was from the second
+        ("0300 000 0001-0300-0000002-0300-0000003", "[phone-A]-[phone-B]-[phone-C]"),
+        ("0300 0000001-0300 0000002-0300 000 0003", "[phone-A]-[phone-B]-[phone-C]"),
+        # the second number may open with a bracket, or be in words
+        ("0300 0000001 (415) 555-0101", "[phone-A] [phone-B]"),
+        (
+            "oh three double zero one two three four five six seven "
+            "oh three double zero one two three four five six eight",
+            "[phone-A] [phone-B]",
+        ),
+    ],
+)
+def test_a_number_ends_where_it_ends(call_data, text, after):
+    assert text_after(call_data, text) == after
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "+44 20 7946 0958",
+        "0044 20 7946 0958",
+        "+1 415 555 0101",
+        "+971 50 000 0001",
+        "+86 138 0000 0001",
+        "+91 90000 00001",
+        "+880 1700 000001",
+        "+61 4 0000 0001",
+        "0092 300 0000001",
+    ],
+)
+def test_a_number_grouped_the_way_its_country_writes_it_is_replaced_whole(call_data, number):
+    assert text_after(call_data, f"It is {number}, please.") == "It is [phone-A], please."

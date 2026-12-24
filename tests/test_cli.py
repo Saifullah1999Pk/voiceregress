@@ -416,3 +416,38 @@ def test_two_tests_with_one_id_are_refused(project, capsys):
     shutil.copy(project / "voice-tests/call-1-5-heard.yaml", project / "voice-tests/copy.yaml")
     assert run("run") == 2
     assert "same test id" in capsys.readouterr().out
+
+
+def test_two_rules_of_one_kind_need_names_to_tell_their_tests_apart(project, call_data, capsys):
+    last = call_data["events"][-1]
+    call_data["events"].append(
+        {
+            "type": "turn",
+            "seq": last["seq"] + 1,
+            "offset_ms": last["offset_ms"] + 10,
+            "speaker": "agent",
+            "text": "So what is the total and the time?",
+        }
+    )
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    configure(project, "  - {rule: never_say, pattern: 'total'}\n  - {rule: never_say, pattern: 'time'}\n")
+    assert run("import", "call.json") == 2
+    err = capsys.readouterr().err
+    assert "never_say" in err and "name" in err
+    assert not (project / ".voiceregress").exists()
+    path = project / "voiceregress.yaml"
+    text = path.read_text(encoding="utf-8")
+    text = text.replace("{rule: never_say, pattern: 'total'}", "{rule: never_say, name: no-total, pattern: 'total'}")
+    path.write_text(
+        text.replace("{rule: never_say, pattern: 'time'}", "{rule: never_say, name: no-time, pattern: 'time'}")
+    )
+    assert run("import", "call.json") == 0
+    assert run("check", "call-1") == 0
+    out = capsys.readouterr().out
+    assert "[no-total]" in out and "[no-time]" in out  # a finding names its rule (FR-002)
+    assert run("draft", "call-1", "3") == 0  # both fired on event 10
+    assert run("draft", "call-1", "5") == 0
+    assert sorted(p.name for p in (project / "voice-tests").glob("*.yaml")) == [
+        "call-1-10-no-time.yaml",
+        "call-1-10-no-total.yaml",
+    ]
