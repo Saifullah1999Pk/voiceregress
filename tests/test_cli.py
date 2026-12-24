@@ -514,3 +514,43 @@ def test_an_approval_needs_a_persons_name(project, capsys, name):
     assert run("approve", TEST, "--by", name) == 2
     assert "name" in capsys.readouterr().err
     assert "approval:" not in (project / TEST).read_text(encoding="utf-8")
+
+
+def test_the_calls_own_audio_is_cut_from_its_track_where_it_sits_in_the_call(project, call_data):
+    import hashlib
+    import json
+    import wave
+    from array import array
+
+    wav = project / "call.wav"
+    with wave.open(str(wav), "wb") as out:  # the agent on the left, the caller on the right
+        out.setnchannels(2), out.setsampwidth(2), out.setframerate(16000)
+        out.writeframes(array("h", [v for i in range(32000) for v in (-1, i % 30000)]).tobytes())
+    call_data["audio"] = [
+        {
+            "channel": "caller",
+            "file": wav.resolve().as_posix(),
+            "sha256": hashlib.sha256(wav.read_bytes()).hexdigest(),
+            "sample_rate": 16000,
+            "start_offset_ms": 500,
+            "track": 1,
+        }
+    ]
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    assert run("import", "call.json") == 0
+    assert run("draft-audio", "call-1", "5", "--said", "x", "--number", "1") == 0
+    assert first_sample(project / "voice-tests/clips/call-1-5-heard.wav") == 400 * 16  # call 900 ms = audio 400 ms
+
+
+def test_the_audio_driver_is_told_where_each_test_is(project, monkeypatch, capsys):
+    audio_project(project, capsys)
+    given = {}
+
+    def build(config, mode, folders):
+        given[mode] = folders
+        return FakeAudio() if mode == "audio" else FakeDriver()
+
+    monkeypatch.setattr(cli, "build_driver", build)
+    run("run")
+    assert given["audio"]["call-1-5-heard"].resolve() == (project / "voice-tests").resolve()
+    capsys.readouterr()

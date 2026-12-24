@@ -66,3 +66,28 @@ LiveKit's own stream class on 1.9.1 and 1.9.6; release 2e033a4 refuses an audio 
 
 Left as they are: `blockers` builds the recogniser once to check its type and does not close it (both recognisers used
 here open nothing until they run).
+
+## Re-check (2026-12-24, base 53cde6e)
+
+Spec Kit's converge step, by hand: 62 small breaks of clips, hearing checks, drafting, approval, the driver and
+`draft-audio` (46 caught), and an independent review against LiveKit Agents 1.9.6's source.
+
+| Found | Effect | Now (task) |
+| --- | --- | --- |
+| LiveKit 1.9.6 ends a stream's best-effort drain normally after `final_response_timeout`, 10 s by default, and the gateway's drain is best effort | a recogniser slower than that gave part of its words: a failed test that should have been "could not run" | waited for as long as the run (T008) |
+| The fix above, as first written, passed `final_response_timeout` always | order-agent's LiveKit 1.9.1 has no such option: every audio run would have been refused | passed only when LiveKit has it (T008) |
+| PyAV is imported inside the decoder, not when its module loads | `draft-audio --audio x.ogg` without it: "unexpected error", not what to install | the command line names the extra (T009) |
+| `is_approved` checked the hash only, and the approval is not part of it | an audio approval with `listened` taken out ran as approved | it must say the person listened (T010) |
+
+The other 15 breaks not caught were behaviour without a test (T011-T013). Three got through only because every test
+used 16 kHz audio and lengths that divide evenly. One is equivalent: a transcript test never has a clip, so the
+driver's mode check is not needed beside its clip check.
+
+Afterwards: the 16 again and 6 of the fixes' own: all caught but that one.
+
+Left as they are:
+- A recogniser that sends no final transcript at all for a clip with no speech gives "could not run", not "heard
+  nothing". LiveKit's gateway ends a stream the same quiet way when the recogniser never answers, so the two cannot be
+  told apart. The spec's edge case "the recogniser hears nothing at all" holds when it answers with no words.
+- If the gateway refuses while the clip is still going in, the error says the stream is closed, not why. It is still
+  "could not run".

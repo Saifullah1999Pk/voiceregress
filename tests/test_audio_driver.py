@@ -18,10 +18,11 @@ from voiceregress.schema.cases import TestCase
 
 class FakeStream:
     def __init__(self, owner):
-        self.owner, self.samples, self.ended = owner, 0, False
+        self.owner, self.samples, self.ended, self.closed, self.sizes = owner, 0, False, False, set()
 
     def push_frame(self, frame):
         self.samples += frame.samples_per_channel
+        self.sizes.add(frame.samples_per_channel)
 
     def end_input(self):
         self.ended = True
@@ -32,30 +33,35 @@ class FakeStream:
     async def _events(self):
         if self.owner.hang:
             await asyncio.sleep(10)
+        for kind in (stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.END_OF_SPEECH) * self.owner.noise:
+            yield stt.SpeechEvent(type=kind, alternatives=[stt.SpeechData("en", "chicken curry for 1415")])
         for text in self.owner.texts:
             yield stt.SpeechEvent(type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", text)])
         if self.owner.fail:
             raise RuntimeError("gateway refused")
 
     async def aclose(self):
-        pass
+        self.closed = True
 
 
 class FakeSTT(stt.STT):
-    def __init__(self, texts=("chicken karahi for 1450",), streaming=True, hang=False, fail=False):
+    def __init__(self, texts=("chicken karahi for 1450",), streaming=True, hang=False, fail=False, noise=False):
         super().__init__(capabilities=stt.STTCapabilities(streaming=streaming, interim_results=False))
         self.texts, self.hang, self.fail, self.closed, self.streams = list(texts), hang, fail, False, []
+        self.noise, self.options = noise, None
 
     @property
     def model(self):
         return "fake-nova"
 
     async def _recognize_impl(self, buffer, *, language=None, conn_options=None):
+        self.options = conn_options
         return stt.SpeechEvent(
             type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", " ".join(self.texts))]
         )
 
     def stream(self, *, language=None, conn_options=None):
+        self.options = conn_options
         self.streams.append(FakeStream(self))
         return self.streams[-1]
 
@@ -169,3 +175,72 @@ async def test_a_recogniser_that_gives_no_answer_could_not_run(tmp_path, options
 async def test_an_answer_with_no_words_is_what_was_heard(tmp_path):
     seen = await driver(tmp_path).run(a_test(tmp_path), lambda i, s: RealSTT(answer=""))
     assert seen.error is None and seen.heard == ""  # judged: "the recogniser heard nothing"
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_the_recogniser_is_asked_once_and_waited_for_as_long_as_the_run(tmp_path, streaming):
+    """LiveKit's best-effort drain ends normally after ``final_response_timeout`` (10 s by default): a slow recogniser
+    would give half its words, judged as a failed test. With the run's own timeout, it is "no answer" instead."""
+    recogniser = FakeSTT(streaming=streaming)
+    await driver(tmp_path, timeout=45).run(a_test(tmp_path), lambda i, s: recogniser)
+    assert recogniser.options.max_retry == 0  # retrying is run's decision
+    if streaming:
+        assert recogniser.options.final_response_timeout == 45
+
+
+async def test_the_recogniser_has_livekits_http_session(tmp_path):
+    """LiveKit's gateway takes its HTTP session from the job's context, which a replay has to open."""
+    from livekit.agents import utils
+
+    class NeedsSession(FakeSTT):
+        def stream(self, *, language=None, conn_options=None):
+            self.session = utils.http_context.http_session()
+            return super().stream(language=language, conn_options=conn_options)
+
+    recogniser = NeedsSession()
+    seen = await driver(tmp_path).run(a_test(tmp_path), lambda i, s: recogniser)
+    assert seen.error is None and recogniser.session.closed  # and closed after the run
+
+
+@pytest.mark.parametrize("options", [{}, {"hang": True}, {"fail": True}])
+async def test_the_stream_and_the_recogniser_are_closed_however_the_run_ends(tmp_path, options):
+    recogniser = FakeSTT(**options)
+    await driver(tmp_path, timeout=0.2).run(a_test(tmp_path), lambda i, s: recogniser)
+    assert recogniser.closed and recogniser.streams[0].closed
+
+
+async def test_only_final_transcripts_are_what_was_heard(tmp_path):
+    seen = await driver(tmp_path).run(a_test(tmp_path), lambda i, s: FakeSTT(noise=True))
+    assert seen.heard == "chicken karahi for 1450"
+
+
+async def test_the_clip_goes_in_whole_20_ms_frames_then_half_a_second_of_silence(tmp_path):
+    recogniser = FakeSTT()
+    await driver(tmp_path).run(a_test(tmp_path, samples=16010), lambda i, s: recogniser)
+    [stream] = recogniser.streams
+    assert stream.sizes == {320}  # 20 ms at 16 kHz
+    assert stream.samples == 16010 + 8000 + 310  # the clip, 500 ms of silence, the last frame filled
+
+
+def test_a_clip_that_is_not_a_wav_file_is_found_first(tmp_path):
+    case = a_test(tmp_path)
+    (tmp_path / "clips/a.wav").write_bytes(b"not a wav")
+    case = case.model_copy(
+        update={"clip": case.clip.model_copy(update={"sha256": hashlib.sha256(b"not a wav").hexdigest()})}
+    )
+    assert "not a WAV file" in driver(tmp_path).blockers(case, lambda i, s: FakeSTT())[0]
+
+
+def test_an_older_livekit_without_a_final_response_deadline_is_asked_the_same_way(monkeypatch):
+    """LiveKit 1.9.1 (order-agent's) has no ``final_response_timeout``: passing it would refuse every audio run."""
+    import dataclasses
+
+    import voiceregress.adapters.livekit.audio as module
+
+    @dataclasses.dataclass(frozen=True)
+    class OlderOptions:
+        max_retry: int = 3
+        timeout: float = 10.0
+
+    monkeypatch.setattr(module, "APIConnectOptions", OlderOptions)
+    assert module._once(45) == OlderOptions(max_retry=0, timeout=45)

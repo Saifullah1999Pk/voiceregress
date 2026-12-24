@@ -8,6 +8,7 @@ the agent runs (ADR-08).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 from array import array
 from pathlib import Path
@@ -22,6 +23,16 @@ from voiceregress.store.audio import Audio, AudioError, read_wav
 
 FRAME_MS = 20
 TAIL_MS = 500
+
+
+def _once(timeout: float) -> APIConnectOptions:
+    """One try, waited for as long as the run waits. LiveKit 1.9.6 ends a stream's best-effort drain normally after
+    ``final_response_timeout`` (10 s by default): a slow recogniser would give half its words, judged as a failed test.
+    Older 1.9 releases have no such deadline: the run's own timeout is the only one."""
+    options: dict[str, Any] = {"max_retry": 0, "timeout": timeout}  # retrying is run's decision
+    if "final_response_timeout" in {field.name for field in dataclasses.fields(APIConnectOptions)}:
+        options["final_response_timeout"] = timeout
+    return APIConnectOptions(**options)
 
 
 def _reason(exc: BaseException) -> str:
@@ -95,7 +106,7 @@ class AudioDriver:
 
     async def _hear(self, recogniser: stt.STT[Any], frames: list[rtc.AudioFrame]) -> str | None:
         """The final transcripts, joined; None when no final transcript came at all (one with no words is "")."""
-        once = APIConnectOptions(max_retry=0, timeout=self._timeout)  # retrying is run's decision
+        once = _once(self._timeout)
         if not recogniser.capabilities.streaming:
             event = await recogniser.recognize(frames, conn_options=once)
             return event.alternatives[0].text.strip() if event.alternatives else ""

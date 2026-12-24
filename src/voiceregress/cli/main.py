@@ -136,9 +136,10 @@ def _read_audio(path: Path, track: int | None) -> Audio:
         return read_wav(path, track)
     try:
         from voiceregress.adapters.livekit.audio_file import read_audio
-    except ImportError as exc:
+
+        return read_audio(path, track)
+    except ImportError as exc:  # PyAV comes with LiveKit Agents
         raise ConfigError(f"reading {path.suffix} audio needs: pip install 'voiceregress[livekit]' ({exc})") from exc
-    return read_audio(path, track)
 
 
 def _draft_audio(config: Config, args: argparse.Namespace) -> int:
