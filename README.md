@@ -158,8 +158,8 @@ recogniser: my_agent.replay:build_stt   # (agent_inputs, started_at) -> livekit.
                                         #   or with driver: pipecat a Pipecat STTService
 ```
 
-`run` reports transcript and audio tests apart, each with its own count. A recogniser that fails or does not answer is
-"could not run", not a failed test. Audio replays run one at a time, `--interval` seconds after the last one ended:
+`run` reports transcript and audio tests apart, each with its own count. A recogniser that fails, or does not answer
+within the time limit (`timeout`), is "could not run", not a failed test. Audio replays run one at a time, `--interval` seconds after the last one ended:
 each holds a recogniser connection, and providers limit how many are open at once (LiveKit's free plan: 5, shared with
 your live calls).
 
