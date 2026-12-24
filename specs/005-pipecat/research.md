@@ -64,3 +64,52 @@ says `driver: pipecat`. 20 replays each, `--interval 4.5`, gemini-3.5-flash-lite
 
 On LiveKit the same commit invented a time in 17 of 20: the failure comes back less often through Pipecat's request,
 but it comes back, and the fix holds on both heads. No change to voiceregress was needed.
+
+## Re-check (2026-12-24, base 599d313)
+
+Spec Kit's converge step, by hand: 68 small breaks of the Pipecat recorder and transcript driver, of which only 33 were
+caught, and an independent review that drove the recorder with Pipecat 1.19's own messages and read 1.17's source.
+
+| Found | Effect | Now (task) |
+| --- | --- | --- |
+| A tool whose handler raised leaves Pipecat's stand-in text in the context ("The function ... failed and returned no result."); `is_error` was always false | a crashed `check_availability` counted as done for `required_first` | the result frame's `error`, a cancel, `CANCELLED` and a result that never arrived mark it failed (T008) |
+| A message was known by its object alone | an agent that appends one constant nudge again lost every line before the second copy, with a wrong "summarised" gap | known by how many times the object has appeared (T009) |
+| Pipecat's eager turn ending sends a speculative context with a guessed caller line | "Friday at" and then "Friday at three" both recorded | speculative contexts are left out (T010) |
+| A context rebuilt from copies (a reset, read back from JSON) matched nothing | everything written again, the system prompt as a note, no gap | copies matched by content, and said (T011) |
+| The Pipecat recorder never looked at the context's tools | the README's promise that `import` lists a change of tools did not hold on Pipecat | a change is written as `agent_config_update` (T012) |
+
+The other breaks not caught were behaviour without a test (T013, T014): background tools, text parts, audio through a
+real pipeline, a model's reply of only tool calls, the agent's tools and tool choice, and more.
+
+Afterwards: the 35 again and 14 of the fixes' own, plus 3 for gaps the second round found: all caught but 5 that change
+nothing anyone can see: arguments of `None` already import as none; the WAV header is rewritten on every write, so not
+closing it loses nothing; a second `finish()` writes nothing new; Pipecat's tool ids are strings; and with
+`run_function_calls` not replaced, Pipecat's own one still ends in `_run_function_call`, which is, so no tool runs.
+
+Left as they are:
+- **Background tools' messages.** The model saw the started message, progress messages and the final one (developer);
+  the record keeps one result. A replay sends the shape the record holds.
+- **Parallel calls.** The replay sends one assistant message with every call, then the results; Pipecat's own context
+  holds one assistant message per call, each followed by its result. Pinned on purpose by an earlier test; a choice.
+- **Audio at the very end.** Pipecat cancels an observer's queue before it calls `cleanup()`, so audio frames still in
+  the queue then are lost (the context is read once more, so no line is).
+- A replay pipeline that hangs while stopping is reported ("did not stop within 10 s"), but no test makes one hang.
+
+A second review drove the changed recorder with Pipecat's own aggregator pair (1.17 and 1.19) and an LLM whose handler
+raises. It confirmed the result frame with the error comes before the context that holds the result, in both. It found
+faults in the first fixes, now done (T016):
+
+| Found | Now |
+| --- | --- |
+| Known by how many times an object was written: a nudge repeated twice, the older trimmed away, then a new caller line and the nudge again: the line was taken for a rewrite and lost | each frame is matched in order against the context's previous frame |
+| Copies matched by content anywhere: Pipecat Flows resets the context to new objects, and a new "yes" equal to an earlier one was not written | only a leading run, in order, each earlier message once |
+| A second model with its own context (a turn judge) gave false "tools changed" gaps, and its messages were written as the call's lines | the call's context is the first one seen; another's is left out, and said |
+| An observer that falls behind sees a failed tool's result before its frame | Pipecat's own failure words (also "is not currently available") mark it failed |
+
+Left as they are:
+- Pipecat's summariser with `min_messages_after_summary=0` leaves `[system, summary]`: the summary is written as a
+  caller line (as before the re-check).
+- Only `standard_tools` are compared, so a change of a model's own tools (`custom_tools`, such as Gemini's search) is not
+  seen. With Pipecat Flows every node sets its tools, so every Flows call says its tools changed: true, and said.
+- An app that swaps its context object for a new one mid-call is not followed after the swap; the gap says another
+  context passed.

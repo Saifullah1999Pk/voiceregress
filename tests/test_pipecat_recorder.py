@@ -35,8 +35,16 @@ def pushed(frame):
     return FramePushed(source=None, destination=None, frame=frame, direction=FrameDirection.DOWNSTREAM, timestamp=0)
 
 
+CONTEXTS = {}  # one context per recorder, as in a call: Pipecat changes its messages, never the object
+
+
 async def show(recorder, *messages):
-    await recorder.on_push_frame(pushed(LLMContextFrame(context=LLMContext(messages=list(messages)))))
+    context = CONTEXTS.get(recorder.folder)
+    if context is None:
+        context = CONTEXTS[recorder.folder] = LLMContext(messages=list(messages))
+    else:
+        context.set_messages(list(messages))
+    await recorder.on_push_frame(pushed(LLMContextFrame(context=context)))
 
 
 def recorder(tmp_path, **options):
@@ -275,3 +283,351 @@ async def test_a_text_signature_goes_to_its_own_reply_not_an_earlier_one(tmp_pat
         if e.type == "turn" and e.speaker == "agent"
     ]
     assert lines == [("Okay.", None), ("Okay. Which time would you like?", "AnRleHQ=")]
+
+
+async def test_a_tool_whose_handler_raised_is_recorded_as_failed(tmp_path):
+    """Pipecat puts a stand-in text in the context; only its result frame says the handler raised."""
+    from pipecat.frames.frames import FunctionCallResultFrame
+
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    stand_in = {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": '"The function `check_availability` failed and returned no result."',
+    }
+    await show(rec, SYSTEM, USER, call)
+    await rec.on_push_frame(
+        pushed(FunctionCallResultFrame("check_availability", "c1", {}, stand_in["content"], error="KeyError: 'day'"))
+    )
+    await show(rec, SYSTEM, USER, call, stand_in)
+    ok_call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][1]]}
+    fine = {"role": "tool", "tool_call_id": "c2", "content": "noted"}
+    await rec.on_push_frame(pushed(FunctionCallResultFrame("note", "c2", {}, "noted")))  # no error: it worked
+    await show(rec, SYSTEM, USER, call, stand_in, ok_call, fine)
+    await rec.finish()
+    results = [e for e in RecordingSource().load(rec.folder).events if e.type == "tool_result"]
+    assert [r.ok for r in results] == [False, True]
+
+
+@pytest.mark.parametrize(
+    "content", ["CANCELLED", "CANCELLED: this tool call was cancelled before it returned a result"]
+)
+async def test_a_cancelled_tool_is_recorded_as_failed(tmp_path, content):
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    await show(rec, SYSTEM, USER, call, {"role": "tool", "tool_call_id": "c1", "content": content})
+    await rec.finish()
+    [result] = [e for e in RecordingSource().load(rec.folder).events if e.type == "tool_result"]
+    assert result.ok is False
+
+
+async def test_a_result_that_never_arrived_is_kept_as_failed_and_said(tmp_path):
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    await show(rec, SYSTEM, USER, call, {"role": "tool", "tool_call_id": "c1", "content": "IN_PROGRESS"})
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    [result] = [e for e in loaded.events if e.type == "tool_result"]
+    assert (result.content, result.ok) == ("IN_PROGRESS", False)
+    assert any("c1 never arrived" in g for g in loaded.gaps)
+
+
+async def test_the_same_message_object_added_twice_loses_nothing(tmp_path):
+    """An agent that sends one constant nudge each time the caller goes quiet appends the same dict again."""
+    nudge = {"role": "developer", "content": "The caller is quiet: ask again."}
+    first, again = {"role": "user", "content": "Hello?"}, {"role": "user", "content": "Friday."}
+    reply = {"role": "assistant", "content": "Which day?"}
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, first, nudge)
+    await show(rec, SYSTEM, first, nudge, reply, again, nudge)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [(e.type, e.text) for e in loaded.events] == [
+        ("turn", "Hello?"),
+        ("note", "The caller is quiet: ask again."),
+        ("turn", "Which day?"),
+        ("turn", "Friday."),
+        ("note", "The caller is quiet: ask again."),
+    ]
+    assert loaded.gaps == []
+
+
+async def test_a_guess_at_the_callers_line_is_not_recorded(tmp_path):
+    """Pipecat's eager turn ending sends a speculative context with a guessed line before the turn is over."""
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM)
+    guess = LLMContext(messages=[SYSTEM, {"role": "user", "content": "Friday at"}])
+    await rec.on_push_frame(pushed(LLMContextFrame(context=guess, speculation=True)))
+    await show(rec, SYSTEM, {"role": "user", "content": "Friday at three."})
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [e.text for e in loaded.events] == ["Friday at three."] and loaded.gaps == []
+
+
+async def test_a_context_rebuilt_from_copies_is_not_written_twice(tmp_path):
+    reply = {"role": "assistant", "content": "Which day?"}
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, USER, reply)
+    copies = [json.loads(json.dumps(m)) for m in (SYSTEM, USER, reply)]  # a reset, or a context read back from JSON
+    await show(rec, *copies, {"role": "user", "content": "Friday."})
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [e.text for e in loaded.events] == [USER["content"], "Which day?", "Friday."]
+    assert any("rebuilt" in g for g in loaded.gaps)
+
+
+async def test_a_change_of_tools_during_the_call_is_said(tmp_path):
+    from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+    from pipecat.adapters.schemas.function_schema import FunctionSchema
+
+    def tools(*names):
+        return ToolsSchema(
+            standard_tools=[FunctionSchema(name=n, description=n, properties={}, required=[]) for n in names]
+        )
+
+    rec = recorder(tmp_path)
+    context = LLMContext(messages=[SYSTEM, USER], tools=tools("check", "book"))
+    await frame(rec, context)
+    context.add_message(REPLY)
+    await frame(rec, context)
+    assert RecordingSource().load(rec.folder).gaps[-1].startswith("the recorder did not finish")  # no change yet
+    context.set_tools(tools("check"))  # LLMSetToolsFrame, or the agent's code
+    context.add_message({"role": "user", "content": "Then cancel."})
+    await frame(rec, context)
+    await rec.finish()
+    assert any("instructions or tools changed" in g for g in RecordingSource().load(rec.folder).gaps)
+
+
+class Clock:
+    """A clock that moves on at each reading: the order of items does not hang on a coarse system clock."""
+
+    def __init__(self):
+        self.now = 1797933500.0
+
+    def time(self):
+        self.now += 1
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    import voiceregress.adapters.pipecat.recorder as module
+
+    ticking = Clock()
+    monkeypatch.setattr(module, "time", ticking)
+    return ticking
+
+
+async def test_a_background_tools_result_is_written_once_where_it_started(tmp_path, clock):
+    from pipecat.processors.aggregators.async_tool_messages import (
+        build_final_result_message,
+        build_intermediate_result_message,
+        build_started_message,
+    )
+
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    started = build_started_message("c1")
+    waiting = {"role": "assistant", "content": "I am checking, one moment."}
+    await show(rec, SYSTEM, USER, call, started)
+    progress = build_intermediate_result_message("c1", "half done")
+    await show(rec, SYSTEM, USER, call, started, waiting, progress)
+    unknown = build_final_result_message("c9", "not ours")
+    final = build_final_result_message("c1", '{"free": ["15:00"]}')
+    await show(rec, SYSTEM, USER, call, started, waiting, progress, unknown, final)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [(e.type, getattr(e, "content", None)) for e in loaded.events if e.type != "turn"] == [
+        ("tool_call", None),
+        ("tool_result", '{"free": ["15:00"]}'),
+    ]
+    assert [e.type for e in loaded.events] == ["turn", "tool_call", "tool_result", "turn"]  # where it started
+    assert loaded.gaps == []
+
+
+@pytest.mark.parametrize("content", ['{"type": "other", "async_tool": 1}', "the async_tool word in plain text"])
+async def test_a_tools_result_that_only_mentions_async_tool_is_an_ordinary_result(tmp_path, content):
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    await show(rec, SYSTEM, USER, call, {"role": "tool", "tool_call_id": "c1", "content": content})
+    await rec.finish()
+    assert [e.content for e in RecordingSource().load(rec.folder).events if e.type == "tool_result"] == [content]
+
+
+async def test_a_result_filled_in_later_keeps_the_place_it_first_had(tmp_path, clock):
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    result = {"role": "tool", "tool_call_id": "c1", "content": "IN_PROGRESS"}
+    context = LLMContext(messages=[dict(SYSTEM), dict(USER), call, result])
+    await frame(rec, context)
+    context.add_message({"role": "assistant", "content": "One moment."})
+    await frame(rec, context)  # still the placeholder: nothing written for it yet
+    assert "IN_PROGRESS" not in (rec.folder / "events.jsonl").read_text(encoding="utf-8")
+    result["content"] = '{"free": ["15:00"]}'
+    await frame(rec, context)
+    await rec.finish()
+    assert [e.type for e in RecordingSource().load(rec.folder).events] == ["turn", "tool_call", "tool_result", "turn"]
+
+
+async def test_only_the_text_parts_of_a_message_are_its_words(tmp_path):
+    parts = [
+        {"type": "text", "text": "Friday"},
+        {"type": "image_url", "text": "x.png"},
+        {"type": "text", "text": "3pm"},
+    ]
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, {"role": "user", "content": parts})
+    await rec.finish()
+    assert [e.text for e in RecordingSource().load(rec.folder).events] == ["Friday 3pm"]
+
+
+async def test_a_tool_call_without_arguments_has_none(tmp_path):
+    call = {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "note"}}]}
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, USER, call)
+    await rec.finish()
+    [made] = [e for e in RecordingSource().load(rec.folder).events if e.type == "tool_call"]
+    assert made.arguments == {}
+
+
+async def test_each_audio_frame_is_written_once_however_many_processors_it_passes(tmp_path):
+    import wave
+
+    from pipecat.pipeline.pipeline import Pipeline
+    from pipecat.pipeline.runner import PipelineRunner
+    from pipecat.pipeline.task import PipelineTask
+    from pipecat.processors.filters.identity_filter import IdentityFilter
+
+    rec = recorder(tmp_path)
+    task = PipelineTask(Pipeline([IdentityFilter(), IdentityFilter(), IdentityFilter()]), observers=[rec])
+    audio = [InputAudioRawFrame(audio=b"\x01\x00" * 160, sample_rate=8000, num_channels=1) for _ in range(5)]
+    await task.queue_frames([*audio, LLMContextFrame(context=LLMContext(messages=[SYSTEM, USER])), EndFrame()])
+    await asyncio.wait_for(PipelineRunner(handle_sigint=False).run(task), 10)
+    with wave.open(str(rec.folder / "caller.wav"), "rb") as wav:
+        assert (wav.getnframes(), wav.getframerate()) == (5 * 160, 8000)
+
+
+async def test_audio_that_changes_its_format_is_kept_up_to_the_change(tmp_path):
+    import wave
+
+    rec = recorder(tmp_path)
+    for rate in (16000, 16000, 8000):
+        await rec.on_push_frame(pushed(InputAudioRawFrame(audio=b"\x01\x00" * 160, sample_rate=rate, num_channels=1)))
+    await show(rec, SYSTEM, USER)
+    await rec.finish()
+    with wave.open(str(rec.folder / "caller.wav"), "rb") as wav:
+        assert (wav.getnframes(), wav.getframerate()) == (320, 16000)
+    assert any("audio changed" in g for g in RecordingSource().load(rec.folder).gaps)
+
+
+async def test_nothing_is_written_after_the_end_and_a_gap_is_said_once(tmp_path):
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, USER, REPLY)
+    for n in range(2):  # two rewrites: one gap
+        await show(rec, SYSTEM, {"role": "user", "content": f"Summary {n}: a cleaning on Friday."}, USER, REPLY)
+    await rec.finish()
+    before = (rec.folder / "events.jsonl").read_text(encoding="utf-8")
+    await show(rec, SYSTEM, USER, REPLY, {"role": "user", "content": "After the end."})
+    await rec.finish()  # a second finish does nothing
+    assert (rec.folder / "events.jsonl").read_text(encoding="utf-8") == before
+    gaps = RecordingSource().load(rec.folder).gaps
+    assert sum("summarised or rewritten" in g for g in gaps) == 1
+
+
+async def test_a_line_that_only_mentions_async_tool_is_a_line(tmp_path):
+    rec = recorder(tmp_path)
+    line = {"role": "user", "content": '{"type": "other", "async_tool": "a word in a JSON line"}'}
+    await show(rec, SYSTEM, line)
+    await rec.finish()
+    assert [e.text for e in RecordingSource().load(rec.folder).events] == [line["content"]]
+
+
+async def test_a_rebuilt_context_keeps_a_new_line_equal_to_an_old_one(tmp_path):
+    yes = {"role": "user", "content": "yes"}
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, yes)
+    await show(rec, *[json.loads(json.dumps(m)) for m in (SYSTEM, yes)], REPLY, {"role": "user", "content": "yes"})
+    await rec.finish()
+    assert [e.text for e in RecordingSource().load(rec.folder).events] == ["yes", REPLY["content"], "yes"]
+
+
+async def test_a_repeated_nudge_after_a_trim_loses_no_caller_line(tmp_path):
+    """The same nudge object twice, the older one trimmed away, then a new line and the nudge again."""
+    nudge = {"role": "developer", "content": "The caller is quiet: ask again."}
+    u1, u2, u3 = ({"role": "user", "content": t} for t in ("Hello?", "Friday.", "At three."))
+    rec = recorder(tmp_path)
+    context = LLMContext(messages=[SYSTEM, u1, nudge, u2, nudge])
+    await frame(rec, context)
+    context.set_messages([SYSTEM, u2, nudge, u3, nudge])  # trimmed to the last messages, then two more
+    await frame(rec, context)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [e.text for e in loaded.events if e.type == "turn"] == ["Hello?", "Friday.", "At three."]
+    assert [e.type for e in loaded.events].count("note") == 3 and loaded.gaps == []
+
+
+async def test_a_context_reset_with_new_messages_keeps_a_line_equal_to_an_old_one(tmp_path):
+    """Pipecat Flows resets the context to new objects at a node: [role, task], then the caller's next line."""
+    role = {"role": "system", "content": "You are the clinic's assistant."}
+    yes = {"role": "user", "content": "yes"}
+    rec = recorder(tmp_path)
+    await show(rec, role, {"role": "developer", "content": "Ask for the day."}, yes)
+    task = {"role": "developer", "content": "Confirm the booking."}
+    await show(rec, dict(role), task, {"role": "user", "content": "yes"})
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert [(e.type, e.text) for e in loaded.events][-2:] == [("note", "Confirm the booking."), ("turn", "yes")]
+
+
+async def test_a_second_models_context_is_not_a_change_of_tools(tmp_path):
+    from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+    from pipecat.adapters.schemas.function_schema import FunctionSchema
+
+    tools = ToolsSchema(standard_tools=[FunctionSchema(name="book", description="b", properties={}, required=[])])
+    main = LLMContext(messages=[SYSTEM, USER], tools=tools)
+    judge = LLMContext(messages=[{"role": "system", "content": "Is the turn complete?"}])  # another model, no tools
+    rec = recorder(tmp_path)
+    judge.add_message({"role": "user", "content": "Transcript so far: a cleaning on Friday."})
+    for context in (main, judge, main):
+        await frame(rec, context)
+    await rec.finish()
+    loaded = RecordingSource().load(rec.folder)
+    assert not any("tools changed" in g for g in loaded.gaps)
+    assert [e.text for e in loaded.events] == [USER["content"]]  # the other model's messages stay out
+    assert any("another model's context" in g for g in loaded.gaps)
+
+
+async def test_a_failed_tool_seen_late_is_known_by_pipecats_own_words(tmp_path):
+    """An observer that falls behind sees the result already filled in, before the frame that says it failed."""
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    for words in ("failed and returned no result.", "is not currently available."):
+        text = json.dumps(f"The function `check_availability` {words}")
+        await show(rec, SYSTEM, USER, call, {"role": "tool", "tool_call_id": "c1", "content": text})
+    await rec.finish()
+    results = [e for e in RecordingSource().load(rec.folder).events if e.type == "tool_result"]
+    assert results and all(r.ok is False for r in results)
+
+
+async def test_a_rebuilt_context_matches_each_earlier_message_once(tmp_path):
+    yes = {"role": "user", "content": "yes"}
+    rec = recorder(tmp_path)
+    await show(rec, SYSTEM, yes)
+    await show(rec, dict(SYSTEM), dict(yes), {"role": "user", "content": "yes"})  # the old yes, then a new one
+    await rec.finish()
+    assert [e.text for e in RecordingSource().load(rec.folder).events] == ["yes", "yes"]
+
+
+async def test_a_failed_tool_with_words_of_its_own_is_known_by_its_result_frame(tmp_path):
+    """Only the result frame says the handler raised when the text in the context is not Pipecat's usual one."""
+    from pipecat.frames.frames import FunctionCallResultFrame
+
+    rec = recorder(tmp_path)
+    call = {"role": "assistant", "tool_calls": [CALLS["tool_calls"][0]]}
+    await show(rec, SYSTEM, USER, call)
+    await rec.on_push_frame(pushed(FunctionCallResultFrame("check_availability", "c1", {}, "Sorry.", error="Timeout")))
+    await show(rec, SYSTEM, USER, call, {"role": "tool", "tool_call_id": "c1", "content": '"Sorry."'})
+    await rec.finish()
+    [result] = [e for e in RecordingSource().load(rec.folder).events if e.type == "tool_result"]
+    assert result.ok is False

@@ -4,7 +4,8 @@
 observer: it sees every frame without being in the pipeline, so it cannot hold a frame up or break the call. It writes
 the recording folder the LiveKit recorder writes (format "voiceregress 1"); the folder reader moves from the LiveKit
 adapter to `adapters/folder.py`, shared, and names the framework from `recording.json`. The transcript driver runs the
-agent's own model service once, in a two-processor pipeline, with the tool-running method replaced on that copy.
+agent's own model service once, in a three-processor pipeline (errors, the model, its reply), with the methods that
+run tools replaced on that copy (`run_function_calls`, `_run_function_call`, and in Pipecat 1.19 the extensions' path).
 **Spec:** `specs/005-pipecat/spec.md`. **Constitution check:** passes. II: Pipecat stays in `adapters/pipecat`;
 FR-001 is checked by `git diff`. VII: the example's calls are made up; no real audio.
 
@@ -14,7 +15,7 @@ FR-001 is checked by `git diff`. VII: the example's calls are made up; no real a
 | --- | --- |
 | `adapters/folder.py` | `RecordingSource` (moved; `adapters/livekit/recording.py` re-exports it), `Recording.framework` (default `livekit`) |
 | `adapters/pipecat/recorder.py` | `CallRecorder(folder, *, agent_name, agent_inputs, agent_version)`: a `BaseObserver`; `on_push_frame` writes new context messages (as items) and caller audio; `finish()` |
-| `adapters/pipecat/transcript.py` | `TranscriptDriver`: target returns `ReplayAgent(llm, context)`; history and caller lines become the context's messages; one `LLMContextFrame`; text until `LLMFullResponseEndFrame`; tool calls from `run_function_calls`, which never runs them |
+| `adapters/pipecat/transcript.py` | `TranscriptDriver`: target returns `ReplayAgent(llm, context)`; history and caller lines become the context's messages; one `LLMContextFrame`; text until `LLMFullResponseEndFrame`; tool calls from `run_function_calls` and `_run_function_call` (the last step of every path to a tool), which never run them |
 | `cli/config.py`, `cli/main.py` | `driver: livekit \| pipecat`; `build_driver` picks the adapter |
 | `examples/clinic/` | a clinic booking agent on Pipecat and Gemini (`agent.py`), a scripted caller (`call.py`) that records a call, `voiceregress.yaml` |
 | `docs/new-agent.md` | the guide |
