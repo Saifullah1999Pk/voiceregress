@@ -399,3 +399,196 @@ def test_agent_inputs_that_are_not_plain_json_are_written_as_text(tmp_path):
     folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", agent_inputs=inputs, audio=False))
     assert folder is not None
     assert RecordingSource().load(folder).agent_inputs == {"menu": "menu.yaml", "at": "2026-12-24 09:30:00"}
+
+
+@pytest.mark.parametrize("room", ["../../elsewhere/_x", "---", "a b/c"])
+def test_any_room_name_gives_a_folder_inside_the_one_given_named_as_its_call(tmp_path, room):
+    session = FakeSession()
+    job = FakeJob(session)
+    job.room.name = room
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    assert folder.parent == tmp_path
+    assert RecordingSource().load(folder).call_id == folder.name  # a valid call id
+
+
+def test_a_second_call_in_the_same_second_gets_its_own_folder(tmp_path, monkeypatch):
+    import voiceregress.adapters.folder_writer as writer
+
+    class Frozen(writer.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return writer.datetime(2026, 12, 24, 9, 30, tzinfo=tz)
+
+    monkeypatch.setattr(writer, "datetime", Frozen)
+    first, second = a_call(tmp_path)[2], a_call(tmp_path)[2]
+    assert (first.name, second.name) == ("order-room-20261224-093000", "order-room-20261224-093000-2")
+
+
+def test_recording_json_is_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
+    import voiceregress.adapters.folder_writer as writer
+
+    session, _, folder = a_call(tmp_path)
+    before = (folder / "recording.json").read_text(encoding="utf-8")
+
+    def fails(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(writer.os, "replace", fails)
+    session.emit("conversation_item_added", object())  # an error to write down: the write fails, the call goes on
+    assert (folder / "recording.json").read_text(encoding="utf-8") == before
+
+
+def test_a_long_error_is_cut(tmp_path):
+    session, _, folder = a_call(tmp_path)
+
+    class Unreadable:
+        @property
+        def item(self):
+            raise RuntimeError("x" * 1000)
+
+    session.emit("conversation_item_added", Unreadable())
+    [error] = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert len(error) == 300
+
+
+class ClosingFails(StartedRecorderIO):
+    async def aclose(self):
+        raise OSError("encoder gone")
+
+
+def test_an_error_closing_the_audio_never_reaches_the_call(tmp_path):
+    session = FakeSession()
+    session.input.audio, session.output.audio = "mic", "speaker"
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", _recorder_io=ClosingFails))
+    job.end()
+    assert any("closing the audio" in g and "encoder gone" in g for g in RecordingSource().load(folder).gaps)
+
+
+def test_audio_that_cannot_be_put_back_never_reaches_the_call(tmp_path):
+    class Locked:
+        def __init__(self):
+            self.__dict__["audio"] = "mic"
+
+        def __setattr__(self, name, value):
+            raise RuntimeError("locked")
+
+    session = FakeSession()
+    session.input, session.output.audio = Locked(), "speaker"
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", _recorder_io=StartedRecorderIO))
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert [e.split(":")[0] for e in errors] == ["starting the audio", "putting the call's audio back"]
+
+
+def test_a_session_with_audio_one_way_only_is_left_alone(tmp_path):
+    session = FakeSession()
+    session.input.audio = "mic"  # no output: wrapping it would make every reply wait
+    asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", _recorder_io=StartedRecorderIO))
+    assert (session.input.audio, session.output.audio) == ("mic", None)
+
+
+def test_errors_attaching_to_the_session_or_the_job_never_reach_the_call(tmp_path):
+    class Refuses(FakeSession):
+        def on(self, name, handler):
+            if name == "conversation_item_added":
+                raise ValueError(f"no event {name}")
+            super().on(name, handler)
+
+    session = Refuses()
+    job = FakeJob(session)
+    job.add_shutdown_callback = lambda callback: (_ for _ in ()).throw(RuntimeError("job is over"))
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    session.say("user", "Hello?")
+    session.tool("c1", "confirm", "{}", '{"ok": true}')  # the other handlers were still attached
+    call = RecordingSource().load(folder)
+    assert [e.type for e in call.events] == ["turn", "tool_call", "tool_result"]
+    assert any("conversation_item_added" in g for g in call.gaps)
+    assert any("registering the end of the call" in g for g in call.gaps)
+
+
+def late_result(session):
+    """A tool's late result, put in the history with no event, as LiveKit does."""
+    late = llm.FunctionCall(call_id="c1_final", name="confirm", arguments="{}")
+    session.history.items += [
+        late,
+        llm.FunctionCallOutput(call_id="c1_final", name="confirm", output="ok", is_error=False),
+    ]
+
+
+@pytest.mark.parametrize("then", ["a line", "a tool batch", "the end of the call"])
+def test_items_added_with_no_event_are_written_at_the_next_event(tmp_path, then):
+    session, job, folder = a_call(tmp_path)
+    late_result(session)
+    if then == "a line":
+        session.say("assistant", "Done.")
+    elif then == "a tool batch":
+        session.tool("c2", "note", "{}", "done")
+    else:
+        job.end()
+    lines = lines_of(folder)
+    assert [line.get("call_id") for line in lines].count("c1_final") == 2
+    if then != "the end of the call":  # in the history's order: a clock may give them the same time
+        assert [line.get("call_id") or line["content"][0] for line in lines][4:] == [
+            "c1_final",
+            "c1_final",
+            "Done." if then == "a line" else "c2",
+            *([] if then == "a line" else ["c2"]),
+        ]
+
+
+def test_each_item_is_written_once(tmp_path):
+    _, job, folder = a_call(tmp_path)
+    job.end()
+    ids = [line["id"] for line in lines_of(folder)]
+    assert len(ids) == len(set(ids)) == 4
+
+
+def test_what_was_said_before_the_recorder_started_is_on_disk_at_once(tmp_path):
+    session = FakeSession()
+    session.say("user", "Hello?")
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", audio=False))
+    assert [line.get("content") for line in lines_of(folder)] == [["Hello?"]]  # before any event
+
+
+def test_a_tool_batch_is_written_from_its_event(tmp_path):
+    session, _, folder = a_call(tmp_path)
+    call = llm.FunctionCall(call_id="c2", name="note", arguments="{}")
+    out = llm.FunctionCallOutput(call_id="c2", name="note", output="done", is_error=False)
+    session.emit(
+        "function_tools_executed", type("Ev", (), {"function_calls": [call], "function_call_outputs": [out]})()
+    )
+    assert [line.get("type") for line in lines_of(folder) if line.get("call_id") == "c2"] == [
+        "function_call",
+        "function_call_output",
+    ]
+
+
+def test_events_and_files_the_recorder_cannot_use_never_reach_the_call(tmp_path):
+    session, job, folder = a_call(tmp_path)
+    session.emit("function_tools_executed", object())  # no calls, no outputs
+    (folder / "events.jsonl").unlink()
+    (folder / "events.jsonl").mkdir()  # the next write fails
+    session.say("assistant", "Still here.")
+    job.end()
+    errors = json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"]
+    assert {e.split(":")[0] for e in errors} >= {"writing tool calls", "writing a conversation item"}
+
+
+def test_a_history_that_cannot_be_read_never_reaches_the_call(tmp_path):
+    class NoHistory(FakeSession):
+        @property
+        def history(self):
+            raise RuntimeError("closed")
+
+        @history.setter
+        def history(self, value):
+            pass
+
+    session = NoHistory()
+    job = FakeJob(session)
+    folder = asyncio.run(record(job, session, tmp_path, agent_name="a", audio=False))
+    session.emit("conversation_item_added", type("Ev", (), {"item": llm.ChatMessage(role="user", content=["Hi."])})())
+    job.end()
+    call = RecordingSource().load(folder)
+    assert [e.text for e in call.events] == ["Hi."]
+    assert any("reading the session's history" in g for g in call.gaps)

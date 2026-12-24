@@ -10,8 +10,8 @@ repository) is met by writing recordings only where the user says.
 
 | File | Written | Holds |
 | --- | --- | --- |
-| `recording.json` | at the start, again at the end | recorder version, agent name and version, agent inputs, start time, `finished`, `errors` |
-| `events.jsonl` | as the call goes | each conversation item and tool batch, one JSON line each, flushed |
+| `recording.json` | at the start, when the audio starts, on each error, at the end (each time whole) | recorder version, framework, agent name and version, agent inputs, start time, the audio's start, `finished`, `errors` |
+| `events.jsonl` | as the call goes | each conversation item and tool batch, one JSON line each; what LiveKit adds to the history with no event, at the next event |
 | `session_report.json` | at the end | LiveKit's `SessionReport.to_dict()` |
 | `audio.ogg` | during the call | Ogg Opus, 48 kHz, channel 0 the caller, channel 1 the agent (LiveKit's `RecorderIO`) |
 
@@ -21,7 +21,8 @@ repository) is met by writing recordings only where the user says.
 | --- | --- |
 | `schema/calls.py` | `TurnEvent.interrupted: bool \| None`, `AudioRef.track: int \| None` |
 | `regression/modes.py` | `replay_modes(call) -> dict[mode, str \| None]` (None: possible; text: why not) |
-| `adapters/livekit/recording.py` | `RecordingSource.load(folder) -> CallRecord` (no LiveKit import) |
+| `adapters/folder.py` | `RecordingSource.load(folder) -> CallRecord` (no framework import; `adapters/livekit/recording.py` re-exports it, Milestone 5 shared it with Pipecat) |
+| `adapters/folder_writer.py` | `FolderWriter`, `new_folder`, `write_json`: writing a folder, for both recorders (Milestone 5; the LiveKit recorder uses it since the re-check) |
 | `adapters/livekit/recorder.py` | `record(ctx, session, folder, *, agent_name, agent_inputs, agent_version, audio=True)` |
 | `cli/main.py` | `import` takes a recording folder; `import` and `check` print replay modes |
 

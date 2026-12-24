@@ -89,7 +89,7 @@ def test_a_recording_becomes_a_call_record(folder):
     ]
     assert call.events[0].offset_ms == 2500
     assert call.events[1].interrupted is True
-    assert call.ended_at.timestamp() == pytest.approx(T0 + 9)
+    assert call.ended_at.timestamp() == pytest.approx(T0 + 9, abs=0.001)  # the report's time
     assert call.gaps == []
 
 
@@ -261,7 +261,9 @@ def test_a_tool_result_without_its_call_is_listed(folder):
 def test_a_change_of_instructions_during_the_call_is_listed(folder):
     first = item("agent_config_update", 1, instructions="You order food.", tools_added=["confirm"])
     later = item("agent_config_update", 5.5, instructions="Ask for the total.")
-    assert RecordingSource().load(folder(events=[first, *ITEMS])).gaps == []  # every call starts with one
+    assert RecordingSource().load(folder(events=[first, *ITEMS], report=False)).gaps == [  # every call starts with one
+        "no session report: built from what was written during the call"
+    ]
     for report in (True, False):
         path = folder(events=[first, *ITEMS[:5], later, *ITEMS[5:]], report=report)
         if report:
@@ -282,3 +284,61 @@ def test_audio_that_was_started_but_is_not_there_is_listed(folder, damage):
     call = RecordingSource().load(path)
     assert call.audio == []
     assert any("audio" in g and damage in g for g in call.gaps)
+
+
+def test_without_the_report_the_call_ends_at_its_last_item(folder):
+    call = RecordingSource().load(folder(report=False))
+    assert call.ended_at.timestamp() == pytest.approx(T0 + 8, abs=0.001)
+
+
+def test_items_written_out_of_order_are_put_in_order(folder):
+    call = RecordingSource().load(folder(report=False, events=ITEMS[::-1]))
+    assert [e.offset_ms for e in call.events] == sorted(e.offset_ms for e in call.events)
+    assert call.events[0].text == "Bundu Khan, hello."
+
+
+def test_a_line_that_was_not_cut_off_says_nothing_about_it(folder):
+    """``interrupted: false`` is left out, so the hashes of tests drafted before the field existed stay the same."""
+    assert RecordingSource().load(folder()).events[0].interrupted is None
+
+
+@pytest.mark.parametrize(
+    ("output", "ok"), [('{"success": false}', False), ('{"ok": true}', True), ('["ok", false]', True), ("", True)]
+)
+def test_what_a_tool_answered_decides_whether_it_failed(folder, output, ok):
+    events = [
+        *ITEMS[:3],
+        item("function_call", 4, call_id="c1", name="confirm", arguments="{}"),
+        item("function_call_output", 4.2, call_id="c1", name="confirm", output=output, is_error=False),
+    ]
+    [result] = [
+        e for e in RecordingSource().load(folder(report=False, events=events)).events if e.type == "tool_result"
+    ]
+    assert result.ok is ok
+
+
+def test_arguments_that_are_json_but_not_an_object_are_invalid(folder):
+    events = [*ITEMS[:3], item("function_call", 4, call_id="c1", name="confirm", arguments="[1750]")]
+    [call] = [e for e in RecordingSource().load(folder(report=False, events=events)).events if e.type == "tool_call"]
+    assert call.arguments == {"invalid_json": "[1750]"}
+
+
+def test_audio_without_its_start_time_is_not_referenced(folder):
+    path = folder(audio_started_at=None)
+    assert (path / "audio.ogg").exists()
+    assert RecordingSource().load(path).audio == []
+
+
+def test_a_report_whose_items_are_not_a_list_is_not_used(folder):
+    path = folder()
+    (path / "session_report.json").write_text(json.dumps({"chat_history": {"items": 5}}), encoding="utf-8")
+    call = RecordingSource().load(path)
+    assert len(call.events) == len(RecordingSource().load(folder()).events)
+    assert any("session report could not be read" in g for g in call.gaps)
+
+
+def test_an_item_written_twice_counts_as_written_last(folder):
+    """The recorder may write an item it finds in the history before LiveKit's event gives it in full."""
+    early = say("assistant", "I'd like to order.", 3)
+    call = RecordingSource().load(folder(report=False, events=[*ITEMS[:2], early, *ITEMS[2:]]))
+    assert [e.interrupted for e in call.events if isinstance(e, TurnEvent)][:2] == [None, True]
