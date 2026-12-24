@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-first-failure`
 **Created**: 2026-12-21
-**Status**: Accepted (scope from the engineering plan reviewed with the project's mentor)
+**Status**: Done, released in 0.1.0 (scope from the engineering plan reviewed with the project's mentor). SC-001 to SC-006 met (research.md)
 **Input**: Milestones 0 and 1 of the engineering plan: import a real failed call, identify the problem, convert it
 into an approved test, and run that test on its own.
 

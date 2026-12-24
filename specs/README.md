@@ -1,7 +1,7 @@
 # How voiceregress was built, in order
 
 Each milestone was built with Spec Kit: `spec.md` (what and why), `plan.md` (how), `tasks.md` (the steps, each
-ticked when done) and `research.md` (what was measured). Read them top to bottom; each one builds on the one before.
+ticked when done) and `research.md` (what was measured, including what did not work). Read them top to bottom; each one builds on the one before.
 Decisions that outlive a milestone are in [`docs/decisions/`](../docs/decisions/).
 
 | # | Milestone | What it added | Proof (in its `research.md`) | Release |
@@ -9,9 +9,9 @@ Decisions that outlive a milestone are in [`docs/decisions/`](../docs/decisions/
 | 0-1 | [One real failure, end to end](001-first-failure/) | The schema, the call store, `import` / `check` / `draft` / `verify` / `approve` / `run`, transcript replay on LiveKit | A made-up delivery time on a real call: 17 of 20 replays failed before the fix, 20 of 20 passed after | 0.1.0 |
 | 2 | [A core others can trust](002-trusted-core/) | Four kinds of rule, redaction on import, exit codes that tell a failure from an outage | A second failure (address before confirming): 40 of 40 failed before, 40 of 40 passed after; no false alarms on 224 saved calls | 0.1.0 |
 | 3 | [Recording from LiveKit](003-livekit-recorder/) | A recorder that never breaks a call, and an importer for its folders | Two live calls with a scripted caller: one recorded in full, one with the recorder broken mid-call (the call went on; the record says it is incomplete) | 0.1.0 (proof 0.2.0) |
-| 4 | [Original-audio replay](004-audio-replay/) | Audio tests: the caller's own audio through the agent's recogniser | Deepgram heard "tikka" as "pickup" in 10 of 10 replays; local Whisper heard it right in 10 of 10 | 0.1.0 |
+| 4 | [Original-audio replay](004-audio-replay/) | Audio tests: the caller's own audio through the agent's recogniser | Deepgram heard "tikka" as "pickup" in 10 of 10 replays; local Whisper heard it right in 10 of 10. The planned clip no longer reproduced, so another was used | 0.1.0 |
 | 5 | [Pipecat, and a second agent](005-pipecat/) | Pipecat driver and recorder; a made-up clinic agent | The clinic's failure: 0 of 10 passed unfixed, 10 of 10 after the fix; the core did not change | 0.1.0 |
-| 6 | [A later step of a reply](006-later-step/) | Tests that start after the agent's tool calls (`already_done`) | 20 of 163 findings on 224 calls were refused before, 0 now | 0.2.0 |
+| 6 | [A later step of a reply](006-later-step/) | Tests that start after the agent's tool calls (`already_done`) | 20 of 163 findings on 224 calls were refused before, 0 now. Not met: the two real failures tried did not come back in replay (Milestone 7 found why) | 0.2.0 |
 | 7 | [Messages the agent's own code adds](007-code-notes/) | Notes; Gemini's thought signatures recorded and sent back ([ADR-10](../docs/decisions/ADR-10-notes.md)) | A recorded failure came back in 10 of 10 replays with the signatures, 0 of 10 without | 0.2.0 |
 | 8 | [Original-audio replay on Pipecat](008-pipecat-audio/) | Audio tests on a Pipecat agent's own recogniser | Two real audio tests: Whisper "small" heard both 10 of 10, "base" misheard both 10 of 10 | 0.2.0 |
 

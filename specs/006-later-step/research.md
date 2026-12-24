@@ -82,3 +82,12 @@ This is the Milestone 1 lesson again (a record's gaps decide whether a failure r
   used to drop them silently. A test cannot hold them yet.
 - A proof needs a call recorded by the LiveKit recorder (Milestone 3's T005, Saif's live calls), whose items are the
   model's own context.
+
+## Afterwards
+
+- Milestone 7 gave a test a step for those messages (notes), and found the likely reason neither failure came back:
+  Gemini 3's thought signatures, which neither report holds. Replayed with a call's own signatures, a failure came
+  back 10 of 10 times; without them 0 of 10 (`specs/007-code-notes/research.md`). These two calls were not measured
+  again: their reports cannot give the signatures back.
+- Milestone 3's live calls were made on 2026-12-23 by a script in place of a person (`specs/003-livekit-recorder/`).
+  Neither of them made a later-step failure, so SC-002 stays not met until a recorded call does.
