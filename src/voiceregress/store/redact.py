@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Annotated, Any
 
+import phonenumbers
 from pydantic import AfterValidator, ConfigDict, Field
 
 from voiceregress.schema.base import Model, Pattern, parse
@@ -49,6 +50,13 @@ def _kind(name: str) -> str:
     return name
 
 
+def _region(code: str) -> str:
+    """A country libphonenumber knows, as its two-letter code."""
+    if code.upper() not in phonenumbers.SUPPORTED_REGIONS:
+        raise ValueError(f"region {code!r} is not a known two-letter country code (such as PK or US)")
+    return code.upper()
+
+
 # What identifies the call and ties its events together. All else is read, also fields this version does not know.
 _CALL_KEEPS = {"schema_version", "call_id", "source", "started_at", "ended_at", "audio", "gaps"}
 # signature: the model's opaque state, base64; a pattern hitting it would break the replay (ADR-10). role: a note's.
@@ -61,6 +69,8 @@ class Redaction(Model):
     model_config = ConfigDict(extra="forbid")
 
     phones: bool = True
+    # The project's country: phone numbers are cut where its numbering plan says they end (Milestone 9).
+    region: Annotated[str, AfterValidator(_region)] | None = None
     patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[Pattern]] = {}
 
 

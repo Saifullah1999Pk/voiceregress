@@ -285,3 +285,17 @@ def test_a_known_hole(call_data, text, after):
 )
 def test_a_number_grouped_the_way_its_country_writes_it_is_replaced_whole(call_data, number):
     assert text_after(call_data, f"It is {number}, please.") == "It is [phone-A], please."
+
+
+# --- Milestone 9: the project's country (redact.region)
+
+
+@pytest.mark.parametrize(("given", "kept"), [("PK", "PK"), ("pk", "PK"), ("US", "US"), (None, None)])
+def test_a_region_is_a_known_country_code(given, kept):
+    assert parse(Redaction, {"region": given} if given else {}).region == kept
+
+
+@pytest.mark.parametrize("given", ["XX", "Pakistan", "", "P1"])
+def test_an_unknown_region_is_refused_when_the_configuration_is_read(given):
+    with pytest.raises(SchemaError, match="region"):
+        parse(Redaction, {"region": given})
