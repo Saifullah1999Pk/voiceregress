@@ -55,6 +55,7 @@ _RUN = re.compile(rf"(?<![\w.,:])(?<!\w-){_GROUP}(?:[\s,.()-]{{1,3}}\(?{_GROUP}\
 _ONE_GROUP = re.compile(_GROUP, re.IGNORECASE)
 _GOES_ON = re.compile(r"[.,:]\d")  # a decimal, a thousands group or a time goes on here: no number ends here
 _LONGEST = 17  # digits in the longest number with its country code and an international prefix
+_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
 _A_NUMBER = 4  # past the patterns' match, a valid number goes on by a number's worth of digits, not by a quantity
 _MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is left to 0.2.0's patterns
 
@@ -140,11 +141,13 @@ def _run_parts(
             match = next((m for m in before if m.start() <= a < m.end()), None)
             if match is None or "+" in plain[a + 1 : b]:
                 continue
-            since = max([match.start(), *(end for _, end in kept if match.start() <= end <= a)])
+            after_one = [end for _, end in kept if match.start() <= end <= a]
+            since = max([match.start(), *after_one])
             beyond = _beyond(plain, a, b, before)
-            # It starts where the match starts or another number ends, and runs on past the patterns only by a
-            # number's worth of digits.
-            if not _digits_all(plain[since:a]) and (beyond == 0 or beyond >= _A_NUMBER):
+            # It starts where the match starts or another number ends. Only the second of two numbers runs on past
+            # the patterns, and only by a number's worth of digits; a date is never a number (the third review).
+            runs_on = beyond == 0 or (after_one and since == max(after_one) and beyond >= _A_NUMBER)
+            if not _digits_all(plain[since:a]) and runs_on and not _DATE.search(plain[a:b]):
                 kept.append((a, b))
         return kept
     if len(parts) != 1 or parts[0] != (0, len(groups) - 1) or "," in plain[start:end]:
@@ -268,8 +271,15 @@ class _Labels:
                 mine.append(before[n + len(mine)])
             parts += _run_parts(plain, run.start(), run.end(), mine, self._region)
         out, done = [], 0
+        parts.sort()
+        k = 0
         for start, end in _merged([m.span() for m in before] + parts):
-            inside = sorted(p for p in parts if start <= p[0] and p[1] <= end)
+            while k < len(parts) and parts[k][0] < start:
+                k += 1
+            inside = []
+            while k < len(parts) and parts[k][1] <= end:
+                inside.append(parts[k])
+                k += 1
             edges = [start, *(x for p in inside for x in p), end]
             joins = [plain[edges[k] : edges[k + 1]] for k in range(0, len(edges), 2)]
             if not inside or any(_ONE_GROUP.search(join) for join in joins):

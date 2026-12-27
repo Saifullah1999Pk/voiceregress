@@ -11,5 +11,5 @@ Each task: write the tests, see them fail, write the code, see everything pass, 
 - [x] T004 `KNOWN_HOLES` as passing tests with their region; the list of times stays replaced on purpose (SC-001)
 - [x] T005 Measure on order-agent's saved texts, region PK and none: every difference from 0.2.0's output listed and
   checked by hand in `research.md`; speed (SC-003)
-- [ ] T006 README "Personal data"; `git diff` of schema/evaluation/regression empty (SC-004); independent review;
+- [x] T006 README "Personal data"; `git diff` of schema/evaluation/regression empty (SC-004); independent review;
   fixes; PR

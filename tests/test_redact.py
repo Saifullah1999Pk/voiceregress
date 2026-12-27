@@ -615,3 +615,24 @@ def test_a_number_starts_where_the_patterns_match_starts_or_another_number_ends(
     """A valid "number" from the middle of a match ("5678 2026 12") is no number of the call (the second review's
     sweep of every country's example numbers). ``after`` is 0.2.0's output."""
     assert text_after(call_data, text, region=region) == after
+
+
+# --- The third review (2026-12-28): a number ran on past the patterns into a 4-digit amount, a year or a date
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("+43664123456 1500 rupees", None, "[phone-A] 1500 rupees"),
+        ("+49 30 3653784, 2026-03-24 ok", None, "[phone-A], 2026-03-24 ok"),
+        ("Ich bin 030 12345678, 1500 Euro", "DE", "Ich bin [phone-A], 1500 Euro"),
+    ],
+)
+def test_only_the_second_of_two_numbers_runs_on_past_the_patterns(call_data, text, region, after):
+    """``after`` is 0.2.0's output: a number that starts where the patterns' match starts ends inside it."""
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize("text", ["030 6598092. 2026-09-08 ok", "+49 30 1234567 2026-12-18"])
+def test_a_date_is_never_a_number(call_data, text):
+    assert text_after(call_data, text, region="DE") == text_after(call_data, text)

@@ -14,10 +14,11 @@ Decisions that outlive a milestone are in [`docs/decisions/`](../docs/decisions/
 | 6 | [A later step of a reply](006-later-step/) | Tests that start after the agent's tool calls (`already_done`) | 20 of 163 findings on 224 calls were refused before, 0 now. Not met: the two real failures tried did not come back in replay (Milestone 7 found why) | 0.2.0 |
 | 7 | [Messages the agent's own code adds](007-code-notes/) | Notes; Gemini's thought signatures recorded and sent back ([ADR-10](../docs/decisions/ADR-10-notes.md)) | A recorded failure came back in 10 of 10 replays with the signatures, 0 of 10 without | 0.2.0 |
 | 8 | [Original-audio replay on Pipecat](008-pipecat-audio/) | Audio tests on a Pipecat agent's own recogniser | Two real audio tests: Whisper "small" heard both 10 of 10, "base" misheard both 10 of 10 | 0.2.0 |
+| 9 | [Redaction v2](009-redaction-v2/) | `redact.region`: a country's numbering plan finds phone numbers the patterns cut short or missed, and only ever adds to what is replaced | Two numbers in a row get two labels, "415 555 0132" is seen in US; three reviews' sweeps (up to 72,510 texts in eight countries): no digit 0.2.0 removed is left; order-agent's texts unchanged | not released |
 
 Milestones 0-5 are the engineering plan's; 6-8 came from what the proofs showed: 6 because `draft` refused real
-failures, 7 because 6's failures did not come back in replay, 8 because audio tests ran only on LiveKit.
+failures, 7 because 6's failures did not come back in replay, 8 because audio tests ran only on LiveKit, 9 to close Milestone 2's redaction holes.
 
 ## Next
 
-Not started. A new milestone begins as `009-...` here, with its spec before any code.
+Not started. A new milestone begins as `010-...` here, with its spec before any code.

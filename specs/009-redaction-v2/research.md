@@ -90,3 +90,23 @@ After it (the reviewer's own scripts, adapted to the new internals):
 
 On order-agent's 15,642 texts: no region and PK both identical to 0.2.0 (the "3,000,000,000" gain of the first build is
 gone: it is not written as Pakistan writes its numbers).
+
+## The third review (2026-12-28)
+
+It checked the no-leak claim without using the new code (mapping each output back onto its input around the labels):
+72,510 texts in eight countries (None, PK, US, GB, IN, DE, AT, IT), including 30,000 random strings of digits,
+separators, digit words and non-Latin digits: no character 0.2.0 replaced is left. Verdict "with fixes":
+
+- A number that starts where 0.2.0's match starts ran on past it into a 4-digit amount, a year or a date, also with no
+  region (`+43664123456 1500 rupees` lost the 1500; about 3% of number-then-amount texts, 13% with DE). Now only the
+  second of two numbers runs on past the match (the case it exists for), and no part holding a date is a number.
+- The spec still promised amounts kept after a number (User Story 1 scenario 2, FR-002) and research said no-region
+  differences were only `+247` numbers: corrected above.
+
+After the fixes, with its independent check: 62,510 texts, regions None, PK, US, DE, AT, IT, no 0.2.0 character left,
+no alignment failure. Sweeps: random PK and US numbers in context, no-region output identical to 0.2.0 (0 of 12,000),
+newly labelled non-phone digits 33 / 0 / 6 / 1 of 6,000 (PK numbers with PK / US, US numbers with PK / US); every
+country's example numbers, no-region differences 187 (numbers written with `+` that 0.2.0 missed), newly labelled
+non-phone digits PK 3, US 3. Left as minor: a US number written with its leading 1 is not seen when 0.2.0 misses it;
+in countries whose numbers vary in length one number can get two labels; `has_phone` (the call-id warning) ignores
+the region.

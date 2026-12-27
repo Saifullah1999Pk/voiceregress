@@ -18,7 +18,10 @@ time or a date.
 1. **Given** a project whose configuration names its country, **When** a call holding "0300 1234567 0301 7654321" is
    imported, **Then** it is stored as "[phone-A] [phone-B]": no digit of either number is left.
 2. **Given** the same project, **When** a call holding "0300 0000001 150 rupees", "0300 0000001 22:00" or
-   "0300-0000001. 2026-12-18" is imported, **Then** the number is replaced and the amount, time or date after it stays.
+   "0300-0000001. 2026-12-18" is imported, **Then** the number is replaced, and the amount, time or date after it is
+   stored as 0.2.0 stored it. *Revised after the reviews (2026-12-28):* 0.2.0 takes it with the number, and giving it
+   back is what opened every leak the reviews found; these stay expected failures (replaced too much, never too
+   little).
 3. **Given** two numbers read out digit by digit back to back, **When** imported, **Then** both are replaced, apart.
 
 ### User Story 2 - A country's own way of writing a number is seen (Priority: P1)
@@ -47,9 +50,10 @@ time or a date.
 
 - **FR-001**: The configuration's `redact` section takes an optional country (a two-letter region code). Without one,
   every phone number replaced today is still replaced.
-- **FR-002**: With a country set, a run of digits found as a possible phone number is cut where its parts are valid
-  phone numbers of that country (or, with a country code, of any country), and only those parts are replaced. Text
-  between and after them (amounts, times, dates, words) is kept.
+- **FR-002**: With a country set, valid phone numbers of that country (or, with a country code, of any country) in a
+  run of digits are replaced besides what today's patterns replace, each with its own label where the stretch is
+  exactly such numbers; text the patterns did not take (amounts, times, dates, words) is kept. *Revised after the
+  reviews:* what the patterns took stays taken (FR-003).
 - **FR-003**: Privacy first (revised after two reviews, 2026-12-27): the numbering plan only ever adds to what
   today's patterns replace, and gives nothing back. Within their match a valid number starts where the match starts or
   another number ends, and runs on past it only by 4 or more digits (the second of two numbers, not a quantity). A
