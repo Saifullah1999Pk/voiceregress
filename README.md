@@ -181,17 +181,30 @@ redact:
 The same text always gets the same label. Write rules so that they match the label too (`'\[address-|House 12'`).
 `phones: false` turns the phone numbers off.
 
+Name your country, and numbers are cut where its numbering plan (Google's libphonenumber, offline) says they end:
+
+```yaml
+redact:
+  region: PK
+```
+
+Then two numbers in a row become `[phone-A] [phone-B]`, a price, time or date right after a number stays
+(`0300 0000001 150 rupees` gives `[phone-A] 150 rupees`), and numbers written the way the country writes them are
+seen (`415 555 0132` with `US`). Without a region only numbers written with their country code (`+92`, `0092`) are
+cut this way; the rest is as before.
+
 A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
 pattern would break them. `from_tools: true` on `argument_said` counts a number from a tool's result or from a note of
 your agent's code.
 
 It is a net with holes. A number split over two lines, an address the recogniser misheard, names, and the audio itself
 are not caught. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
-what a test compares. Two phone numbers right next to each other can leave the end of the second in the text ("0300
-1234567 0301 7654321" gives "[phone-A] 7654321"); a short number right after one can go with it ("0300 1234567 150
-rupees"); some writings are not seen at all ("415 555 0132"), and a list of times or prices can be taken for a phone
-number. A string of ten spoken digits can be taken for a phone number. `import` prints what it replaced: read it, and
-read a call before you publish a test made from it.
+what a test compares. Without a `region`, two phone numbers right next to each other can leave the end of the second
+in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), a short number right after one can go with it,
+and some writings are not seen at all ("415 555 0132"). With one, a number of another country written without its
+country code is judged by the old patterns. Either way a list of times or prices, or a string of ten spoken digits,
+can be taken for a phone number: a doubt is replaced. `import` prints what it replaced: read it, and read a call
+before you publish a test made from it.
 
 ## What it does not do yet
 

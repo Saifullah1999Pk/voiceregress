@@ -362,3 +362,36 @@ def test_a_long_run_of_digits_is_cut_quickly(call_data):
     started = time.perf_counter()
     text_after(call_data, " ".join(["0300 1234567"] * 300 + ["1"] * 500), region="PK")
     assert time.perf_counter() - started < 5
+
+
+# Measured on order-agent's saved texts (T005): ids lost digits, and a number read with zeros to spare left some.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "15809ba8-5765-5086-93e0-d39e169e203b",
+        "7fde7cee-e94d-4b37-b9c6-538894303b3a",
+        "cebae1f0-6ecf-5642-8002-2d48b87b068b",
+        "House 12, Street 4, F7 slash 2",
+    ],
+)
+def test_with_a_country_ids_and_addresses_keep_their_digits(call_data, text):
+    assert text_after(call_data, text, region="PK") == text
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "zero three zero zero zero zero zero zero zero zero zero zero zero zero",
+        "zero three zero zero zero zero zero zero zero zero zero zero zero zero zero",
+        "0 3 0 0 1 2 3 4 5 6 7 8 9",
+    ],
+)
+def test_digits_read_one_by_one_next_to_a_number_go_with_it(call_data, spoken):
+    assert text_after(call_data, f"My number is {spoken} thanks", region="PK") == "My number is [phone-A] thanks"
+
+
+def test_a_number_written_like_an_amount_is_seen_with_a_country(call_data):
+    """'3,000,000,000': a recogniser's way of writing 300 0000000; 0.2.0 left it in the text."""
+    assert (
+        text_after(call_data, "My callback number is 3,000,000,000.", region="PK") == "My callback number is [phone-A]."
+    )

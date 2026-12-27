@@ -50,8 +50,9 @@ _SAME_NUMBER = 10  # +92 300 1234567 and 0300 1234567 are one number: compare th
 
 # A run: digit groups (figures, or digits spoken one by one) joined as a number is written. Not the tail of an amount,
 # a time or a date ("2.45", "22:00"): those join with no space, and a cut never falls there.
-_GROUP = rf"(?:\+|\b)(?:\d+|(?:(?:double|triple)\s)?(?:{'|'.join(_WORDS)})\b)"
-_RUN = re.compile(rf"(?<![\d.,:]){_GROUP}(?:[\s,.()-]{{1,3}}\(?{_GROUP}\)?)*", re.IGNORECASE)
+# Not part of a word or an id either ("93e0", "f7", "b9c6-5388").
+_GROUP = rf"(?:\+|\b)(?:\d+(?!\w)|(?:(?:double|triple)\s)?(?:{'|'.join(_WORDS)})\b)"
+_RUN = re.compile(rf"(?<![\w.,:])(?<!\w-){_GROUP}(?:[\s,.()-]{{1,3}}\(?{_GROUP}\)?)*", re.IGNORECASE)
 _ONE_GROUP = re.compile(_GROUP, re.IGNORECASE)
 _LONGEST = 17  # digits in the longest number with its country code and an international prefix
 
@@ -73,6 +74,8 @@ def _cuts(plain: str, start: int, end: int, region: str | None) -> list[tuple[in
     """In the run ``plain[start:end]``, the parts that are valid numbers: the cut covering the most digits, then the
     one with fewer parts, then the earliest. A cut falls only where the groups are apart (a space, dash or bracket)."""
     groups = [(m.start(), m.end(), len(_digits_all(m[0]))) for m in _ONE_GROUP.finditer(plain, start, end)]
+    # A digit read on its own, as a word or a figure: next to a number it is part of how the number was read.
+    loose = [count == 1 or not plain[a].isdigit() for a, _, count in groups]
 
     def apart(i: int) -> bool:  # may a part end after group i?
         return i == len(groups) - 1 or bool(re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]))
@@ -100,7 +103,25 @@ def _cuts(plain: str, start: int, end: int, region: str | None) -> list[tuple[in
             if apart(j) and _valid(plain[groups[i][0] : groups[j][1]], region):
                 first = groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "(")  # "(415) 555-2671" whole
                 offer(j + 1, (here[0] + size, here[1] - 1, (*here[2], (first, groups[j][1]))))
-    return list(best[-1][2]) if best[-1] else []
+    parts = list(best[-1][2]) if best[-1] else []
+    inside = [[i for i, (a, b, _) in enumerate(groups) if first <= a and b <= last] for first, last in parts]
+    taken = {i for groups_in in inside for i in groups_in}
+    return [
+        _with_loose_digits(part, groups, loose, taken, groups_in) for part, groups_in in zip(parts, inside, strict=True)
+    ]
+
+
+def _with_loose_digits(
+    part: tuple[int, int], groups: list[tuple[int, int, int]], loose: list[bool], taken: set[int], inside: list[int]
+) -> tuple[int, int]:
+    """The part, with the digits read one by one right before and after it (a number read with a zero to spare),
+    up to another part: privacy first, they are not left in the text (T005)."""
+    first, last = inside[0], inside[-1]
+    while first > 0 and loose[first - 1] and first - 1 not in taken:
+        first -= 1
+    while last < len(groups) - 1 and loose[last + 1] and last + 1 not in taken:
+        last += 1
+    return min(part[0], groups[first][0]), max(part[1], groups[last][1])
 
 
 def _kind(name: str) -> str:
