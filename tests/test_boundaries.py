@@ -13,7 +13,14 @@ STDLIB_AND_OWN = {
     "evaluation": {"schema", "evaluation"},
     "regression": {"schema", "evaluation", "regression"},
 }
-THIRD_PARTY = {"schema": {"pydantic"}, "store": {"yaml", "pydantic"}, "evaluation": {"pydantic"}, "regression": set()}
+# Changed (reason): Milestone 9 (2026-12-27) lets redaction check a cut against a country's numbering plan; phonenumbers
+# is data and plain code, not a voice framework, an LLM SDK or an agent (constitution II).
+THIRD_PARTY = {
+    "schema": {"pydantic"},
+    "store": {"yaml", "pydantic", "phonenumbers"},
+    "evaluation": {"pydantic"},
+    "regression": set(),
+}
 
 
 def imports(source: str) -> set[str]:

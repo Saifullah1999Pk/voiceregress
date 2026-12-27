@@ -181,17 +181,32 @@ redact:
 The same text always gets the same label. Write rules so that they match the label too (`'\[address-|House 12'`).
 `phones: false` turns the phone numbers off.
 
+Name your country, and numbers are cut where its numbering plan (Google's libphonenumber, offline) says they end:
+
+```yaml
+redact:
+  region: PK
+```
+
+The numbering plan only adds to what the patterns above replace; it never gives anything back. Two numbers in a row
+become `[phone-A] [phone-B]` instead of leaving the end of the second, and a number the patterns miss is seen when it
+is all of its run and written as its country writes it (`Call 415 555 0132.` with `US`). It never takes a number out
+of a longer run of digits, such as a list of amounts. Without a region only numbers written with `+` or `00` in front
+are checked this way.
+
 A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
 pattern would break them. `from_tools: true` on `argument_said` counts a number from a tool's result or from a note of
 your agent's code.
 
 It is a net with holes. A number split over two lines, an address the recogniser misheard, names, and the audio itself
 are not caught. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
-what a test compares. Two phone numbers right next to each other can leave the end of the second in the text ("0300
-1234567 0301 7654321" gives "[phone-A] 7654321"); a short number right after one can go with it ("0300 1234567 150
-rupees"); some writings are not seen at all ("415 555 0132"), and a list of times or prices can be taken for a phone
-number. A string of ten spoken digits can be taken for a phone number. `import` prints what it replaced: read it, and
-read a call before you publish a test made from it.
+what a test compares. Without a `region`, two phone numbers right next to each other can leave the end of the second
+in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen at all ("415 555
+0132"). With or without one, a short number, time or date right after a phone number can go with it ("0300 0000001
+150 rupees" gives "[phone-A] rupees"), a list of times or prices, or a string of ten spoken digits, can be taken for
+a phone number, and a short list that is exactly one valid number of the country ("77 02 04 98 06" in `US`) is: a
+doubt is replaced. `import` prints what it replaced: read it, and read a call
+before you publish a test made from it.
 
 ## What it does not do yet
 

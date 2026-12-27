@@ -3,6 +3,11 @@
 The same number always gets the same label, however it was written, so a test can still tell two numbers apart. Labels
 use letters: a digit in one would look like a number the caller had said. Where a run of digits could be amounts or a
 phone number, only shapes that phone numbers have are replaced.
+
+Patterns alone cannot tell where one number ends and the next begins (Milestone 2). With the project's country
+(``region``), a run of digit groups is cut between its written groups where the parts are valid numbers of that
+country, or of any country when written with ``+`` or ``00`` (Google's numbering plans, ``phonenumbers``); without one,
+only the latter. Digits no valid number covers are judged by the patterns, as before: a doubt is replaced.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Annotated, Any
 
+import phonenumbers
 from pydantic import AfterValidator, ConfigDict, Field
 
 from voiceregress.schema.base import Model, Pattern, parse
@@ -42,11 +48,148 @@ _PLAIN |= {
 }
 _SAME_NUMBER = 10  # +92 300 1234567 and 0300 1234567 are one number: compare the last digits
 
+# A run: digit groups (figures, or digits spoken one by one) joined as a number is written; not part of a word or an id
+# ("93e0", "f7", "b9c6-5388"), and not the tail of an amount, a time or a date ("2.45", "22:00").
+_GROUP = rf"(?:\+|\b)(?:\d+(?!\w)|(?:(?:double|triple)\s)?(?:{'|'.join(_WORDS)})\b)"
+_RUN = re.compile(rf"(?<![\w.,:])(?<!\w-){_GROUP}(?:[\s,.()-]{{1,3}}\(?{_GROUP}\)?)*", re.IGNORECASE)
+_ONE_GROUP = re.compile(_GROUP, re.IGNORECASE)
+_GOES_ON = re.compile(r"[.,:]\d")  # a decimal, a thousands group or a time goes on here: no number ends here
+_LONGEST = 17  # digits in the longest number with its country code and an international prefix
+_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
+_A_NUMBER = 4  # past the patterns' match, a valid number goes on by a number's worth of digits, not by a quantity
+_MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is left to 0.2.0's patterns
+
+Group = tuple[int, int, int, bool]  # start, end, digits, written in figures
+
+
+def _valid(part: str, region: str | None) -> bool:
+    """A valid phone number of ``region``, or of any country when written with ``+`` or ``00`` in front."""
+    written = part.lstrip("(")
+    international = written.startswith("+") or written.startswith("00")
+    if not international and region is None:
+        return False
+    digits = _digits_all(part)
+    number = "+" + (digits[2:] if written.startswith("00") else digits) if international else digits
+    try:
+        return phonenumbers.is_valid_number(phonenumbers.parse(number, None if international else region))
+    except phonenumbers.NumberParseException:
+        return False
+
+
+def _apart(plain: str, groups: list[Group], i: int) -> bool:
+    """May a number end after group ``i``: a space, a dash or a bracket follows, not a decimal, thousands or time."""
+    if i == len(groups) - 1:
+        return _GOES_ON.match(plain, groups[i][1]) is None
+    return re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]) is not None
+
+
+def _best_cut(plain: str, groups: list[Group], region: str | None) -> list[tuple[int, int]]:
+    """The parts of a run that are valid numbers, as (first group, last group): the cut covering the most digits,
+    then the one with fewer parts, then the one whose parts start earlier."""
+    Key = tuple[int, int, int]  # digits covered, -parts, -sum of the parts' starts
+    best: list[tuple[Key, int, tuple[int, int] | None] | None] = [((0, 0, 0), -1, None)] + [None] * len(groups)
+
+    def offer(i: int, key: Key, back: int, part: tuple[int, int] | None) -> None:
+        held = best[i]
+        if held is None or key > held[0]:
+            best[i] = (key, back, part)
+
+    for i in range(len(groups)):
+        here = best[i]
+        if here is None:
+            continue
+        offer(i + 1, here[0], i, None)  # group i in no part
+        if i and not _apart(plain, groups, i - 1):
+            continue
+        size = 0
+        for j in range(i, len(groups)):
+            size += groups[j][2]
+            if size > _LONGEST:
+                break
+            if _apart(plain, groups, j) and _valid(plain[groups[i][0] : groups[j][1]], region):
+                digits, parts, starts = here[0]
+                offer(j + 1, (digits + size, parts - 1, starts - groups[i][0]), i, (i, j))
+    found, at = [], len(groups)
+    while at > 0:
+        held = best[at]
+        assert held is not None
+        if held[2] is not None:
+            found.append(held[2])
+        at = held[1]
+    return found[::-1]
+
+
+def _run_parts(
+    plain: str, start: int, end: int, before: list[re.Match[str]], region: str | None
+) -> list[tuple[int, int]]:
+    """Valid numbers in the run ``plain[start:end]`` to replace besides what 0.2.0's patterns found (``before``).
+
+    They only ever add to what is replaced (the second review: every rule that let a digit go opened a leak). In a run
+    the patterns touched, a number must start inside one of their matches and have no ``+`` after its start; in one
+    they did not, only a run that is exactly one number, written as its country writes it ("415 555 0132"), is taken,
+    never a number carved out of a list."""
+    groups = [
+        (m.start(), m.end(), len(_digits_all(m[0])), m[0][-1].isdigit()) for m in _ONE_GROUP.finditer(plain, start, end)
+    ]
+    if not groups or len(groups) > _MOST_GROUPS:
+        return []
+    parts = _best_cut(plain, groups, region)
+    spans = [(groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "("), groups[j][1]) for i, j in parts]
+    if before:
+        kept: list[tuple[int, int]] = []
+        for a, b in spans:
+            match = next((m for m in before if m.start() <= a < m.end()), None)
+            if match is None or "+" in plain[a + 1 : b]:
+                continue
+            after_one = [end for _, end in kept if match.start() <= end <= a]
+            since = max([match.start(), *after_one])
+            beyond = _beyond(plain, a, b, before)
+            # It starts where the match starts or another number ends. Only the second of two numbers runs on past
+            # the patterns, and only by a number's worth of digits; a date is never a number (the third review).
+            runs_on = beyond == 0 or (after_one and since == max(after_one) and beyond >= _A_NUMBER)
+            if not _digits_all(plain[since:a]) and runs_on and not _DATE.search(plain[a:b]):
+                kept.append((a, b))
+        return kept
+    if len(parts) != 1 or parts[0] != (0, len(groups) - 1) or "," in plain[start:end]:
+        return []
+    written = plain[start:end]
+    return spans if written.lstrip("(").startswith(("+", "00")) or _as_its_country_writes(written, region) else []
+
+
+def _beyond(plain: str, a: int, b: int, before: list[re.Match[str]]) -> int:
+    """How many digits of ``plain[a:b]`` lie outside the patterns' matches."""
+    outside, at = [], a
+    for m in before:
+        if m.end() <= at or m.start() >= b:
+            continue
+        outside.append(plain[at : max(at, m.start())])
+        at = max(at, m.end())
+    outside.append(plain[at:b])
+    return sum(len(_digits_all(piece)) for piece in outside)
+
+
+def _as_its_country_writes(written: str, region: str | None) -> bool:
+    """The number's figures are those of its national format, trunk prefix included ("0300 1234567", not
+    "300 1234567"): a list of amounts in a country whose numbers start with 0 is not one."""
+    try:
+        number = phonenumbers.parse(_digits_all(written), region)
+    except phonenumbers.NumberParseException:
+        return False
+    national = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL)
+    return re.sub(r"\D", "", national) == _digits_all(written)
+
 
 def _kind(name: str) -> str:
     if set(re.split(r"[_-]", name)) & set(_WORDS):
         raise ValueError(f"{name!r} would put a number into every label")
     return name
+
+
+def _region(code: str) -> str:
+    """A country libphonenumber knows, as its two-letter code."""
+    if code.upper() not in phonenumbers.SUPPORTED_REGIONS:
+        raise ValueError(f"region {code!r} is not a known two-letter country code (such as PK or US)")
+    return code.upper()
 
 
 # What identifies the call and ties its events together. All else is read, also fields this version does not know.
@@ -61,6 +204,8 @@ class Redaction(Model):
     model_config = ConfigDict(extra="forbid")
 
     phones: bool = True
+    # The project's country: phone numbers are cut where its numbering plan says they end (Milestone 9).
+    region: Annotated[str, AfterValidator(_region)] | None = None
     patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[Pattern]] = {}
 
 
@@ -68,14 +213,18 @@ def has_phone(text: str) -> bool:
     return _PHONE.search(text.replace("_", " ").translate(_PLAIN)) is not None
 
 
-def _digits(text: str) -> str:
+def _digits_all(text: str) -> str:
     out, times = "", 1
     for repeat, part in _PART.findall(text):
         if repeat:
             times = 2 if repeat.lower() == "double" else 3
         else:
             out, times = out + _WORDS.get(part.lower(), part) * times, 1
-    return out[-_SAME_NUMBER:]
+    return out
+
+
+def _digits(text: str) -> str:
+    return _digits_all(text)[-_SAME_NUMBER:]
 
 
 def _letters(n: int) -> str:
@@ -85,6 +234,7 @@ def _letters(n: int) -> str:
 class _Labels:
     def __init__(self, settings: Redaction) -> None:
         self._phones = settings.phones
+        self._region = settings.region
         self._patterns = [(k, re.compile(p, re.IGNORECASE)) for k, ps in settings.patterns.items() for p in ps]
         self._known: dict[str, dict[str, str]] = {}
         self.count: Counter[str] = Counter()
@@ -109,11 +259,45 @@ class _Labels:
         return value  # a number stays a number: as a label it would change what a test compares
 
     def _phones_out(self, text: str) -> str:
+        plain = text.translate(_PLAIN)
+        before = list(_PHONE.finditer(plain))  # 0.2.0's patterns: everything they find is replaced
+        parts: list[tuple[int, int]] = []
+        n = 0
+        for run in _RUN.finditer(plain):
+            while n < len(before) and before[n].end() <= run.start():
+                n += 1
+            mine: list[re.Match[str]] = []
+            while n + len(mine) < len(before) and before[n + len(mine)].start() < run.end():
+                mine.append(before[n + len(mine)])
+            parts += _run_parts(plain, run.start(), run.end(), mine, self._region)
         out, done = [], 0
-        for match in _PHONE.finditer(text.translate(_PLAIN)):
-            out += [text[done : match.start()], self._label("phone", _digits(match[0]))]
-            done = match.end()
+        parts.sort()
+        k = 0
+        for start, end in _merged([m.span() for m in before] + parts):
+            while k < len(parts) and parts[k][0] < start:
+                k += 1
+            inside = []
+            while k < len(parts) and parts[k][1] <= end:
+                inside.append(parts[k])
+                k += 1
+            edges = [start, *(x for p in inside for x in p), end]
+            joins = [plain[edges[k] : edges[k + 1]] for k in range(0, len(edges), 2)]
+            if not inside or any(_ONE_GROUP.search(join) for join in joins):
+                inside = [(start, end)]  # digits no valid number holds: one label for the whole stretch, as 0.2.0
+            for a, b in inside:  # else a label for each valid number ("[phone-A] [phone-B]")
+                out += [text[done:a], self._label("phone", _digits(plain[a:b]))]
+                done = b
         return "".join([*out, text[done:]])
+
+
+def _merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if out and start < out[-1][1]:
+            out[-1] = (out[-1][0], max(end, out[-1][1]))
+        else:
+            out.append((start, end))
+    return out
 
 
 def redact(call: CallRecord, settings: Redaction | None = None) -> tuple[CallRecord, dict[str, int]]:
