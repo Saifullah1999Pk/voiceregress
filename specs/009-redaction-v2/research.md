@@ -60,3 +60,33 @@ left; 300 lists of amounts, ranges and dates: unchanged).
 On order-agent's 15,642 texts after the redesign: no region, 0 differences from 0.2.0; PK, the same 6 differences
 (the callback number, now replaced); no digit 0.2.0 replaced is left. The claim holds for these texts and the
 review's sweeps; it is not proved for every text, which is why 0.2.0's answer is the floor.
+
+## The second review, and a design that only adds (2026-12-28)
+
+The re-review ran three sweeps at character level against 0.2.0 (every country's example numbers in 12 contexts,
+39,816 texts; 12,000 random Pakistani and US numbers in six writings next to amounts, times, dates, quantities;
+15,000 random lists). The "floor" still leaked: a second number 0.2.0 matched on its own was let go as an amount
+(`Call +92 300 1234567, 0300 7654321` kept the second number, with no region), and a part could start before 0.2.0's
+match and let go the number's own tail (`559 748 461 - +1 8965469504` in US). 2,195 of the example texts leaked with
+no region.
+
+Three designs in two milestones have now shown the same thing: any rule that gives back a digit the patterns took
+opens a leak somewhere. So the plan now only adds: what is replaced is 0.2.0's matches plus valid numbers, and only
+the labels are split where the stretch is exactly valid numbers and what joins them. A leak is impossible by
+construction. Giving up: an amount, time or date 0.2.0 took with a number stays taken (three cases back to expected
+failures). To keep the additions from eating quantities and lists: in a run 0.2.0 matched, a valid number starts
+where the match starts or another number ends, has no "+" after its start, and runs on past the match only by 4 or
+more digits; in a run it did not match, the whole run must be one number written as its country writes it (trunk
+prefix included, no commas), or start with "+"/"00".
+
+After it (the reviewer's own scripts, adapted to the new internals):
+
+| Sweep | Leaks (None / PK / US) | No region vs 0.2.0 | Labelled that 0.2.0 kept (PK / US) |
+| --- | --- | --- | --- |
+| Example numbers of every country, 39,816 texts | 0 / 0 / 0 | 205 differ, all `+247` numbers 0.2.0 missed | 26 / 21 |
+| 6,000 random Pakistani numbers in context | 0 / 0 / 0 | 0 differ | 33 / 0 |
+| 6,000 random US numbers in context | 0 / 0 / 0 | 0 differ | 6 / 1 |
+| Random lists (amounts, ranges, dates, decimals) | n/a | unchanged | about 1.5%, all in lists 0.2.0 already matched in part, or US lists that are one valid number |
+
+On order-agent's 15,642 texts: no region and PK both identical to 0.2.0 (the "3,000,000,000" gain of the first build is
+gone: it is not written as Pakistan writes its numbers).

@@ -258,12 +258,24 @@ CLOSED_HOLES = [
         "[phone-A] [phone-B]",
     ),
     ("0300 0000001 (415) 555-0101", "PK", "[phone-A] [phone-B]"),
-    ("0300 0000001 150 rupees", "PK", "[phone-A] 150 rupees"),
-    ("0300 0000001 22:00", "PK", "[phone-A] 22:00"),
-    ("0300-0000001. 2026-12-18", "PK", "[phone-A]. 2026-12-18"),
     ("Call 415 555 0132.", "US", "Call [phone-A]."),
     ("Call 138 0000 0000.", "CN", "Call [phone-A]."),
 ]
+
+
+# Changed (reason): after the second review (2026-12-27) the plan only ever adds to what 0.2.0 replaces, so an amount,
+# a time or a date 0.2.0 took with a number stays taken: replaced too much, never too little.
+STILL_HOLES = [
+    ("0300 0000001 150 rupees", "PK", "[phone-A] 150 rupees"),
+    ("0300 0000001 22:00", "PK", "[phone-A] 22:00"),
+    ("0300-0000001. 2026-12-18", "PK", "[phone-A]. 2026-12-18"),
+]
+
+
+@pytest.mark.parametrize(("text", "region", "after"), STILL_HOLES)
+@pytest.mark.xfail(strict=True, reason="what 0.2.0 replaced stays replaced; README 'It is a net with holes'")
+def test_a_known_hole_that_replaces_too_much(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
 
 
 @pytest.mark.parametrize(("text", "region", "after"), CLOSED_HOLES)
@@ -390,11 +402,11 @@ def test_digits_read_one_by_one_next_to_a_number_go_with_it(call_data, spoken):
     assert text_after(call_data, f"My number is {spoken} thanks", region="PK") == "My number is [phone-A] thanks"
 
 
-def test_a_number_written_like_an_amount_is_seen_with_a_country(call_data):
-    """'3,000,000,000': a recogniser's way of writing 300 0000000; 0.2.0 left it in the text."""
-    assert (
-        text_after(call_data, "My callback number is 3,000,000,000.", region="PK") == "My callback number is [phone-A]."
-    )
+def test_a_number_written_like_an_amount_is_left_as_0_2_0_left_it(call_data):
+    """'3,000,000,000' is 300 0000000 written as an amount; so is a list of amounts. Changed (reason): the second
+    review (2026-12-27) found lists of amounts labelled; a new number must be written as its country writes it."""
+    text = "My callback number is 3,000,000,000."
+    assert text_after(call_data, text, region="PK") == text_after(call_data, text) == text
 
 
 # --- The independent review of Milestone 9 (2026-12-27): its cases, and checks over many made-up texts
@@ -519,3 +531,87 @@ def test_with_a_country_random_lists_of_amounts_ranges_and_dates_stay(call_data)
         else:
             text = " ".join(f"2026-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}" for _ in range(3))
         assert text_after(call_data, f"Totals {text} ok", region="PK") == text_after(call_data, f"Totals {text} ok")
+
+
+# --- The second review (2026-12-27): numbers 0.2.0 removed and the redesign left; the plan only ever adds
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "gone"),
+    [
+        ("Call +92 300 1234567, 0300 7654321", None, ["1234567", "7654321"]),
+        ("+44 20 7946 0958 - 0300 1234567", None, ["7946", "1234567"]),
+        ("+92 300 1234567 / 0321 7654321", None, ["1234567", "7654321"]),
+        ("+43664123456. 0300 1234567", None, ["664123456", "1234567"]),
+        ("(415) 555-0132 0300 1234567", "US", ["0132", "1234567"]),
+        ("559 748 461 - +1 8965469504", "US", ["8965469504"]),
+        ("5575, (310) 228-6877", "US", ["228", "6877"]),
+        ("2026-04-12 0312-457-9090", "PK", ["457", "9090"]),
+        ("Rs 150 +355 22 345 678", "US", ["345", "678"]),
+    ],
+)
+def test_no_number_0_2_0_removed_is_left(call_data, text, region, gone):
+    after = text_after(call_data, text, region=region)
+    assert not [part for part in gone if part in after], after
+
+
+@pytest.mark.parametrize(
+    "text", ["qty 464 333 636", "totals 9222, 8937, 7076", "prices: [0.90, 0.42, 0.12]", "Sizes 497 869 883"]
+)
+def test_with_a_country_a_short_list_is_not_a_new_number(call_data, text):
+    assert text_after(call_data, text, region="PK") == text_after(call_data, text)
+
+
+def test_a_country_never_leaves_a_number_that_none_removes(call_data):
+    import random
+
+    rng = random.Random(27)
+    writings = [
+        lambda: f"03{rng.randint(0, 4)}{rng.randint(0, 9)} {rng.randint(0, 9999999):07d}",
+        lambda: f"+92 3{rng.randint(0, 4)}{rng.randint(0, 9)} {rng.randint(0, 9999999):07d}",
+        lambda: f"({rng.randint(201, 989)}) {rng.randint(200, 999)}-{rng.randint(0, 9999):04d}",
+        lambda: f"+1 {rng.randint(201, 989)} {rng.randint(200, 999)} {rng.randint(0, 9999):04d}",
+        lambda: f"+44 20 {rng.randint(1000, 9999)} {rng.randint(1000, 9999)}",
+    ]
+    joins = [" ", ", ", ". ", " - ", " / ", " and "]
+    extras = ["", "150 rupees", "22:00", "2026-12-18", "two biryani", "5575,"]
+    for _ in range(600):
+        numbers = [rng.choice(writings)() for _ in range(rng.randint(1, 2))]
+        text = f"{rng.choice(extras)} {rng.choice(joins).join(numbers)} {rng.choice(extras)}".strip()
+        plain = text_after(call_data, text)
+        for region in ("PK", "US"):
+            after = text_after(call_data, text, region=region)
+            for number in numbers:
+                body = number.split()[-1].split("-")[-1]
+                if body not in plain and body not in text.replace(number, ""):
+                    assert body not in after, (region, text, plain, after)
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("+92 227396339 four rupees", None, "[phone-A] four rupees"),
+        ("+92 616052230 one biryani", None, "[phone-A] one biryani"),
+        ("+92 617069274, three", "PK", "[phone-A], three"),
+        ("061-6185398, 6 rupees", "PK", "[phone-A], 6 rupees"),
+        ("0412287210 two", "PK", "[phone-A] two"),
+        ("031 - 00628096 2026-05-01", "PK", "[phone-A]-05-01"),
+    ],
+)
+def test_a_number_does_not_run_on_past_the_patterns_into_a_quantity(call_data, text, region, after):
+    """A valid number may go on past what 0.2.0 matched only by a number's worth of digits (4 or more): the second of
+    two numbers in a row, not "four" or "6" (the second review's sweeps). ``after`` is 0.2.0's output."""
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("(500) 234-5678 2026-12-18", "PK", "[phone-A] 2026-12-18"),
+        ("(800) 212-3456 2026-12-18", "PK", "[phone-A] 2026-12-18"),
+    ],
+)
+def test_a_number_starts_where_the_patterns_match_starts_or_another_number_ends(call_data, text, region, after):
+    """A valid "number" from the middle of a match ("5678 2026 12") is no number of the call (the second review's
+    sweep of every country's example numbers). ``after`` is 0.2.0's output."""
+    assert text_after(call_data, text, region=region) == after

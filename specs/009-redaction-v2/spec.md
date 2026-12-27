@@ -50,10 +50,10 @@ time or a date.
 - **FR-002**: With a country set, a run of digits found as a possible phone number is cut where its parts are valid
   phone numbers of that country (or, with a country code, of any country), and only those parts are replaced. Text
   between and after them (amounts, times, dates, words) is kept.
-- **FR-003**: Privacy first (revised after the review, 2026-12-27): the numbering plan only refines what today's
-  patterns found. Every digit they took, up to the end of the last valid number, must be in a valid number, and only
-  whole groups of two or more figures after it (an amount, a time, a date) are let go; otherwise today's answer
-  stands. A number today's patterns miss is taken only when its whole run is one valid number.
+- **FR-003**: Privacy first (revised after two reviews, 2026-12-27): the numbering plan only ever adds to what
+  today's patterns replace, and gives nothing back. Within their match a valid number starts where the match starts or
+  another number ends, and runs on past it only by 4 or more digits (the second of two numbers, not a quantity). A
+  number they miss is taken only when its whole run is one valid number written as its country writes it.
 - **FR-004**: The same number keeps the same label however it was written, as today.
 - **FR-005**: No change to the call record's schema, the store's format, evaluation or regression; only how text is
   cut before it is stored. Import still prints what it replaced.
@@ -61,8 +61,10 @@ time or a date.
 
 ## Success Criteria
 
-- **SC-001**: Every case in `KNOWN_HOLES` but the list of times passes with its project's country set, and none is
-  marked as an expected failure any more; the list of times has a test that says it is replaced on purpose.
+- **SC-001** (revised after the reviews): the holes where a number is left in the text (two numbers in a row, numbers
+  read back to back, "415 555 0132", "138 0000 0000") pass with their project's country. The holes that replace too
+  much (an amount, a time or a date taken with a number, a list of times) stay, as expected failures: giving digits
+  back is what opened every leak the reviews found.
 - **SC-002**: Every redaction test that passes today still passes unchanged.
 - **SC-003**: On order-agent's saved texts (7,929 in Milestone 2), with the country set to Pakistan and with none,
   every text in which a phone number was replaced before still has no digit of that number left; each difference from
