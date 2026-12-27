@@ -3,6 +3,11 @@
 The same number always gets the same label, however it was written, so a test can still tell two numbers apart. Labels
 use letters: a digit in one would look like a number the caller had said. Where a run of digits could be amounts or a
 phone number, only shapes that phone numbers have are replaced.
+
+Patterns alone cannot tell where one number ends and the next begins (Milestone 2). With the project's country
+(``region``), a run of digit groups is cut between its written groups where the parts are valid numbers of that
+country, or of any country when written with ``+`` or ``00`` (Google's numbering plans, ``phonenumbers``); without one,
+only the latter. Digits no valid number covers are judged by the patterns, as before: a doubt is replaced.
 """
 
 from __future__ import annotations
@@ -43,6 +48,60 @@ _PLAIN |= {
 }
 _SAME_NUMBER = 10  # +92 300 1234567 and 0300 1234567 are one number: compare the last digits
 
+# A run: digit groups (figures, or digits spoken one by one) joined as a number is written. Not the tail of an amount,
+# a time or a date ("2.45", "22:00"): those join with no space, and a cut never falls there.
+_GROUP = rf"(?:\+|\b)(?:\d+|(?:(?:double|triple)\s)?(?:{'|'.join(_WORDS)})\b)"
+_RUN = re.compile(rf"(?<![\d.,:]){_GROUP}(?:[\s,.()-]{{1,3}}\(?{_GROUP}\)?)*", re.IGNORECASE)
+_ONE_GROUP = re.compile(_GROUP, re.IGNORECASE)
+_LONGEST = 17  # digits in the longest number with its country code and an international prefix
+
+
+def _valid(part: str, region: str | None) -> bool:
+    """A valid phone number of ``region``, or of any country when written with its country code."""
+    digits = _digits_all(part)
+    international = part.lstrip("(").startswith("+") or digits.startswith("00")
+    if not international and region is None:
+        return False
+    number = "+" + (digits[2:] if digits.startswith("00") else digits) if international else digits
+    try:
+        return phonenumbers.is_valid_number(phonenumbers.parse(number, None if international else region))
+    except phonenumbers.NumberParseException:
+        return False
+
+
+def _cuts(plain: str, start: int, end: int, region: str | None) -> list[tuple[int, int]]:
+    """In the run ``plain[start:end]``, the parts that are valid numbers: the cut covering the most digits, then the
+    one with fewer parts, then the earliest. A cut falls only where the groups are apart (a space, dash or bracket)."""
+    groups = [(m.start(), m.end(), len(_digits_all(m[0]))) for m in _ONE_GROUP.finditer(plain, start, end)]
+
+    def apart(i: int) -> bool:  # may a part end after group i?
+        return i == len(groups) - 1 or bool(re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]))
+
+    Choice = tuple[int, int, tuple[tuple[int, int], ...]]  # (digits covered, -parts, the parts)
+    best: list[Choice | None] = [(0, 0, ())] + [None] * len(groups)  # best[i]: the first i groups
+
+    def offer(i: int, choice: Choice) -> None:
+        held = best[i]
+        if held is None or choice[:2] > held[:2]:  # a tie keeps the earlier parts
+            best[i] = choice
+
+    for i in range(len(groups)):
+        here = best[i]
+        if here is None:
+            continue
+        offer(i + 1, here)  # group i in no part
+        if i and not apart(i - 1):
+            continue
+        size = 0
+        for j in range(i, len(groups)):
+            size += groups[j][2]
+            if size > _LONGEST:
+                break
+            if apart(j) and _valid(plain[groups[i][0] : groups[j][1]], region):
+                first = groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "(")  # "(415) 555-2671" whole
+                offer(j + 1, (here[0] + size, here[1] - 1, (*here[2], (first, groups[j][1]))))
+    return list(best[-1][2]) if best[-1] else []
+
 
 def _kind(name: str) -> str:
     if set(re.split(r"[_-]", name)) & set(_WORDS):
@@ -78,14 +137,18 @@ def has_phone(text: str) -> bool:
     return _PHONE.search(text.replace("_", " ").translate(_PLAIN)) is not None
 
 
-def _digits(text: str) -> str:
+def _digits_all(text: str) -> str:
     out, times = "", 1
     for repeat, part in _PART.findall(text):
         if repeat:
             times = 2 if repeat.lower() == "double" else 3
         else:
             out, times = out + _WORDS.get(part.lower(), part) * times, 1
-    return out[-_SAME_NUMBER:]
+    return out
+
+
+def _digits(text: str) -> str:
+    return _digits_all(text)[-_SAME_NUMBER:]
 
 
 def _letters(n: int) -> str:
@@ -95,6 +158,7 @@ def _letters(n: int) -> str:
 class _Labels:
     def __init__(self, settings: Redaction) -> None:
         self._phones = settings.phones
+        self._region = settings.region
         self._patterns = [(k, re.compile(p, re.IGNORECASE)) for k, ps in settings.patterns.items() for p in ps]
         self._known: dict[str, dict[str, str]] = {}
         self.count: Counter[str] = Counter()
@@ -119,8 +183,20 @@ class _Labels:
         return value  # a number stays a number: as a label it would change what a test compares
 
     def _phones_out(self, text: str) -> str:
+        plain = text.translate(_PLAIN)
+        parts = [part for run in _RUN.finditer(plain) for part in _cuts(plain, run.start(), run.end(), self._region)]
         out, done = [], 0
-        for match in _PHONE.finditer(text.translate(_PLAIN)):
+        for start, end in parts:  # valid numbers; what lies between them is judged by the patterns, as before
+            out += [
+                self._patterns_out(text[done:start], plain[done:start]),
+                self._label("phone", _digits(plain[start:end])),
+            ]
+            done = end
+        return "".join([*out, self._patterns_out(text[done:], plain[done:])])
+
+    def _patterns_out(self, text: str, plain: str) -> str:
+        out, done = [], 0
+        for match in _PHONE.finditer(plain):
             out += [text[done : match.start()], self._label("phone", _digits(match[0]))]
             done = match.end()
         return "".join([*out, text[done:]])

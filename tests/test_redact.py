@@ -244,29 +244,38 @@ def test_what_comes_after_a_number_stays(call_data, text, after):
 # Known holes of the phone patterns (specs/002-trusted-core/research.md, "Re-check"), written down so that a change
 # which closes one shows here. Two numbers side by side: a pattern takes as many digits as a phone number can have and
 # runs into the next one. A number in figures takes a short number after it. Some writings are not seen at all.
-KNOWN_HOLES = [
-    ("0300 1234567 0301 7654321", "[phone-A] [phone-B]"),  # stored: [phone-A] 7654321
-    ("0300-1234567. 0301-7654321.", "[phone-A]. [phone-B]."),
-    ("0300 000 0001-0300 0000002", "[phone-A]-[phone-B]"),
-    ("04 123 4567 04 123 4568", "[phone-A] [phone-B]"),
+# Milestone 2's known holes (README "It is a net with holes"), closed in Milestone 9 by the project's country.
+# Changed (reason): each case now says its country (redact.region); without one they stay as 0.2.0 stored them. The
+# Dubai pair was made up and is no valid number there; it is written as a real Dubai number now.
+CLOSED_HOLES = [
+    ("0300 1234567 0301 7654321", "PK", "[phone-A] [phone-B]"),
+    ("0300-1234567. 0301-7654321.", "PK", "[phone-A]. [phone-B]."),
+    ("0300 000 0001-0300 0000002", "PK", "[phone-A]-[phone-B]"),
+    ("04 345 6789 04 345 6780", "AE", "[phone-A] [phone-B]"),
     (
         "oh three double zero one two three four five six seven oh three double zero one two three four five six eight",
+        "PK",
         "[phone-A] [phone-B]",
     ),
-    ("0300 0000001 (415) 555-0101", "[phone-A] [phone-B]"),
-    ("0300 0000001 150 rupees", "[phone-A] 150 rupees"),  # stored: [phone-A] rupees
-    ("0300 0000001 22:00", "[phone-A] 22:00"),
-    ("0300-0000001. 2026-12-18", "[phone-A]. 2026-12-18"),
-    ("Call 415 555 0132.", "Call [phone-A]."),  # not seen
-    ("Call 138 0000 0000.", "Call [phone-A]."),
-    ("The slots are 09 00 10 00 11 00.", "The slots are 09 00 10 00 11 00."),  # taken for a phone number
+    ("0300 0000001 (415) 555-0101", "PK", "[phone-A] [phone-B]"),
+    ("0300 0000001 150 rupees", "PK", "[phone-A] 150 rupees"),
+    ("0300 0000001 22:00", "PK", "[phone-A] 22:00"),
+    ("0300-0000001. 2026-12-18", "PK", "[phone-A]. 2026-12-18"),
+    ("Call 415 555 0132.", "US", "Call [phone-A]."),
+    ("Call 138 0000 0000.", "CN", "Call [phone-A]."),
 ]
 
 
-@pytest.mark.parametrize(("text", "after"), KNOWN_HOLES)
-@pytest.mark.xfail(strict=True, reason="a known hole of the phone patterns; README 'It is a net with holes'")
-def test_a_known_hole(call_data, text, after):
-    assert text_after(call_data, text) == after
+@pytest.mark.parametrize(("text", "region", "after"), CLOSED_HOLES)
+def test_a_hole_of_0_2_0_is_closed_by_the_projects_country(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
+def test_a_list_of_times_stays_replaced_on_purpose(call_data):
+    """No valid number of the country, but so is a foreign number written without its country code: a doubt is
+    replaced (Milestone 9's spec, decided 2026-12-27)."""
+    text = "The slots are 09 00 10 00 11 00."
+    assert text_after(call_data, text, region="PK") == text_after(call_data, text) != text
 
 
 @pytest.mark.parametrize(
@@ -299,3 +308,57 @@ def test_a_region_is_a_known_country_code(given, kept):
 def test_an_unknown_region_is_refused_when_the_configuration_is_read(given):
     with pytest.raises(SchemaError, match="region"):
         parse(Redaction, {"region": given})
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "0300-1234567",
+        "03001234567",
+        "+92 300 1234567",
+        "92 300 1234567",
+        "300 1234567",
+        "(415) 555-2671",
+        "0 3 0 0, 1 2 3 4 5 6 7",
+        "oh three double zero one two three four five six seven",
+        "020 7946 0958",
+        "1-800-555-1234",
+        "+44 20 7946 0958",
+        "+1 415 555 0101",
+    ],
+)
+def test_with_a_country_every_number_replaced_today_still_is(call_data, number):
+    assert text_after(call_data, f"It is {number}, please.", region="PK") == "It is [phone-A], please."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The total is 1,750 rupees.",
+        "Karahi 1450 650 250 and 250.",
+        "One is 1450, 650, 250, 250.",
+        "1,50,000 rupees or 1500000.",
+        "Deliver by 22:00 on 2026-12-18 15:44.",
+        "It takes 40-45 minutes, 2 biryani.",
+        "Fee 0, tax 0, total 1450.",
+    ],
+)
+def test_with_a_country_prices_and_times_stay(call_data, text):
+    assert text_after(call_data, text, region="PK") == text
+
+
+def test_without_a_country_numbers_with_a_country_code_are_cut_where_they_end(call_data):
+    assert text_after(call_data, "+92 300 1234567 +92 301 7654321") == "[phone-A] [phone-B]"
+
+
+def test_the_same_number_keeps_its_label_however_it_is_written(call_data):
+    text = "0300 1234567 0301 7654321, or +92 300 1234567"
+    assert text_after(call_data, text, region="PK") == "[phone-A] [phone-B], or [phone-A]"
+
+
+def test_a_long_run_of_digits_is_cut_quickly(call_data):
+    import time
+
+    started = time.perf_counter()
+    text_after(call_data, " ".join(["0300 1234567"] * 300 + ["1"] * 500), region="PK")
+    assert time.perf_counter() - started < 5
