@@ -1,0 +1,77 @@
+# Feature Specification: Redaction v2, phone numbers cut where they end
+
+**Feature Branch**: `009-redaction-v2`
+**Created**: 2026-12-27
+**Status**: Draft (Milestone 9)
+**Input**: Milestone 2's known holes in phone-number redaction (README "It is a net with holes", `KNOWN_HOLES` in
+`tests/test_redact.py`, [research](../002-trusted-core/research.md)). Patterns alone cannot tell where one number ends
+and the next begins: three ways of cutting were built in Milestone 2, and each opened another hole. Its research found
+the likelier fix: check a cut against the numbering plan of the project's country.
+
+## User Scenarios & Testing
+
+### User Story 1 - Two numbers, or a number and an amount, each kept apart (Priority: P1)
+
+A team imports a real call in which the caller says two phone numbers in a row, or a number followed by a price, a
+time or a date.
+
+1. **Given** a project whose configuration names its country, **When** a call holding "0300 1234567 0301 7654321" is
+   imported, **Then** it is stored as "[phone-A] [phone-B]": no digit of either number is left.
+2. **Given** the same project, **When** a call holding "0300 0000001 150 rupees", "0300 0000001 22:00" or
+   "0300-0000001. 2026-12-18" is imported, **Then** the number is replaced and the amount, time or date after it stays.
+3. **Given** two numbers read out digit by digit back to back, **When** imported, **Then** both are replaced, apart.
+
+### User Story 2 - A country's own way of writing a number is seen (Priority: P1)
+
+1. **Given** a project whose country is the United States, **When** "Call 415 555 0132." is imported, **Then** it is
+   stored as "Call [phone-A]." The same for a Chinese mobile number ("138 0000 0000") in a project in China.
+2. **Given** a project in Pakistan, **When** "The slots are 09 00 10 00 11 00." is imported, **Then** it stays as it
+   is: a list of times is not a phone number of that country.
+
+### User Story 3 - A project that names no country is no worse off (Priority: P1)
+
+1. **Given** a project that names no country, **When** any call is imported, **Then** every phone number replaced
+   today is still replaced, and numbers written with a country code are cut where they end.
+
+### Edge Cases
+
+- A run of digits that is a valid number when cut one way and two valid numbers when cut another.
+- A number of another country, written with its country code, in a project with a country set.
+- A run of digits that is no valid number however it is cut: kept replaced (a doubt is replaced), as today.
+- A number written with a recogniser's full stop at a pause ("0300. 1234567").
+- Non-Latin digits and dashes, which today's redaction already reads.
+- A country name the configuration does not know: refused when the configuration is read, not on import.
+
+## Requirements
+
+- **FR-001**: The configuration's `redact` section takes an optional country (a two-letter region code). Without one,
+  every phone number replaced today is still replaced.
+- **FR-002**: With a country set, a run of digits found as a possible phone number is cut where its parts are valid
+  phone numbers of that country (or, with a country code, of any country), and only those parts are replaced. Text
+  between and after them (amounts, times, dates, words) is kept.
+- **FR-003**: Privacy first: where no cut gives valid numbers, the run is replaced whole, as today; nothing replaced
+  today is left in the text, except runs that are no valid number of the set country however they are cut (such as a
+  list of times).
+- **FR-004**: The same number keeps the same label however it was written, as today.
+- **FR-005**: No change to the call record's schema, the store's format, evaluation or regression; only how text is
+  cut before it is stored. Import still prints what it replaced.
+- **FR-006**: Offline and free: no network when importing; the numbering data ships with the package.
+
+## Success Criteria
+
+- **SC-001**: Every case in `KNOWN_HOLES` passes with its project's country set, and none of them is marked as an
+  expected failure any more.
+- **SC-002**: Every redaction test that passes today still passes unchanged.
+- **SC-003**: On order-agent's saved texts (7,929 in Milestone 2), with the country set to Pakistan and with none,
+  every text in which a phone number was replaced before still has no digit of that number left; each difference from
+  today's output is listed and checked by hand in `research.md`.
+- **SC-004**: `git diff` of `src/voiceregress/{schema,evaluation,regression}` over this milestone is empty, and in
+  `store` only the redaction changes.
+
+## Assumptions
+
+- Google's numbering plans (libphonenumber) are the reference for "a valid phone number of a country"; Milestone 2
+  measured that they read `+92 300 123 45 67`, `0300. 1234567` and `+49 30 0000 0000 12` right, but cannot find two
+  national numbers in a row by themselves. Here they check the cuts that the existing patterns propose.
+- order-agent's calls are in Pakistan; its configuration will name `PK`.
+- Names, addresses and the audio stay out of scope, as the README says.
