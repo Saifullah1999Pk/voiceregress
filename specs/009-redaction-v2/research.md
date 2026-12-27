@@ -36,3 +36,27 @@ Every distinct string with a number in order-agent's `reports/` and `evals/resul
   replaced is left in any text, figures or words, and no text has more digits left than 0.2.0 left.
 
 A run of 300 numbers and 500 single digits is cut in 0.24 s.
+
+## The independent review, and a stricter design (2026-12-27)
+
+The first build passed every test and order-agent's texts, and the review still found it wrong, with its own
+sweeps (libphonenumber's example numbers of every country, 20,000 random numbers next to amounts, random lists):
+
+- With no region, decimals ("0.05, 0.15") were read as numbers with the international prefix 00: digits joined across
+  decimal points were taken for it. FR-001 broken for everyone.
+- With a region, the tie-break picked the later cut ("0300 0312345 1500" left "0300"; 454 of 20,000 random texts left
+  digits 0.2.0 removed), and a valid tail stranded the head of a foreign number ("(415) 555-0132 250" left "(415)").
+- With a region, lists of amounts, ranges and dates became labels (half of 3,000 random lists), because a number was
+  carved out of any run; and absorbing loose digits took quantities ("0300 1234567, 2 biryani").
+
+The same lesson as Milestone 2: a cut that decides freely trades one hole for another. Redesigned so that 0.2.0's
+matches are the floor: within a run, the plan may only split what 0.2.0 found into valid numbers and let go whole
+groups of two or more figures after the last one; anything else keeps 0.2.0's answer. A new number needs its whole run
+to be one valid number. International only when written with `+` or `00`. Ties to the earliest parts. No part ends
+where a decimal, thousands group or time goes on. Runs over 64 groups keep 0.2.0's answer (40,000 digits: 0.15 s).
+Every case of the review is a test now, with two seeded random checks (400 numbers next to amounts and times: nothing
+left; 300 lists of amounts, ranges and dates: unchanged).
+
+On order-agent's 15,642 texts after the redesign: no region, 0 differences from 0.2.0; PK, the same 6 differences
+(the callback number, now replaced); no digit 0.2.0 replaced is left. The claim holds for these texts and the
+review's sweeps; it is not proved for every text, which is why 0.2.0's answer is the floor.

@@ -395,3 +395,127 @@ def test_a_number_written_like_an_amount_is_seen_with_a_country(call_data):
     assert (
         text_after(call_data, "My callback number is 3,000,000,000.", region="PK") == "My callback number is [phone-A]."
     )
+
+
+# --- The independent review of Milestone 9 (2026-12-27): its cases, and checks over many made-up texts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prices: [0.05, 0.15, 0.20, 0.25, 0.30]",
+        "0.05 0.15 0.20 0.25 0.30 0.35",
+        "Scores 0.055715, -0.798598, -0.131656, 0.2",
+    ],
+)
+def test_without_a_country_decimals_are_not_numbers_with_an_international_prefix(call_data, text):
+    assert text_after(call_data, text) == text
+
+
+def test_without_a_country_a_number_and_a_date_are_as_before(call_data):
+    assert text_after(call_data, "031 00690344 2026-07-19") == "[phone-A]-07-19"  # 0.2.0's output
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        ("My number is 0300 0312345 1500 rupees", ["0300", "0312345"]),
+        ("My number is 0300 0312345, 1500 rupees total", ["0300", "0312345"]),
+        ("0321 0345678 2500", ["0321", "0345678"]),
+        ("042 0300123 4567", ["042", "0300123"]),
+        ("Call (415) 555-0132 250 rupees", ["415", "0132"]),
+        ("Call 0412 345 678 1500 rupees", ["0412", "678"]),
+        ("zero three zero zero zero three one two three four five, 01 30 pm", ["zero", "three"]),
+    ],
+)
+def test_with_a_country_no_part_of_a_number_is_left(call_data, text, gone):
+    after = text_after(call_data, text, region="PK")
+    assert not [part for part in gone if part in after], after
+
+
+@pytest.mark.parametrize(
+    ("text", "region"),
+    [
+        ("Ready in 30-35, 40-45, 50-55 minutes", "PK"),
+        ("Ready in 30-35, 40-45, 50-55 minutes", "US"),
+        ("Sizes 497 869 883 559 649 765", "PK"),
+        ("Totals 2511, 1460, 917, 6713, 5121", "PK"),
+        ("Open 2026-07-05 2026-08-13 2026-09-16", "PK"),
+    ],
+)
+def test_with_a_country_lists_of_amounts_ranges_and_dates_stay(call_data, text, region):
+    assert text_after(call_data, text, region=region) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0300 1234567 two biryani and one naan",
+        "0300 1234567, 2 biryani",
+        "0300 1234567. 2 biryani",
+        "Table for two 0300 1234567",
+        "1/2 0300 1234567",
+        "0300 1234567 +150",
+        "9. 03005221169",
+    ],
+)
+def test_with_a_country_quantities_next_to_a_number_are_no_worse_than_before(call_data, text):
+    assert text_after(call_data, text, region="PK") == text_after(call_data, text)
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Call (268) 464-1234 22:00 rupees", "22:00"),
+        ("zero three zero three three zero three four two five nine, 01:30", "01:30"),
+    ],
+)
+def test_with_a_country_a_time_after_a_number_is_kept_whole(call_data, text, kept):
+    assert kept in text_after(call_data, text, region="PK")
+
+
+def test_with_a_country_one_number_keeps_one_label(call_data):
+    after = text_after(call_data, "Number 0300 1234567, 2. Later 0300 1234567.", region="PK")
+    assert "[phone-B]" not in after and after.count("[phone-A]") == 2
+
+
+def test_with_a_country_forty_thousand_digits_are_quick(call_data):
+    import time
+
+    started = time.perf_counter()
+    text_after(call_data, " ".join("7" * 40000), region="PK")
+    text_after(call_data, " ".join(["+1"] * 10000), region="PK")
+    assert time.perf_counter() - started < 5
+
+
+def test_with_a_country_random_numbers_next_to_amounts_leave_nothing(call_data):
+    import random
+
+    rng = random.Random(9)
+    for _ in range(400):
+        number = f"03{rng.randint(0, 4)}{rng.randint(0, 9)} {rng.randint(0, 9999999):07d}"
+        after_text = rng.choice(
+            [
+                f"{rng.randint(10, 9999)} rupees",
+                f"{rng.randint(0, 23):02d}:{rng.randint(0, 59):02d}",
+                f"{rng.randint(100, 9999)}",
+                "please",
+            ]
+        )
+        after = text_after(call_data, f"My number is {number} {after_text}", region="PK")
+        assert number.split()[0] not in after and number.split()[1] not in after, (number, after_text, after)
+
+
+def test_with_a_country_random_lists_of_amounts_ranges_and_dates_stay(call_data):
+    import random
+
+    rng = random.Random(9)
+    for _ in range(300):
+        kind = rng.randint(0, 2)
+        if kind == 0:
+            text = " ".join(str(rng.randint(100, 9999)) for _ in range(rng.randint(3, 6)))
+        elif kind == 1:
+            text = ", ".join(f"{a}-{a + 5}" for a in (rng.randint(10, 90) for _ in range(rng.randint(3, 5))))
+        else:
+            text = " ".join(f"2026-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}" for _ in range(3))
+        assert text_after(call_data, f"Totals {text} ok", region="PK") == text_after(call_data, f"Totals {text} ok")

@@ -188,10 +188,11 @@ redact:
   region: PK
 ```
 
-Then two numbers in a row become `[phone-A] [phone-B]`, a price, time or date right after a number stays
-(`0300 0000001 150 rupees` gives `[phone-A] 150 rupees`), and numbers written the way the country writes them are
-seen (`415 555 0132` with `US`). Without a region only numbers written with their country code (`+92`, `0092`) are
-cut this way; the rest is as before.
+The numbering plan only refines what the patterns above find, and never replaces less: two numbers in a row become
+`[phone-A] [phone-B]`, a price, time or date right after a number stays (`0300 0000001 150 rupees` gives
+`[phone-A] 150 rupees`), and a number the patterns miss is seen when it is all of its run (`Call 415 555 0132.` with
+`US`). It never takes a number out of a longer run of digits, such as a list of amounts. Without a region only
+numbers written with `+` or `00` in front are checked this way.
 
 A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
 pattern would break them. `from_tools: true` on `argument_said` counts a number from a tool's result or from a note of
@@ -201,9 +202,10 @@ It is a net with holes. A number split over two lines, an address the recogniser
 are not caught. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
 what a test compares. Without a `region`, two phone numbers right next to each other can leave the end of the second
 in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), a short number right after one can go with it,
-and some writings are not seen at all ("415 555 0132"). With one, a number of another country written without its
-country code is judged by the old patterns. Either way a list of times or prices, or a string of ten spoken digits,
-can be taken for a phone number: a doubt is replaced. `import` prints what it replaced: read it, and read a call
+and some writings are not seen at all ("415 555 0132"). With one, where the plan cannot account for every digit the
+patterns found (a foreign number without its country code, a number read with digits to spare, a run of more than 64
+groups), the patterns' answer stands. Either way a list of times or prices, or a string of ten spoken digits, can be
+taken for a phone number, and a quantity right after a number can go with it: a doubt is replaced. `import` prints what it replaced: read it, and read a call
 before you publish a test made from it.
 
 ## What it does not do yet

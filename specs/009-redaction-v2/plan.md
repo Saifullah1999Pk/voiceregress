@@ -7,7 +7,9 @@ the cuts between groups (never inside a group): a part is a valid number if libp
 Python, Apache-2.0, offline) parses it as a valid number of the region, or of any country when it starts with `+` or
 `00`. The cut that covers the most digits with valid parts wins (then fewer parts, then earlier). Valid parts get
 labels; the text between and around them is given to today's `_PHONE` patterns, so digits no valid number covers are
-judged exactly as today (FR-003). Without a region only `+`/`00` parts are checked, the rest as today. Labels keep
+judged exactly as today (FR-003). *Revised after the review:* the parts only refine 0.2.0's
+matches (they must cover every digit 0.2.0 took up to the last part; only amounts after it are let go), a new number
+needs its whole run, ties go to the earliest parts, and runs over 64 groups keep 0.2.0's answer (see research.md). Without a region only `+`/`00` parts are checked, the rest as today. Labels keep
 using the last ten digits (FR-004). The configuration refuses a region libphonenumber does not know. **Spec:**
 `specs/009-redaction-v2/spec.md`. **Constitution check:** passes. `phonenumbers` is neither a voice framework nor an
 LLM SDK (II); same input, same output, no network (III); test first (VI); privacy by default, a doubt is replaced

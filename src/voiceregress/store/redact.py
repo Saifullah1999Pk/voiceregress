@@ -48,80 +48,106 @@ _PLAIN |= {
 }
 _SAME_NUMBER = 10  # +92 300 1234567 and 0300 1234567 are one number: compare the last digits
 
-# A run: digit groups (figures, or digits spoken one by one) joined as a number is written. Not the tail of an amount,
-# a time or a date ("2.45", "22:00"): those join with no space, and a cut never falls there.
-# Not part of a word or an id either ("93e0", "f7", "b9c6-5388").
+# A run: digit groups (figures, or digits spoken one by one) joined as a number is written; not part of a word or an id
+# ("93e0", "f7", "b9c6-5388"), and not the tail of an amount, a time or a date ("2.45", "22:00").
 _GROUP = rf"(?:\+|\b)(?:\d+(?!\w)|(?:(?:double|triple)\s)?(?:{'|'.join(_WORDS)})\b)"
 _RUN = re.compile(rf"(?<![\w.,:])(?<!\w-){_GROUP}(?:[\s,.()-]{{1,3}}\(?{_GROUP}\)?)*", re.IGNORECASE)
 _ONE_GROUP = re.compile(_GROUP, re.IGNORECASE)
+_GOES_ON = re.compile(r"[.,:]\d")  # a decimal, a thousands group or a time goes on here: no number ends here
 _LONGEST = 17  # digits in the longest number with its country code and an international prefix
+_MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is left to 0.2.0's patterns
+
+Group = tuple[int, int, int, bool]  # start, end, digits, written in figures
 
 
 def _valid(part: str, region: str | None) -> bool:
-    """A valid phone number of ``region``, or of any country when written with its country code."""
-    digits = _digits_all(part)
-    international = part.lstrip("(").startswith("+") or digits.startswith("00")
+    """A valid phone number of ``region``, or of any country when written with ``+`` or ``00`` in front."""
+    written = part.lstrip("(")
+    international = written.startswith("+") or written.startswith("00")
     if not international and region is None:
         return False
-    number = "+" + (digits[2:] if digits.startswith("00") else digits) if international else digits
+    digits = _digits_all(part)
+    number = "+" + (digits[2:] if written.startswith("00") else digits) if international else digits
     try:
         return phonenumbers.is_valid_number(phonenumbers.parse(number, None if international else region))
     except phonenumbers.NumberParseException:
         return False
 
 
-def _cuts(plain: str, start: int, end: int, region: str | None) -> list[tuple[int, int]]:
-    """In the run ``plain[start:end]``, the parts that are valid numbers: the cut covering the most digits, then the
-    one with fewer parts, then the earliest. A cut falls only where the groups are apart (a space, dash or bracket)."""
-    groups = [(m.start(), m.end(), len(_digits_all(m[0]))) for m in _ONE_GROUP.finditer(plain, start, end)]
-    # A digit read on its own, as a word or a figure: next to a number it is part of how the number was read.
-    loose = [count == 1 or not plain[a].isdigit() for a, _, count in groups]
+def _apart(plain: str, groups: list[Group], i: int) -> bool:
+    """May a number end after group ``i``: a space, a dash or a bracket follows, not a decimal, thousands or time."""
+    if i == len(groups) - 1:
+        return _GOES_ON.match(plain, groups[i][1]) is None
+    return re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]) is not None
 
-    def apart(i: int) -> bool:  # may a part end after group i?
-        return i == len(groups) - 1 or bool(re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]))
 
-    Choice = tuple[int, int, tuple[tuple[int, int], ...]]  # (digits covered, -parts, the parts)
-    best: list[Choice | None] = [(0, 0, ())] + [None] * len(groups)  # best[i]: the first i groups
+def _best_cut(plain: str, groups: list[Group], region: str | None) -> list[tuple[int, int]]:
+    """The parts of a run that are valid numbers, as (first group, last group): the cut covering the most digits,
+    then the one with fewer parts, then the one whose parts start earlier."""
+    Key = tuple[int, int, int]  # digits covered, -parts, -sum of the parts' starts
+    best: list[tuple[Key, int, tuple[int, int] | None] | None] = [((0, 0, 0), -1, None)] + [None] * len(groups)
 
-    def offer(i: int, choice: Choice) -> None:
+    def offer(i: int, key: Key, back: int, part: tuple[int, int] | None) -> None:
         held = best[i]
-        if held is None or choice[:2] > held[:2]:  # a tie keeps the earlier parts
-            best[i] = choice
+        if held is None or key > held[0]:
+            best[i] = (key, back, part)
 
     for i in range(len(groups)):
         here = best[i]
         if here is None:
             continue
-        offer(i + 1, here)  # group i in no part
-        if i and not apart(i - 1):
+        offer(i + 1, here[0], i, None)  # group i in no part
+        if i and not _apart(plain, groups, i - 1):
             continue
         size = 0
         for j in range(i, len(groups)):
             size += groups[j][2]
             if size > _LONGEST:
                 break
-            if apart(j) and _valid(plain[groups[i][0] : groups[j][1]], region):
-                first = groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "(")  # "(415) 555-2671" whole
-                offer(j + 1, (here[0] + size, here[1] - 1, (*here[2], (first, groups[j][1]))))
-    parts = list(best[-1][2]) if best[-1] else []
-    inside = [[i for i, (a, b, _) in enumerate(groups) if first <= a and b <= last] for first, last in parts]
-    taken = {i for groups_in in inside for i in groups_in}
-    return [
-        _with_loose_digits(part, groups, loose, taken, groups_in) for part, groups_in in zip(parts, inside, strict=True)
+            if _apart(plain, groups, j) and _valid(plain[groups[i][0] : groups[j][1]], region):
+                digits, parts, starts = here[0]
+                offer(j + 1, (digits + size, parts - 1, starts - groups[i][0]), i, (i, j))
+    found, at = [], len(groups)
+    while at > 0:
+        held = best[at]
+        assert held is not None
+        if held[2] is not None:
+            found.append(held[2])
+        at = held[1]
+    return found[::-1]
+
+
+def _run_spans(
+    plain: str, start: int, end: int, before: list[re.Match[str]], region: str | None
+) -> list[tuple[int, int]] | None:
+    """The numbers to replace in the run ``plain[start:end]``; None to replace what 0.2.0's patterns found there.
+
+    The numbering plan may only refine what the patterns found (``before``): every digit they took up to the end of the
+    last valid number must be in a valid number, and after it only whole groups of two or more figures, set apart, are
+    let go (an amount, a time, a date). A number the patterns did not see is taken only when the whole run is one
+    valid number ("415 555 0132"), never carved out of a longer run (a list of amounts)."""
+    groups = [
+        (m.start(), m.end(), len(_digits_all(m[0])), m[0][-1].isdigit()) for m in _ONE_GROUP.finditer(plain, start, end)
     ]
-
-
-def _with_loose_digits(
-    part: tuple[int, int], groups: list[tuple[int, int, int]], loose: list[bool], taken: set[int], inside: list[int]
-) -> tuple[int, int]:
-    """The part, with the digits read one by one right before and after it (a number read with a zero to spare),
-    up to another part: privacy first, they are not left in the text (T005)."""
-    first, last = inside[0], inside[-1]
-    while first > 0 and loose[first - 1] and first - 1 not in taken:
-        first -= 1
-    while last < len(groups) - 1 and loose[last + 1] and last + 1 not in taken:
-        last += 1
-    return min(part[0], groups[first][0]), max(part[1], groups[last][1])
+    if len(groups) > _MOST_GROUPS:
+        return None if before else []
+    parts = _best_cut(plain, groups, region)
+    spans = [(groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "("), groups[j][1]) for i, j in parts]
+    if not before:
+        return spans if [(i, j) for i, j in parts] == [(0, len(groups) - 1)] else []
+    if not parts:
+        return None
+    covered = {k for i, j in parts for k in range(i, j + 1)}
+    last = parts[-1][1]
+    n = 0
+    for k, (a, b, count, figures) in enumerate(groups):
+        while n < len(before) and before[n].end() <= a:  # the patterns' matches are in order and do not overlap
+            n += 1
+        if k in covered or n == len(before) or before[n].start() >= b:
+            continue
+        if k < last or not (figures and count >= 2 and _apart(plain, groups, k - 1)):
+            return None
+    return spans
 
 
 def _kind(name: str) -> str:
@@ -205,22 +231,35 @@ class _Labels:
 
     def _phones_out(self, text: str) -> str:
         plain = text.translate(_PLAIN)
-        parts = [part for run in _RUN.finditer(plain) for part in _cuts(plain, run.start(), run.end(), self._region)]
+        before = list(_PHONE.finditer(plain))  # 0.2.0's patterns: the floor of what is replaced
+        spans: list[tuple[int, int]] = []
+        decided: set[int] = set()
+        n = 0
+        for run in _RUN.finditer(plain):
+            while n < len(before) and before[n].end() <= run.start():
+                n += 1
+            mine: list[int] = []
+            while n + len(mine) < len(before) and before[n + len(mine)].start() < run.end():
+                mine.append(n + len(mine))
+            found = _run_spans(plain, run.start(), run.end(), [before[n] for n in mine], self._region)
+            spans += [before[n].span() for n in mine] if found is None else found
+            decided.update(mine)
+        spans += [m.span() for n, m in enumerate(before) if n not in decided]
         out, done = [], 0
-        for start, end in parts:  # valid numbers; what lies between them is judged by the patterns, as before
-            out += [
-                self._patterns_out(text[done:start], plain[done:start]),
-                self._label("phone", _digits(plain[start:end])),
-            ]
+        for start, end in _merged(spans):
+            out += [text[done:start], self._label("phone", _digits(plain[start:end]))]
             done = end
-        return "".join([*out, self._patterns_out(text[done:], plain[done:])])
-
-    def _patterns_out(self, text: str, plain: str) -> str:
-        out, done = [], 0
-        for match in _PHONE.finditer(plain):
-            out += [text[done : match.start()], self._label("phone", _digits(match[0]))]
-            done = match.end()
         return "".join([*out, text[done:]])
+
+
+def _merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if out and start < out[-1][1]:
+            out[-1] = (out[-1][0], max(end, out[-1][1]))
+        else:
+            out.append((start, end))
+    return out
 
 
 def redact(call: CallRecord, settings: Redaction | None = None) -> tuple[CallRecord, dict[str, int]]:

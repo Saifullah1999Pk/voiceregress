@@ -50,8 +50,10 @@ time or a date.
 - **FR-002**: With a country set, a run of digits found as a possible phone number is cut where its parts are valid
   phone numbers of that country (or, with a country code, of any country), and only those parts are replaced. Text
   between and after them (amounts, times, dates, words) is kept.
-- **FR-003**: Privacy first: digits that no valid number covers are judged as today (today's patterns), so a run
-  that no cut makes valid is replaced whole, as today, and nothing replaced today is left in the text.
+- **FR-003**: Privacy first (revised after the review, 2026-12-27): the numbering plan only refines what today's
+  patterns found. Every digit they took, up to the end of the last valid number, must be in a valid number, and only
+  whole groups of two or more figures after it (an amount, a time, a date) are let go; otherwise today's answer
+  stands. A number today's patterns miss is taken only when its whole run is one valid number.
 - **FR-004**: The same number keeps the same label however it was written, as today.
 - **FR-005**: No change to the call record's schema, the store's format, evaluation or regression; only how text is
   cut before it is stored. Import still prints what it replaced.
