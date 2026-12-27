@@ -33,5 +33,5 @@
 ## Notes
 
 - Decided without asking (Saif's rule): the country is optional and off by default (FR-001, FR-003); a run that is no
-  valid number however it is cut stays replaced, except a run that is no valid number of the set country (the list of
-  times in KNOWN_HOLES).
+  valid number however it is cut stays replaced, also the list of times in KNOWN_HOLES (amended after measuring:
+  keeping it would leave foreign numbers written without their country code).

@@ -25,8 +25,9 @@ time or a date.
 
 1. **Given** a project whose country is the United States, **When** "Call 415 555 0132." is imported, **Then** it is
    stored as "Call [phone-A]." The same for a Chinese mobile number ("138 0000 0000") in a project in China.
-2. **Given** a project in Pakistan, **When** "The slots are 09 00 10 00 11 00." is imported, **Then** it stays as it
-   is: a list of times is not a phone number of that country.
+2. **Given** a project in Pakistan, **When** "The slots are 09 00 10 00 11 00." is imported, **Then** it is still
+   replaced, as today (decided 2026-12-27): a run that is no valid number of the country is also how a foreign number
+   written without its country code looks ("020 7946 0958" in a project in Pakistan), and a doubt is replaced.
 
 ### User Story 3 - A project that names no country is no worse off (Priority: P1)
 
@@ -49,9 +50,8 @@ time or a date.
 - **FR-002**: With a country set, a run of digits found as a possible phone number is cut where its parts are valid
   phone numbers of that country (or, with a country code, of any country), and only those parts are replaced. Text
   between and after them (amounts, times, dates, words) is kept.
-- **FR-003**: Privacy first: where no cut gives valid numbers, the run is replaced whole, as today; nothing replaced
-  today is left in the text, except runs that are no valid number of the set country however they are cut (such as a
-  list of times).
+- **FR-003**: Privacy first: digits that no valid number covers are judged as today (today's patterns), so a run
+  that no cut makes valid is replaced whole, as today, and nothing replaced today is left in the text.
 - **FR-004**: The same number keeps the same label however it was written, as today.
 - **FR-005**: No change to the call record's schema, the store's format, evaluation or regression; only how text is
   cut before it is stored. Import still prints what it replaced.
@@ -59,8 +59,8 @@ time or a date.
 
 ## Success Criteria
 
-- **SC-001**: Every case in `KNOWN_HOLES` passes with its project's country set, and none of them is marked as an
-  expected failure any more.
+- **SC-001**: Every case in `KNOWN_HOLES` but the list of times passes with its project's country set, and none is
+  marked as an expected failure any more; the list of times has a test that says it is replaced on purpose.
 - **SC-002**: Every redaction test that passes today still passes unchanged.
 - **SC-003**: On order-agent's saved texts (7,929 in Milestone 2), with the country set to Pakistan and with none,
   every text in which a phone number was replaced before still has no digit of that number left; each difference from
