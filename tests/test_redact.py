@@ -636,3 +636,60 @@ def test_only_the_second_of_two_numbers_runs_on_past_the_patterns(call_data, tex
 @pytest.mark.parametrize("text", ["030 6598092. 2026-09-08 ok", "+49 30 1234567 2026-12-18"])
 def test_a_date_is_never_a_number(call_data, text):
     assert text_after(call_data, text, region="DE") == text_after(call_data, text)
+
+
+# --- Milestone 10 (2026-12-28): a number only the country's plan finds, with other digits next to it
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("call me at 1 415 555 0132", "US", "call me at [phone-A]"),
+        ("1 415 555 0132", "US", "[phone-A]"),
+        ("table 12 415 555 0132", "US", "table 12 [phone-A]"),
+        ("room 5 415 555 0132 please", "US", "room 5 [phone-A] please"),
+        ("415 555 0132 2 pizzas", "US", "[phone-A] 2 pizzas"),
+        ("415 555 0132 12", "US", "[phone-A] 12"),
+        ("2 4155550132", "US", "2 [phone-A]"),
+        ("3 138 0000 0000", "CN", "3 [phone-A]"),
+        ("2 01 234567", "AT", "2 [phone-A]"),
+        ("92 300 1234567", "PK", "[phone-A]"),
+    ],
+)
+def test_a_countrys_number_is_replaced_whatever_stands_next_to_it(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    ("text", "region"),
+    [
+        ("415 555 0132 415 555 0199", "US"),
+        ("1 415 555 0132 1 415 555 0199", "US"),
+        ("138 0000 0000 139 1234 5678", "CN"),
+    ],
+)
+def test_two_of_a_countrys_numbers_back_to_back_get_two_labels(call_data, text, region):
+    assert text_after(call_data, text, region=region) == "[phone-A] [phone-B]"
+
+
+def test_a_number_with_commas_inside_is_left_to_0_2_0(call_data):
+    text = "Totals 415, 555, 0132 ok"
+    assert text_after(call_data, text, region="US") == text_after(call_data, text)
+
+
+def test_with_a_country_random_numbers_among_other_digits_leave_nothing(call_data):
+    import random
+
+    import phonenumbers
+
+    rng = random.Random(10)
+    for _ in range(400):
+        number = f"{rng.randint(2, 9)}{rng.randint(0, 9)}{rng.randint(0, 9)} {rng.randint(2, 9)}{rng.randint(10, 99)}"
+        number += f" {rng.randint(0, 9999):04d}"
+        before = rng.choice(["", "1 ", f"{rng.randint(1, 99)} ", "table 7 "])
+        after_text = rng.choice(["", f" {rng.randint(1, 9)} pizzas", f" {rng.randint(10, 99)}", " please"])
+        text = f"Call {before}{number}{after_text}"
+        if not phonenumbers.is_valid_number(phonenumbers.parse(number.replace(" ", ""), "US")):
+            continue
+        after = text_after(call_data, text, region="US")
+        assert not [part for part in number.split() if part in after.split()], (text, after)
