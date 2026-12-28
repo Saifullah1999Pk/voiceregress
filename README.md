@@ -175,7 +175,7 @@ with the call's settings and with today's; local Whisper heard it right 10 of 10
 ## Personal data
 
 `import` replaces phone numbers with `[phone-A]`, `[phone-B]` and so on before anything is stored, also when they were
-read out digit by digit or in words. Add your own patterns for the rest:
+read out digit by digit or in words, and in the digits of any script ("०३०० १२३४५६७", "๐๓๐๐ ๑๒๓๔๕๖๗"). Add your own patterns for the rest:
 
 ```yaml
 redact:
