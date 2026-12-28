@@ -97,5 +97,33 @@ numbers in `has_phone` with a region (12 in 20,000 names in DE); it only drives 
 text (1,500 lines of 63 groups) takes twice Milestone 9's time; real texts 3-15% more.
 
 After the fixes: order-agent's texts identical to Milestone 9 (no country, PK, US); add-only 0 of 176,000 (two
-seeds); FR-001 writings 0 leaks in the 10-country sweep; newly labelled lists unchanged; no country: only `+`
-numbers differ (66 of 24,500).
+seeds); FR-001 writings 0 leaks in the 10-country sweep; no country: only `+` numbers differ (66 of 24,500). The
+claim "newly labelled lists unchanged" held only for this file's plain lists in 10 countries; the second review
+measured more (below).
+
+## The second review (2026-12-28)
+
+About 141,000 texts in all 245 regions. No give-back against Milestone 9; output sound (every character kept or in
+exactly one label, 21,000 texts rebuilt); each fix's revert fails a test. Found, each now a test:
+
+- **Important, a leak the first fixes brought back:** "table 5 00.+44 20 7946 0958" (GB). A "." or "," before "+"
+  glued the groups, so no number could start at its "+"; the first build took it only through "00.+44 ...", which
+  the "+" refusal stopped. Now a "+" always starts a number; this also closes an older hole with no country
+  ("1.+44 20 7946 0958", "150,+44 20 7946 0958").
+- **Important, the overlap rule took neighbours:** "call 34 41 23 45 38.07" (DK) took the price, "Rs 150 6123-4567"
+  (PA) the 150. Now only a reading covering as many digits as the chosen number is taken with it (the cut cannot tell
+  them apart, "8821 8123" and "8123 4567"), and no carved number holds a decimal or a time ("38.07").
+- **Minor, the 4-digit threshold for a second number** was not pinned, and it left digits: "+975 2 345 678 2 345 678"
+  (BT) gave "[phone-A] 678", and a Singapore number spoken twice left its last digit. The second number is valid and
+  grouped as its country groups it, so it now runs on past the match by any digits. 0.2.0's own patterns still take
+  a quantity right after a number ("0300 1234567 2 pizzas" gives "[phone-A] pizzas", as in Milestone 9).
+- **Minor:** the spoken branch of the international reading untested (test added); `_as_its_country_writes` is
+  now cached, since a pathological German text took 2.4 times Milestone 9's time.
+
+Over-redaction, measured with the review's own mix (24,500 random texts with no phone number, all 245 regions,
+`revnow/over.py`): more replaced than Milestone 9 in 637 (2.6%); against the first fixes, more in 128 and less in
+191. On this file's plain lists in 10 countries the numbers above stand (Italy 4%, others under 0.5%).
+
+After these fixes: order-agent's texts identical to Milestone 9 (no country, PK, US; faster than Milestone 9 with a
+country, thanks to the cache); add-only 0 of 176,000 (two seeds); FR-001 writings 0 leaks in 10 countries; no new
+leak or label against the first fixes in the 10-country sweep; no country: only `+` numbers differ (66 of 24,500).

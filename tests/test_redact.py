@@ -823,3 +823,53 @@ def test_spoken_digits_next_to_figures_are_not_held_to_a_grouping(call_data):
 def test_a_whole_run_with_a_plus_inside_milestone_9_took_stays_taken(call_data):
     """Milestone 9's output (63250ec); "+" starts another number only inside a carved one (the add-only sweep)."""
     assert text_after(call_data, "43151 +1714 two please", region="US") == "[phone-A] please"
+
+
+# --- Milestone 10's second review (2026-12-28)
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "gone"),
+    [
+        ("table 5 00.+44 20 7946 0958", "GB", ["7946", "0958"]),
+        ("5 00.+3212345678", "BE", ["12345678"]),
+        ("1.+44 20 7946 0958", None, ["7946", "0958"]),
+        ("150,+44 20 7946 0958", None, ["7946", "0958"]),
+    ],
+)
+def test_a_plus_starts_a_number_whatever_stands_before_it(call_data, text, region, gone):
+    after = text_after(call_data, text, region=region)
+    assert not [part for part in gone if part in after], after
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("call 34 41 23 45 38.07", "DK", "call [phone-A] 38.07"),
+        ("Rs 150 6123-4567 and", "PA", "Rs 150 [phone-A] and"),
+        ("order 4471 1800 111 2222 x", "GT", "order 4471 [phone-A] x"),
+    ],
+)
+def test_a_neighbour_is_taken_with_a_number_only_when_the_cut_cannot_tell_them_apart(call_data, text, region, after):
+    """Two readings covering as many digits ("8821 8123" and "8123 4567") are both taken; a shorter one sharing
+    digits with the number, or one holding a decimal or a time, is a neighbour (the second review)."""
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "gone"),
+    [
+        ("+975 2 345 678 2 345 678", "BT", ["345", "678"]),
+        ("six one two three four five six seven six one two three four five six seven two four", "SG", ["seven two"]),
+    ],
+)
+def test_a_second_number_whose_start_the_patterns_took_is_taken_to_its_last_digit(call_data, text, region, gone):
+    """It runs on past their match by any digits, not by four: it is a number grouped as its country groups it."""
+    after = text_after(call_data, text, region=region)
+    assert not [part for part in gone if part in after], after
+
+
+def test_spoken_digits_after_a_country_code_are_read_as_one_number(call_data):
+    spoken = " ".join(["one two three four five six seven eight nine zero"] * 2)
+    text = f"2026-07-08 43 1 234567890 {spoken} 2026-05-02"
+    assert text_after(call_data, text, region="AT") == "2026-07-08 [phone-A] 2026-05-02"
