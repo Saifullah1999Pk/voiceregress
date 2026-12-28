@@ -3,10 +3,10 @@
 **Architecture:** `store/redact.py` reads a text through `_PLAIN`, a table that turns one character into one other, so a
 match in the plain text has the same place in the original. Today it maps dashes and slashes, and the digits of three
 scripts. It will map every character whose Unicode category is a decimal digit (`Nd`, 680 characters in 68 scripts) to
-its ASCII digit, built once from `unicodedata`. Everything after (patterns, cutting, numbering plans, labels, the
+its ASCII digit, built from `unicodedata` on first use. Everything after (patterns, cutting, numbering plans, labels, the
 call-id warning) already works on the plain text, so it needs no change. **Spec:** `specs/013-every-digit-script/spec.md`.
 **Constitution check:** passes. Store only, no new dependency (II); privacy by default, only ever adds (VII);
-test-first (IV); claims from counted sweeps (VI).
+test-first (VI); claims from counted sweeps (VI).
 
 ## Files and interfaces
 

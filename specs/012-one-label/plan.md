@@ -9,7 +9,7 @@ already known keeps its label. Because the 0.4.0 key is always looked up first a
 shared a label in 0.4.0 still share it (FR-002). Letters count labels made, not keys. `_valid` becomes `_number`
 (the parsed valid number, or nothing), so a number is read the same way when cutting and when labelling.
 **Spec:** `specs/012-one-label/spec.md`. **Constitution check:** passes. Store only, the core imports nothing new
-(II); privacy by default unchanged, since what is replaced is the same (VII); test-first (IV); the claims come from
+(II); privacy by default unchanged, since what is replaced is the same (VII); test-first (VI); the claims come from
 counted sweeps (VI).
 
 ## Files and interfaces

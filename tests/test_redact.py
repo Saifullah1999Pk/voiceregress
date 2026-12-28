@@ -595,8 +595,9 @@ def as_ascii(text):
     return "".join(str(unicodedata.digit(c)) if unicodedata.category(c) == "Nd" else c for c in text)
 
 
-def test_unicode_has_sixty_eight_digit_scripts():
-    assert len(DIGIT_ZEROS) == 68  # the measure of research.md; a new Unicode version may add more
+def test_unicode_has_at_least_sixty_eight_digit_scripts():
+    # Changed from "exactly 68": Python 3.14's Unicode 16 has 76, and those are read too (the review).
+    assert len(DIGIT_ZEROS) >= 68
 
 
 @pytest.mark.parametrize("zero", DIGIT_ZEROS, ids=hex)
@@ -634,6 +635,35 @@ def test_what_0_5_0_replaced_in_another_script_stays_replaced(call_data):
     assert not any(unicodedata.category(c) == "Nd" for c in after), after
 
 
+def test_two_numbers_in_another_script_keep_a_label_each(call_data):
+    devanagari = in_script("0300 1234567 0301 7654321", 0x966)
+    assert text_after(call_data, devanagari, region="PK") == "[phone-A] [phone-B]"
+
+
+def test_0_5_0_reading_that_adds_no_digit_does_not_join_two_labels(call_data):
+    # 0.5.0's reading of this text found one stretch over both numbers; it covers no digit more, so the two labels of
+    # the ASCII form stay (the review).
+    assert text_after(call_data, "\u0f20 3456789030012 3 4 5 6 7 4 9-8", region="CN") == "[phone-A] [phone-B]"
+
+
+def test_where_0_5_0_reading_adds_digits_the_other_numbers_keep_a_label_each(call_data):
+    # In Myanmar digits 0.5.0's reading takes "3,523" with the numbers around it; the numbers elsewhere in the text are
+    # still cut into one label each (the review: one label for every stretch went untested).
+    text = "+92 300 1234567 0301 7654321 +49 30 123456 3,523 01 23 45 67 89 +92 300 1234567 0301 7654321 0300 1234567"
+    after = text_after(call_data, in_script(text, 0x1040), region="DE")
+    assert after == "[phone-A] [phone-B] [phone-C] [phone-A] [phone-B] [phone-A]"
+
+
+def test_many_numbers_in_another_script_are_quick(call_data):
+    import time
+
+    text = " ".join(["\u0966\u0969\u0966\u0966\u0967\u0968\u0969\u096a\u096b\u096c\u096d"] * 16000)
+    started = time.perf_counter()
+    after = text_after(call_data, text, region="PK")
+    assert time.perf_counter() - started < 5
+    assert after.count("[phone-A]") == 16000
+
+
 def test_a_number_written_in_mixed_scripts_is_replaced(call_data):
     assert text_after(call_data, "Mine is \u09660\u0e510 1\u09e823\u0be94567.") == "Mine is [phone-A]."
 
@@ -650,7 +680,7 @@ def test_a_call_id_with_a_number_in_another_script_is_warned_about():
 
 def test_random_texts_in_random_scripts_lose_at_least_what_their_ascii_form_loses(call_data):
     # Changed from "exactly as their ASCII form": what 0.5.0 replaced reading a script differently is also kept
-    # replaced (FR-003), so a mixed text can lose more ("0300 1234567 1234567": 0.5.0 took the second 1234567 too).
+    # replaced (FR-003), so a mixed text can lose more than its ASCII form, never less.
     import random
 
     rng = random.Random(13)
