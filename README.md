@@ -6,7 +6,7 @@ When a voice agent gets a real call wrong, someone fixes the prompt and tries a 
 mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
 and makes a test that replays that moment against your agent.
 
-`voiceregress` is a working name. Version 0.2, an early version: transcript and audio replay on LiveKit Agents and
+`voiceregress` is a working name. Version 0.3, an early version: transcript and audio replay on LiveKit Agents and
 Pipecat, recorders for both, four kinds of rule. To plug in your own agent, read
 [docs/new-agent.md](docs/new-agent.md) and the small example in [examples/clinic](examples/clinic).
 
@@ -159,9 +159,14 @@ recogniser: my_agent.replay:build_stt   # (agent_inputs, started_at) -> livekit.
 ```
 
 `run` reports transcript and audio tests apart, each with its own count. A recogniser that fails, or does not answer
-within the time limit (`timeout`), is "could not run", not a failed test. Audio replays run one at a time, `--interval` seconds after the last one ended:
-each holds a recogniser connection, and providers limit how many are open at once (LiveKit's free plan: 5, shared with
-your live calls).
+within the time limit (`timeout`, counted from the end of the clip), is "could not run", not a failed test. Audio
+replays run one at a time, `--interval` seconds after the last one ended: each holds a recogniser connection, and
+providers limit how many are open at once (LiveKit's free plan: 5, shared with your live calls).
+
+On LiveKit the clip plays at the speed it was spoken, as on a call, so an audio test takes as long as its clip plus
+the recogniser's answer. LiveKit's gateway client stops listening 3 s after the last final transcript once the audio
+has ended: a clip pushed in at once lost the later lines of recognisers that transcribe at the speed of speech
+(AssemblyAI and Cartesia, in every run measured; Deepgram answers faster and lost nothing).
 
 Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on the call, and again in 10 of 10 replays
 with the call's settings and with today's; local Whisper heard it right 10 of 10
