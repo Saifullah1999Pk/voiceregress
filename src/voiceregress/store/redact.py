@@ -83,9 +83,9 @@ def _apart(plain: str, groups: list[Group], i: int) -> bool:
     return re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]) is not None
 
 
-def _best_cut(plain: str, groups: list[Group], valid: Callable[[str], bool]) -> list[tuple[int, int]]:
-    """The parts of a run that are ``valid``, as (first group, last group): the cut covering the most digits, then
-    the one with fewer parts, then the one whose parts start earlier."""
+def _best_cut(plain: str, groups: list[Group], valid: Callable[[int, int], bool]) -> list[tuple[int, int]]:
+    """The parts of a run that are ``valid`` (given where they start and end), as (first group, last group): the cut
+    covering the most digits, then the one with fewer parts, then the one whose parts start earlier."""
     Key = tuple[int, int, int]  # digits covered, -parts, -sum of the parts' starts
     best: list[tuple[Key, int, tuple[int, int] | None] | None] = [((0, 0, 0), -1, None)] + [None] * len(groups)
 
@@ -106,7 +106,7 @@ def _best_cut(plain: str, groups: list[Group], valid: Callable[[str], bool]) -> 
             size += groups[j][2]
             if size > _LONGEST:
                 break
-            if _apart(plain, groups, j) and valid(plain[groups[i][0] : groups[j][1]]):
+            if _apart(plain, groups, j) and valid(groups[i][0], groups[j][1]):
                 digits, parts, starts = here[0]
                 offer(j + 1, (digits + size, parts - 1, starts - groups[i][0]), i, (i, j))
     found, at = [], len(groups)
@@ -137,16 +137,19 @@ def _run_parts(
     def spans_of(parts: list[tuple[int, int]]) -> list[tuple[int, int]]:
         return [(groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "("), groups[j][1]) for i, j in parts]
 
-    # A number the patterns missed, starting outside their matches, is taken when it is written as its country
-    # writes it, whatever digits stand next to it, which stay (Milestone 10).
+    # A number the patterns missed, starting outside their matches and cutting no date, is taken when it is written
+    # as its country writes it, whatever digits stand next to it, which stay (Milestone 10).
     dates = [m.span() for m in _DATE.finditer(plain, start, end)]
-    written = [
-        (a, b)
-        for a, b in spans_of(_best_cut(plain, groups, lambda part: _as_its_country_writes(part, region)))
-        if not any(m.start() <= a < m.end() for m in before) and not any(c < b and a < d for c, d in dates)
-    ]
+
+    def written_one(a: int, b: int) -> bool:
+        alone = (a, b) == (start, end)  # a whole run Milestone 9 took stays taken, dates and all (add-only)
+        if any(m.start() <= a < m.end() for m in before) or (not alone and any(c < b and a < d for c, d in dates)):
+            return False
+        return _as_its_country_writes(plain[a:b], region, alone=alone)
+
+    written = spans_of(_best_cut(plain, groups, written_one))
     if before:
-        spans = spans_of(_best_cut(plain, groups, lambda part: _valid(part, region)))
+        spans = spans_of(_best_cut(plain, groups, lambda a, b: _valid(plain[a:b], region)))
         kept: list[tuple[int, int]] = []
         for a, b in spans:
             match = next((m for m in before if m.start() <= a < m.end()), None)
@@ -176,18 +179,33 @@ def _beyond(plain: str, a: int, b: int, before: list[re.Match[str]]) -> int:
     return sum(len(_digits_all(piece)) for piece in outside)
 
 
-def _as_its_country_writes(written: str, region: str | None) -> bool:
+def _as_its_country_writes(written: str, region: str | None, *, alone: bool = True) -> bool:
     """A valid number written with ``+`` or ``00``, or whose figures are those of its national format, trunk prefix
-    included ("0300 1234567", not "300 1234567"), or its country code and national number ("1 415 555 0132"). A list
-    of amounts in a country whose numbers start with 0 is not one, nor anything with a comma inside."""
-    if "," in written or _DATE.search(written) or not _valid(written, region):
+    included ("0300 1234567", not "300 1234567"): a list of amounts in a country whose numbers start with 0 is not
+    one, nor anything with a comma inside. A number that is not ``alone`` in its run, or that starts with its country
+    code and no ``+`` ("1 415 555 0132"), is also grouped as its country groups it, or written as one block: a list
+    of amounts is rarely grouped like a phone number, and a quantity after the number is no group of it."""
+    if "," in written or (not alone and _DATE.search(written)) or not _valid(written, region):
         return False
     if written.lstrip("(").startswith(("+", "00")):
         return True
     digits = _digits_all(written)
     number = phonenumbers.parse(digits, region)
-    national = re.sub(r"\D", "", phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL))
-    return digits in (national, f"{number.country_code}{phonenumbers.national_significant_number(number)}")
+    national = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL)
+    international = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.INTERNATIONAL)
+    code, nsn = str(number.country_code), phonenumbers.national_significant_number(number)
+    found = _ONE_GROUP.findall(written)
+    sizes = tuple(len(_digits_all(group)) for group in found)
+    spoken = not all(group[-1].isdigit() for group in found)  # spoken digits are one group each: no grouping to see
+
+    def blocks(text: str) -> tuple[int, ...]:
+        return tuple(len(group) for group in re.findall(r"\d+", text))
+
+    if digits == re.sub(r"\D", "", national):
+        return alone or spoken or sizes in {blocks(national), (len(digits),)}
+    if digits == code + nsn:
+        return spoken or sizes in {blocks(international), (len(code), len(nsn)), (len(digits),)}
+    return False
 
 
 def _kind(name: str) -> str:

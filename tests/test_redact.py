@@ -707,3 +707,41 @@ def test_with_a_country_random_numbers_among_other_digits_leave_nothing(call_dat
 )
 def test_the_call_id_check_sees_what_import_replaces(text, region, found):
     assert has_phone(text, region) is found
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("43 1280651744 150 rupees", "AT", "[phone-A] 150 rupees"),
+        ("Call 3 pizzas, 43 1280651744 150 rupees", "AT", "Call 3 pizzas, [phone-A] 150 rupees"),
+        ("43 660219197 2 pizzas", "AT", "[phone-A] 2 pizzas"),
+        ("49 30 1234567 2 pizzas", "DE", "[phone-A] 2 pizzas"),
+        ("Rs 150 43 667808715 2026-12-18", "AT", "Rs 150 [phone-A] 2026-12-18"),
+    ],
+)
+def test_a_quantity_or_a_date_next_to_a_number_with_its_country_code_stays(call_data, text, region, after):
+    """In a country whose numbers vary in length, "43 1280651744 150" is also one valid number: a number carved out
+    of its run is grouped as its country groups it, so the 150 is no group of it (the sweep, 2026-12-28)."""
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    ("text", "region"),
+    [("Totals 290 15 875 885 179 588 ok", "US"), ("Totals 480 140 98 740 517 4 483 489 ok", "US")],
+)
+def test_a_list_not_grouped_like_a_number_stays(call_data, text, region):
+    assert text_after(call_data, text, region=region) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("five five 2026-05-28", "IT", "[phone-A]"),
+        ("two and rupees oh 55340 five 2026-11-09", "DE", "two and rupees [phone-A]"),
+        ("double double one 2026-06-26", "BR", "double [phone-A]"),
+    ],
+)
+def test_a_whole_run_milestone_9_took_stays_taken_dates_and_all(call_data, text, region, after):
+    """``after`` is Milestone 9's output (63250ec): "a date is never a number" holds only for a number carved out of
+    a longer run, or these would be given back (the add-only sweep, 2026-12-28)."""
+    assert text_after(call_data, text, region=region) == after
