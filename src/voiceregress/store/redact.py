@@ -220,8 +220,11 @@ class Redaction(Model):
     patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[Pattern]] = {}
 
 
-def has_phone(text: str) -> bool:
-    return _PHONE.search(text.replace("_", " ").translate(_PLAIN)) is not None
+def has_phone(text: str, region: str | None = None) -> bool:
+    """Would redaction with this country replace a phone number in ``text``, an id: underscores, and a dash after a
+    letter ("call-415..."), read as spaces."""
+    plain = re.sub(r"_|(?<=[^\W\d_])-", " ", text)
+    return _Labels(Redaction(region=region))._phones_out(plain) != plain
 
 
 def _digits_all(text: str) -> str:

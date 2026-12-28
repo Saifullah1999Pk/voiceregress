@@ -693,3 +693,17 @@ def test_with_a_country_random_numbers_among_other_digits_leave_nothing(call_dat
             continue
         after = text_after(call_data, text, region="US")
         assert not [part for part in number.split() if part in after.split()], (text, after)
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "found"),
+    [
+        ("call-415_555_0132", "US", True),
+        ("call-415_555_0132", None, False),
+        ("room-138-0000-0000", "CN", True),
+        ("call-_923001234567_ab", None, True),
+        ("call-2026-12-28_7", "US", False),
+    ],
+)
+def test_the_call_id_check_sees_what_import_replaces(text, region, found):
+    assert has_phone(text, region) is found

@@ -78,7 +78,7 @@ def _import(config: Config, args: argparse.Namespace) -> int:
     call, replaced = redact(call, config.redact)
     if replaced and call.audio:
         print("warning: the audio was not changed and may still hold what was replaced in the text", file=sys.stderr)
-    if config.redact.phones and has_phone(call.call_id):
+    if config.redact.phones and has_phone(call.call_id, config.redact.region):
         print("warning: the call id looks like it holds a phone number; it was kept", file=sys.stderr)
     FileCallStore(config.store).put(call)
     print(f"Imported {call.call_id}: {len(call.events)} events")
