@@ -697,6 +697,48 @@ def test_random_texts_in_random_scripts_lose_at_least_what_their_ascii_form_lose
         assert all(d in left for d in re.sub(r"\D", "", after)), (text, after, ascii_after)
 
 
+# Milestone 14: a home number written without its trunk prefix (the 0), when it is all of its run of digits.
+WITHOUT_THE_0 = [
+    ("IN", "98765 43210"),
+    ("IN", "9876543210"),
+    ("IN", "81234 56789"),
+    ("PK", "3001234567"),
+    ("GB", "7400 123456"),
+    ("NG", "802 123 4567"),
+    ("NG", "8021234567"),
+    ("TR", "501 234 56 78"),
+]
+
+
+@pytest.mark.parametrize(("region", "number"), WITHOUT_THE_0)
+def test_with_a_country_a_number_written_without_its_0_is_replaced(call_data, region, number):
+    assert text_after(call_data, f"My number is {number}, thanks.", region=region) == "My number is [phone-A], thanks."
+
+
+def test_a_number_without_its_0_has_the_label_of_its_other_writings(call_data):
+    text = "98765 43210 or 9876543210 or +91 98765 43210 or 098765 43210"
+    assert text_after(call_data, text, region="IN") == "[phone-A] or [phone-A] or [phone-A] or [phone-A]"
+
+
+def test_an_agent_reading_back_ten_digits_has_them_replaced(call_data):
+    text = "We'll call you back at 3001234567. Have a great day!"
+    assert text_after(call_data, text, region="PK") == "We'll call you back at [phone-A]. Have a great day!"
+
+
+@pytest.mark.parametrize(
+    ("text", "region"),
+    [
+        ("Totals 39714 61161 89684 51993", "IN"),  # a list: nothing is carved out of it
+        ("98765 43210 2 pizzas", "IN"),  # next to other digits: left, as before
+        ("987 654 3210", "IN"),  # not grouped as India groups it
+        ("My number is 9876543210", None),  # no country: as before
+        ("My number is 3001234567", None),
+    ],
+)
+def test_a_number_without_its_0_is_left_where_it_cannot_be_told_from_other_digits(call_data, text, region):
+    assert text_after(call_data, text, region=region) == text
+
+
 def test_with_a_country_forty_thousand_digits_are_quick(call_data):
     import time
 

@@ -229,10 +229,11 @@ def _beyond(plain: str, a: int, b: int, before: list[re.Match[str]]) -> int:
 @functools.lru_cache(maxsize=8192)
 def _as_its_country_writes(written: str, region: str | None, *, alone: bool = True) -> bool:
     """A valid number written with ``+`` or ``00``, or whose figures are those of its national format, trunk prefix
-    included ("0300 1234567", not "300 1234567"): a list of amounts in a country whose numbers start with 0 is not
-    one, nor anything with a comma inside. A number that is not ``alone`` in its run, or that starts with its country
-    code and no ``+`` ("1 415 555 0132"), is also grouped as its country groups it, or written as one block: a list
-    of amounts is rarely grouped like a phone number, and a quantity after the number is no group of it."""
+    included ("0300 1234567"), nothing with a comma inside. A number that is not ``alone`` in its run, or that starts
+    with its country code and no ``+`` ("1 415 555 0132"), is also grouped as its country groups it, or written as one
+    block: a list of amounts is rarely grouped like a phone number, and a quantity after the number is no group of it.
+    Without its trunk prefix ("98765 43210" in India, "3001234567" in Pakistan) a number is taken only ``alone`` and so
+    grouped (Milestone 14): carved out of a longer run it would be taken from lists of amounts."""
     if "," in written or (not alone and _DATE.search(written)):
         return False
     if written.lstrip("(").startswith(("+", "00")):
@@ -265,6 +266,9 @@ def _as_its_country_writes(written: str, region: str | None, *, alone: bool = Tr
         if digits == re.sub(r"\D", "", national) and (alone or spoken or sizes in {blocks(national), (len(digits),)}):
             return True
         if digits == code + nsn and (spoken or sizes in {blocks(international), (len(code), len(nsn)), (len(digits),)}):
+            return True
+        without_code = blocks(international)[1:]  # "+91 98765 43210": (5, 5)
+        if alone and digits == nsn != re.sub(r"\D", "", national) and (spoken or sizes in {without_code, (len(nsn),)}):
             return True
     return False
 
