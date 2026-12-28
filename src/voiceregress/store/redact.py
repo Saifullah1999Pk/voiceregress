@@ -64,18 +64,23 @@ _MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is
 Group = tuple[int, int, int, bool]  # start, end, digits, written in figures
 
 
-def _valid(part: str, region: str | None) -> bool:
-    """A valid phone number of ``region``, or of any country when written with ``+`` or ``00`` in front."""
+def _number(part: str, region: str | None) -> phonenumbers.PhoneNumber | None:
+    """The valid phone number ``part`` is, of ``region``, or of any country when written with ``+`` or ``00``."""
     written = part.lstrip("(")
     international = written.startswith("+") or written.startswith("00")
     if not international and region is None:
-        return False
+        return None
     digits = _digits_all(part)
     number = "+" + (digits[2:] if written.startswith("00") else digits) if international else digits
     try:
-        return phonenumbers.is_valid_number(phonenumbers.parse(number, None if international else region))
+        parsed = phonenumbers.parse(number, None if international else region)
     except phonenumbers.NumberParseException:
-        return False
+        return None
+    return parsed if phonenumbers.is_valid_number(parsed) else None
+
+
+def _valid(part: str, region: str | None) -> bool:
+    return _number(part, region) is not None
 
 
 def _apart(plain: str, groups: list[Group], i: int) -> bool:
@@ -292,8 +297,15 @@ def _digits_all(text: str) -> str:
     return out
 
 
-def _digits(text: str) -> str:
-    return _digits_all(text)[-_SAME_NUMBER:]
+def _keys(part: str, region: str | None) -> tuple[str, ...]:
+    """What tells a replaced number from another: its last digits as written (0.4.0's key, always first), then, if it
+    is a valid number, its last digits written with its country code ("06 12 34 56 78" in FR as "+33 6 12 34 56 78")."""
+    written = _digits_all(part)[-_SAME_NUMBER:]
+    number = _number(part, region)
+    if number is None:
+        return (written,)
+    international = f"{number.country_code}{phonenumbers.national_significant_number(number)}"[-_SAME_NUMBER:]
+    return (written,) if international == written else (written, international)
 
 
 def _letters(n: int) -> str:
@@ -306,12 +318,21 @@ class _Labels:
         self._region = settings.region
         self._patterns = [(k, re.compile(p, re.IGNORECASE)) for k, ps in settings.patterns.items() for p in ps]
         self._known: dict[str, dict[str, str]] = {}
+        self._made: Counter[str] = Counter()
         self.count: Counter[str] = Counter()
 
-    def _label(self, kind: str, same: str) -> str:
+    def _label(self, kind: str, *same: str) -> str:
+        """The label of the first of these keys already seen, or a new one. Every key is then remembered for it, but a
+        key seen before keeps its label: two places that shared a label still do (Milestone 12, FR-002)."""
         self.count[kind] += 1
         known = self._known.setdefault(kind, {})
-        return known.setdefault(same, f"[{kind}-{_letters(len(known))}]")
+        label = next((known[key] for key in same if key in known), None)
+        if label is None:
+            label = f"[{kind}-{_letters(self._made[kind])}]"
+            self._made[kind] += 1
+        for key in same:
+            known.setdefault(key, label)
+        return label
 
     def _replacer(self, kind: str, key: Callable[[str], str]) -> Callable[[re.Match[str]], str]:
         return lambda match: self._label(kind, key(match[0]))
@@ -354,7 +375,7 @@ class _Labels:
             if not inside or any(_ONE_GROUP.search(join) for join in joins):
                 inside = [(start, end)]  # digits no valid number holds: one label for the whole stretch, as 0.2.0
             for a, b in inside:  # else a label for each valid number ("[phone-A] [phone-B]")
-                out += [text[done:a], self._label("phone", _digits(plain[a:b]))]
+                out += [text[done:a], self._label("phone", *_keys(plain[a:b], self._region))]
                 done = b
         return "".join([*out, text[done:]])
 

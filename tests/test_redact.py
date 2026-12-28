@@ -491,6 +491,80 @@ def test_with_a_country_one_number_keeps_one_label(call_data):
     assert "[phone-B]" not in after and after.count("[phone-A]") == 2
 
 
+# Milestone 12: a number whose own digits are fewer than ten got one label at home and another with its country code.
+FIVE_WAYS = [
+    ("FR", ["+33 6 12 34 56 78", "06 12 34 56 78", "0033 6 12 34 56 78", "33 6 12 34 56 78", "+33 (0)6 12 34 56 78"]),
+    ("DE", ["+49 30 1234567", "030 1234567", "0049 30 1234567", "49 30 1234567", "+49 (0)30 1234567"]),
+    ("SE", ["+46 8 123 456 78", "08-123 456 78", "0046 8 123 456 78", "46 8 123 456 78", "+46 (0)8 123 456 78"]),
+    ("CH", ["+41 44 668 18 00", "044 668 18 00", "0041 44 668 18 00", "41 44 668 18 00", "+41 (0)44 668 18 00"]),
+    ("HU", ["+36 1 234 5678", "06 1 234 5678", "0036 1 234 5678", "36 1 234 5678"]),
+]
+
+
+@pytest.mark.parametrize(("region", "ways"), FIVE_WAYS)
+def test_with_a_country_one_number_written_any_way_has_one_label(call_data, region, ways):
+    assert text_after(call_data, " or ".join(ways), region=region) == " or ".join(["[phone-A]"] * len(ways))
+
+
+def test_a_number_joined_to_an_earlier_one_does_not_use_up_a_letter(call_data):
+    text = "06 12 34 56 78 or +33 6 12 34 56 78 or 07 98 76 54 32"
+    assert text_after(call_data, text, region="FR") == "[phone-A] or [phone-A] or [phone-B]"
+
+
+def test_with_a_country_a_number_keeps_its_label_through_the_whole_call(call_data):
+    call_data["events"][0]["text"] = "So that is 06 12 34 56 78?"
+    call_data["events"][4]["text"] = "Yes, +33 6 12 34 56 78."
+    call_data["events"][5]["arguments"] = {"phone": "0033612345678", "minutes": 45}
+    clean, _ = redact(parse(CallRecord, call_data), parse(Redaction, {"region": "FR"}))
+    assert clean.events[0].text == "So that is [phone-A]?"
+    assert clean.events[4].text == "Yes, [phone-A]."
+    assert clean.events[5].arguments == {"phone": "[phone-A]", "minutes": 45}
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("+33 6 12 34 56 78 or 06 12 34 56 79", "FR", "[phone-A] or [phone-B]"),  # two numbers
+        ("+41 21 234 56 78 or +39 02 1234 5678", None, "[phone-A] or [phone-B]"),  # no leading 0 dropped
+        ("+33 6 12 34 56 7 or 06 12 34 56 7", "FR", "[phone-A] or [phone-B]"),  # not valid: keyed as written
+        ("+33 6 12 34 56 78 or 06 12 34 56 78", None, "[phone-A] or [phone-B]"),  # a home number needs the country
+    ],
+)
+def test_numbers_that_are_not_known_to_be_one_keep_two_labels(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    ("text", "region"),
+    [
+        ("+33 (0)6 12 34 56 78 or 06 12 34 56 78", None),  # the same last ten digits as written
+        ("+33 (0)6 12 34 56 78 or 06 12 34 56 78", "FR"),
+        ("+46701234567 or 46701234567", None),
+        ("+46701234567 or 46701234567", "PK"),
+    ],
+)
+def test_numbers_that_shared_a_label_in_0_4_0_still_do(call_data, text, region):
+    assert text_after(call_data, text, region=region) == "[phone-A] or [phone-A]"
+
+
+def test_a_number_that_meets_two_labels_takes_the_one_of_its_digits_as_written(call_data):
+    # Without a country "06..." and "+33 6..." are two labels; "+33 (0)6..." has the digits of the first as written
+    # and is the second as a number. It takes the first, and the second keeps its own (0.4.0 gives A, B, A, B).
+    text = "06 12 34 56 78 or +33 6 12 34 56 78 or +33 (0)6 12 34 56 78 or +33 6 12 34 56 78"
+    assert text_after(call_data, text) == "[phone-A] or [phone-B] or [phone-A] or [phone-B]"
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "zero six one two three four five six seven eight",
+        "\uff10\uff16\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18",
+    ],
+)
+def test_with_a_country_a_number_in_words_or_wide_figures_has_the_label_of_its_international_form(call_data, spoken):
+    assert text_after(call_data, f"{spoken} or +33 6 12 34 56 78", region="FR") == "[phone-A] or [phone-A]"
+
+
 def test_with_a_country_forty_thousand_digits_are_quick(call_data):
     import time
 
