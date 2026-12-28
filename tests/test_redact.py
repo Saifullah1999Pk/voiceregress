@@ -750,3 +750,76 @@ def test_a_whole_run_milestone_9_took_stays_taken_dates_and_all(call_data, text,
 @pytest.mark.xfail(strict=True, reason="README: a number grouped oddly with other digits next to it is still left")
 def test_a_number_grouped_oddly_next_to_other_digits_is_a_known_hole(call_data):
     assert "0132" not in text_after(call_data, "table 12 4155 55 0132", region="US")
+
+
+# --- Milestone 10's review (2026-12-28)
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("numero (3123 456789)", "IT", "numero [phone-A])"),
+        ("(138 00000000)", "CN", "[phone-A])"),
+        ("(4155 550132)", "US", "[phone-A])"),
+    ],
+)
+def test_a_whole_run_in_brackets_milestone_9_took_stays_taken(call_data, text, region, after):
+    """``after`` is Milestone 9's output: the run ends with ")", the number with its last digits."""
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "gone"),
+    [
+        ("order 8821 8123 4567", "SG", ["8123", "4567"]),
+        ("ref 5123 9123 4567", "HK", ["9123", "4567"]),
+        ("Rs 150 312 345", "AD", ["312", "345"]),
+        ("order 0300 1234567 415 555 0132", "US", ["555", "0132"]),
+        ("0612345678 2 06 12 34 36 70", "FR", ["34 36 70"]),
+        ("+1 207 555 0123 2 (201) 555-0123", "US", ["555-0123"]),
+    ],
+)
+def test_no_part_of_a_countrys_number_is_left_next_to_other_digits(call_data, text, region, gone):
+    """An id before a number can also read as a number ("8821 8123"), and 0.2.0's match can swallow a second
+    number's start: a doubt is replaced, the id with it."""
+    after = text_after(call_data, text, region=region)
+    assert not [part for part in gone if part in after], after
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("49 1512 3456789", "DE", "[phone-A]"),
+        ("2 49 1512 3456789 thanks", "DE", "2 [phone-A] thanks"),
+        ("62 812-345-678", "ID", "[phone-A]"),
+        ("table 12 468123456", "SE", "table 12 [phone-A]"),
+    ],
+)
+def test_a_country_code_is_seen_where_the_national_number_could_start_with_it(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
+def test_a_plus_inside_a_carved_number_starts_another_number(call_data):
+    assert text_after(call_data, "150 +376 312 345", region="AD") == "150 [phone-A]"
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("2026-10-09 one two one two three four five six seven eight", "GB", "2026-10-09 [phone-A]"),
+        ("637 +376 712 345", "AD", "637 [phone-A]"),
+        ("5552 46 8 12 34 56 and", "SE", "5552 [phone-A] and"),
+    ],
+)
+def test_a_carved_number_cuts_no_date_and_starts_at_its_plus(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
+def test_spoken_digits_next_to_figures_are_not_held_to_a_grouping(call_data):
+    after = text_after(call_data, "-51 seven one two three four five", region="AD")
+    assert not [word for word in ("seven", "three", "five") if word in after], after
+
+
+def test_a_whole_run_with_a_plus_inside_milestone_9_took_stays_taken(call_data):
+    """Milestone 9's output (63250ec); "+" starts another number only inside a carved one (the add-only sweep)."""
+    assert text_after(call_data, "43151 +1714 two please", region="US") == "[phone-A] please"

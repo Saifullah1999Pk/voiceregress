@@ -65,3 +65,37 @@ Milestone 9, all numbers written with `+` (SC-004).
 example numbers and words, each in 11 settings: 44,000): no digit Milestone 9 replaced is left.
 
 The scripts are in the session's scratchpad, not the repository (they read order-agent's saved texts).
+
+## The independent review (2026-12-28)
+
+About 420,000 texts swept (all 245 regions for numbers in context; 180,000 random add-only texts in 45 settings;
+4,800 two-number texts; 20,000 room names and call ids). It found, each now a test:
+
+- **Critical, add-only broken:** a whole run ending with ")" ("(4155 550132)" in US, "(138 00000000)" in CN) was not
+  seen as a whole run, so the grouping rule refused what Milestone 9 took. Fixed (a whole run is from its first group
+  to its last); then 0 give-backs.
+- **Half a number left:** in fixed-length plans an id before a number can also be a valid number ("order 8821 8123
+  4567" in SG gave "order [phone-A] 4567"). Now every valid number sharing digits with a chosen one is taken too, the
+  id with it (a doubt is replaced).
+- **Country code without "+" in DE, ID, XK, SE:** "4915123456789" is also a valid German national number, so it never
+  read as 49 + number. Now also read as international when the digits start with the country's code.
+- **A second number whose start 0.2.0's match swallowed** ("order 0300 1234567 415 555 0132" in US gave "[phone-A]
+  555 0132"): most of the two-number leaks. Now a number grouped as its country groups it, starting after the start
+  of 0.2.0's match, is taken when it runs on past the match by a number's worth of digits (Milestone 9's rule).
+- **A "+" inside a carved number** absorbed an amount ("150 +376 312 345"): refused, for carved numbers only. The
+  add-only sweep found that applying it to whole runs gave back "43151 +1714 two" (US), so it is not.
+- **Untested branches:** three mutations survived; tests added for the date cut, the spoken-digit exemption and the
+  "+" refusal. The early return for "+"/"00" numbers stays nearly equivalent: 0.2.0's patterns already take them, and
+  the mutant differs only in which label a repeated number gets.
+- One example was wrong: "room 22 12 34 56 78" (DK) leaves 78 correctly, since "12 34 56 78" is no valid Danish
+  number but "22 12 34 56" is.
+
+Left as minor: the same number written two ways can get two labels where the last ten digits differ ("06 12 34 56
+78" and "33 6 12 34 56 78" in FR; "0046 8 12 34 56" and "46 8 12 34 56" in SE). This was there before Milestone 10;
+changing the label key would change labels in stored tests, so it is a later decision. A few UUID segments read as
+numbers in `has_phone` with a region (12 in 20,000 names in DE); it only drives a warning. Speed: a pathological DE
+text (1,500 lines of 63 groups) takes twice Milestone 9's time; real texts 3-15% more.
+
+After the fixes: order-agent's texts identical to Milestone 9 (no country, PK, US); add-only 0 of 176,000 (two
+seeds); FR-001 writings 0 leaks in the 10-country sweep; newly labelled lists unchanged; no country: only `+`
+numbers differ (66 of 24,500).

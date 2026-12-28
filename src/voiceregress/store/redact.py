@@ -137,17 +137,28 @@ def _run_parts(
     def spans_of(parts: list[tuple[int, int]]) -> list[tuple[int, int]]:
         return [(groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "("), groups[j][1]) for i, j in parts]
 
-    # A number the patterns missed, starting outside their matches and cutting no date, is taken when it is written
-    # as its country writes it, whatever digits stand next to it, which stay (Milestone 10).
+    # A number the patterns missed is taken when it is written as its country writes it, whatever digits stand next
+    # to it, which stay (Milestone 10). It cuts no date and holds no "+" after its start; one starting inside their
+    # match runs on past it by a number's worth of digits (a second number whose start they swallowed).
     dates = [m.span() for m in _DATE.finditer(plain, start, end)]
+    seen: list[tuple[int, int]] = []
 
     def written_one(a: int, b: int) -> bool:
-        alone = (a, b) == (start, end)  # a whole run Milestone 9 took stays taken, dates and all (add-only)
-        if any(m.start() <= a < m.end() for m in before) or (not alone and any(c < b and a < d for c, d in dates)):
+        alone = a == groups[0][0] and b == groups[-1][1]  # a whole run Milestone 9 took stays taken (add-only)
+        if not alone and ("+" in plain[a + 1 : b] or any(c < b and a < d for c, d in dates)):
             return False
-        return _as_its_country_writes(plain[a:b], region, alone=alone)
+        if any(m.start() <= a < m.end() for m in before) and not (
+            any(m.start() < a < m.end() for m in before) and _beyond(plain, a, b, before) >= _A_NUMBER
+        ):
+            return False
+        if _as_its_country_writes(plain[a:b], region, alone=alone):
+            seen.append((a, b))
+            return True
+        return False
 
-    written = spans_of(_best_cut(plain, groups, written_one))
+    chosen = spans_of(_best_cut(plain, groups, written_one))
+    # Another valid number sharing digits with a chosen one ("8821 8123" and "8123 4567"): a doubt is replaced.
+    written = _merged(chosen + [(a, b) for a, b in seen if any(c < b and a < d for c, d in chosen)])
     if before:
         spans = spans_of(_best_cut(plain, groups, lambda a, b: _valid(plain[a:b], region)))
         kept: list[tuple[int, int]] = []
@@ -185,15 +196,13 @@ def _as_its_country_writes(written: str, region: str | None, *, alone: bool = Tr
     one, nor anything with a comma inside. A number that is not ``alone`` in its run, or that starts with its country
     code and no ``+`` ("1 415 555 0132"), is also grouped as its country groups it, or written as one block: a list
     of amounts is rarely grouped like a phone number, and a quantity after the number is no group of it."""
-    if "," in written or (not alone and _DATE.search(written)) or not _valid(written, region):
+    if "," in written or (not alone and _DATE.search(written)):
         return False
     if written.lstrip("(").startswith(("+", "00")):
-        return True
+        return _valid(written, region)
+    if region is None:
+        return False
     digits = _digits_all(written)
-    number = phonenumbers.parse(digits, region)
-    national = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL)
-    international = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.INTERNATIONAL)
-    code, nsn = str(number.country_code), phonenumbers.national_significant_number(number)
     found = _ONE_GROUP.findall(written)
     sizes = tuple(len(_digits_all(group)) for group in found)
     spoken = not all(group[-1].isdigit() for group in found)  # spoken digits are one group each: no grouping to see
@@ -201,10 +210,25 @@ def _as_its_country_writes(written: str, region: str | None, *, alone: bool = Tr
     def blocks(text: str) -> tuple[int, ...]:
         return tuple(len(group) for group in re.findall(r"\d+", text))
 
-    if digits == re.sub(r"\D", "", national):
-        return alone or spoken or sizes in {blocks(national), (len(digits),)}
-    if digits == code + nsn:
-        return spoken or sizes in {blocks(international), (len(code), len(nsn)), (len(digits),)}
+    # Read as a national number, and, where the digits start with the country's code, as an international one: in
+    # Germany "4915123456789" is also a valid national number, which keeps the 49 (the review).
+    readings = [digits]
+    if digits.startswith(str(phonenumbers.country_code_for_region(region))):
+        readings.append("+" + digits)
+    for reading in readings:
+        try:
+            number = phonenumbers.parse(reading, region)
+        except phonenumbers.NumberParseException:
+            continue
+        if not phonenumbers.is_valid_number(number):
+            continue
+        national = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL)
+        international = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.INTERNATIONAL)
+        code, nsn = str(number.country_code), phonenumbers.national_significant_number(number)
+        if digits == re.sub(r"\D", "", national) and (alone or spoken or sizes in {blocks(national), (len(digits),)}):
+            return True
+        if digits == code + nsn and (spoken or sizes in {blocks(international), (len(code), len(nsn)), (len(digits),)}):
+            return True
     return False
 
 
