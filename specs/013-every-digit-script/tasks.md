@@ -9,4 +9,4 @@
 - [x] T003 Sweeps against 0.5.0: SC-001 to SC-004, speed; results in `research.md`
 - [x] T004 README "Personal data"; `specs/README.md` row 13 (FR-005)
 - [x] T005 Independent review; fixes test-first; sweeps again after every fix
-- [ ] T006 PR, CI, merge; notes
+- [x] T006 PR, CI, merge; notes
