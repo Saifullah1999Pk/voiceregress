@@ -19,10 +19,11 @@ Decisions that outlive a milestone are in [`docs/decisions/`](../docs/decisions/
 | 11 | [Audio at the speed it was spoken](011-real-time-audio/) | On LiveKit an audio test's clip plays in real time, as on a call; the time limit counts from the clip's end | Through LiveKit's gateway, AssemblyAI and Cartesia lost a clip's second line in 3 of 3 runs pushed at once, and heard both in 3 of 3 with the change; Deepgram's words unchanged | 0.4.0 |
 | 12 | [One number, one label](012-one-label/) | With the project's country, a number keeps one label however it is written ("06 12 34 56 78" and "+33 6 12 34 56 78" in `FR`); labels are only ever joined | Example numbers of every country in five writings: one label in 3,285 of 3,305 pairs (0.4.0: 1,599); different numbers of one country joined 0 of 21,508; 120,000 random texts: nothing 0.4.0 joined split; order-agent's labels unchanged | 0.5.0 |
 | 13 | [Phone numbers in every digit script](013-every-digit-script/) | A number written in any of Unicode's 68 digit scripts (Devanagari, Bengali, Thai...) is replaced as in ASCII; what 0.5.0 replaced stays replaced | Numbers replaced in ASCII, written in the 64 other scripts: digits left in 0 of 30,150 texts (0.5.0: 8,064); 100,000 random mixed texts: nothing 0.5.0 or the ASCII form replaced is left; order-agent's texts unchanged | not released |
+| 14 | [Home numbers without their trunk prefix](014-no-trunk-prefix/) | With the project's country, a number written without its leading 0 ("98765 43210" in India, "3001234567" in Pakistan) is replaced when it stands alone | Without the 0, grouped or in one block: 24 of 428 example writings left (before 423), all under 8 digits; 120,000 random runs: nothing replaced before is left; order-agent: one leaked number now replaced; ids and pairs shaped like a number are taken too, measured per country | not released |
 
 Milestones 0-5 are the engineering plan's; 6-8 came from what the proofs showed: 6 because `draft` refused real
 failures, 7 because 6's failures did not come back in replay, 8 because audio tests ran only on LiveKit, 9 to close
-Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit, 12 for Milestone 10's last minor, 13 for a hole Milestone 12's review found.
+Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit, 12 for Milestone 10's last minor, 13 for a hole Milestone 12's review found, 14 for one found while testing 13.
 
 After 0.2.0 each of Milestones 1-8 was checked again: every requirement and edge case given code and a test that
 fails when it breaks, then an independent review that broke behaviours on purpose (each milestone's `tasks.md`, the
@@ -30,4 +31,4 @@ converge tasks, and `research.md`). The fixes they found are in 0.3.0.
 
 ## Next
 
-Not started. A new milestone begins as `014-...` here, with its spec before any code.
+Not started. A new milestone begins as `015-...` here, with its spec before any code.

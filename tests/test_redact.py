@@ -733,6 +733,8 @@ def test_an_agent_reading_back_ten_digits_has_them_replaced(call_data):
         ("987 654 3210", "IN"),  # not grouped as India groups it
         ("My number is 9876543210", None),  # no country: as before
         ("My number is 3001234567", None),
+        ("30498 rupees, 82 items", "DE"),  # a valid German number without its 0, but too short to be taken so
+        ("Room 8123456", "SE"),
     ],
 )
 def test_a_number_without_its_0_is_left_where_it_cannot_be_told_from_other_digits(call_data, text, region):

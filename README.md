@@ -198,7 +198,10 @@ become `[phone-A] [phone-B]` instead of leaving the end of the second, and a num
 is written as its country writes it (`Call 415 555 0132.` with `US`), also with its country code (`1 415 555 0132`)
 and with other digits next to it, which stay (`table 12 [phone-A]`, `[phone-A] 2 pizzas`). Out of a longer run of
 digits it takes only a number grouped as its country groups it, or written as one block, so a list of amounts
-stays. Without a region only numbers written with `+` or `00` in front are checked this way. The warning about a call
+stays. A number written without its leading 0 ("98765 43210" or "9876543210" in `IN`, "3001234567" in `PK`) is seen
+when it stands alone, has at least 8 digits, and is grouped as with its country code or written as one block; so is
+a 10-digit id or a pair of numbers that is, digit for digit, such a number ("order 9876543210", "91031 24618" in
+`IN`). Without a region only numbers written with `+` or `00` in front are checked this way. The warning about a call
 id that holds a phone number uses the region too.
 
 With a region, one number keeps one label however it is written: in `FR`, "06 12 34 56 78", "+33 6 12 34 56 78",

@@ -75,6 +75,9 @@ _GOES_ON = re.compile(r"[.,:]\d")  # a decimal, a thousands group or a time goes
 _LONGEST = 17  # digits in the longest number with its country code and an international prefix
 _DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
 _JOINED = re.compile(r"\d[.:]\d")  # a decimal or a time: no carved number holds one
+# Without its trunk prefix a number is taken only from this many digits: "30498" is a valid German number without
+# its 0, and an amount (Milestone 14).
+_WITHOUT_TRUNK_SHORTEST = 8
 _A_NUMBER = 4  # past the patterns' match, a valid number goes on by a number's worth of digits, not by a quantity
 _MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is left to 0.2.0's patterns
 
@@ -268,7 +271,8 @@ def _as_its_country_writes(written: str, region: str | None, *, alone: bool = Tr
         if digits == code + nsn and (spoken or sizes in {blocks(international), (len(code), len(nsn)), (len(digits),)}):
             return True
         without_code = blocks(international)[1:]  # "+91 98765 43210": (5, 5)
-        if alone and digits == nsn != re.sub(r"\D", "", national) and (spoken or sizes in {without_code, (len(nsn),)}):
+        trunk_left_off = alone and len(nsn) >= _WITHOUT_TRUNK_SHORTEST and digits == nsn != re.sub(r"\D", "", national)
+        if trunk_left_off and (spoken or sizes in {without_code, (len(nsn),)}):
             return True
     return False
 
