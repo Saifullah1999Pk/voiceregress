@@ -565,3 +565,19 @@ def test_a_clip_ends_where_the_command_says(project):
     assert run(*argv) == 0
     with wave.open(str(project / "voice-tests/clips/call-1-5-heard.wav"), "rb") as clip:
         assert clip.getnframes() == (1400 - 900) * 16
+
+
+def test_a_phone_number_only_the_projects_country_finds_in_the_call_id_is_pointed_out(project, call_data, capsys):
+    call_data["call_id"] = "call-415_555_0132"
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    configure(project, "redact: {region: US}\n")
+    assert run("import", "call.json") == 0
+    assert "call id" in capsys.readouterr().err
+
+
+def test_a_call_id_with_no_phone_number_is_not_pointed_out(project, call_data, capsys):
+    call_data["call_id"] = "call-2026-12-28_7"
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    configure(project, "redact: {region: US}\n")
+    assert run("import", "call.json") == 0
+    assert "call id" not in capsys.readouterr().err

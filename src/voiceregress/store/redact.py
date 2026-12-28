@@ -12,6 +12,7 @@ only the latter. Digits no valid number covers are judged by the patterns, as be
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from collections import Counter
@@ -56,6 +57,7 @@ _ONE_GROUP = re.compile(_GROUP, re.IGNORECASE)
 _GOES_ON = re.compile(r"[.,:]\d")  # a decimal, a thousands group or a time goes on here: no number ends here
 _LONGEST = 17  # digits in the longest number with its country code and an international prefix
 _DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
+_JOINED = re.compile(r"\d[.:]\d")  # a decimal or a time: no carved number holds one
 _A_NUMBER = 4  # past the patterns' match, a valid number goes on by a number's worth of digits, not by a quantity
 _MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is left to 0.2.0's patterns
 
@@ -80,12 +82,13 @@ def _apart(plain: str, groups: list[Group], i: int) -> bool:
     """May a number end after group ``i``: a space, a dash or a bracket follows, not a decimal, thousands or time."""
     if i == len(groups) - 1:
         return _GOES_ON.match(plain, groups[i][1]) is None
-    return re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]) is not None
+    # A "+" starts a number, whatever stands before it ("5 00.+44 20 7946 0958"; the second review).
+    return plain[groups[i + 1][0]] == "+" or re.search(r"[\s()-]", plain[groups[i][1] : groups[i + 1][0]]) is not None
 
 
-def _best_cut(plain: str, groups: list[Group], region: str | None) -> list[tuple[int, int]]:
-    """The parts of a run that are valid numbers, as (first group, last group): the cut covering the most digits,
-    then the one with fewer parts, then the one whose parts start earlier."""
+def _best_cut(plain: str, groups: list[Group], valid: Callable[[int, int], bool]) -> list[tuple[int, int]]:
+    """The parts of a run that are ``valid`` (given where they start and end), as (first group, last group): the cut
+    covering the most digits, then the one with fewer parts, then the one whose parts start earlier."""
     Key = tuple[int, int, int]  # digits covered, -parts, -sum of the parts' starts
     best: list[tuple[Key, int, tuple[int, int] | None] | None] = [((0, 0, 0), -1, None)] + [None] * len(groups)
 
@@ -106,7 +109,7 @@ def _best_cut(plain: str, groups: list[Group], region: str | None) -> list[tuple
             size += groups[j][2]
             if size > _LONGEST:
                 break
-            if _apart(plain, groups, j) and _valid(plain[groups[i][0] : groups[j][1]], region):
+            if _apart(plain, groups, j) and valid(groups[i][0], groups[j][1]):
                 digits, parts, starts = here[0]
                 offer(j + 1, (digits + size, parts - 1, starts - groups[i][0]), i, (i, j))
     found, at = [], len(groups)
@@ -125,23 +128,57 @@ def _run_parts(
     """Valid numbers in the run ``plain[start:end]`` to replace besides what 0.2.0's patterns found (``before``).
 
     They only ever add to what is replaced (the second review: every rule that let a digit go opened a leak). In a run
-    the patterns touched, a number must start inside one of their matches and have no ``+`` after its start; in one
-    they did not, only a run that is exactly one number, written as its country writes it ("415 555 0132"), is taken,
-    never a number carved out of a list."""
+    the patterns touched, a number must start inside one of their matches and have no ``+`` after its start. A number
+    they missed entirely is taken when it is written as its country writes it ("415 555 0132", "1 415 555 0132"),
+    whatever digits stand next to it, which stay (Milestone 10); a number with a comma inside is a list."""
     groups = [
         (m.start(), m.end(), len(_digits_all(m[0])), m[0][-1].isdigit()) for m in _ONE_GROUP.finditer(plain, start, end)
     ]
     if not groups or len(groups) > _MOST_GROUPS:
         return []
-    parts = _best_cut(plain, groups, region)
-    spans = [(groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "("), groups[j][1]) for i, j in parts]
+
+    def spans_of(parts: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        return [(groups[i][0] - (plain[groups[i][0] - 1 : groups[i][0]] == "("), groups[j][1]) for i, j in parts]
+
+    # A number the patterns missed is taken when it is written as its country writes it, whatever digits stand next
+    # to it, which stay (Milestone 10). It cuts no date and holds no "+" after its start; one starting inside their
+    # match runs on past it by a number's worth of digits (a second number whose start they swallowed).
+    dates = [m.span() for m in _DATE.finditer(plain, start, end)]
+    seen: list[tuple[int, int]] = []
+
+    def written_one(a: int, b: int) -> bool:
+        alone = a == groups[0][0] and b == groups[-1][1]  # a whole run Milestone 9 took stays taken (add-only)
+        if not alone and (
+            "+" in plain[a + 1 : b] or _JOINED.search(plain, a, b) or any(c < b and a < d for c, d in dates)
+        ):
+            return False
+        if any(m.start() <= a < m.end() for m in before) and not (
+            any(m.start() < a < m.end() for m in before) and _beyond(plain, a, b, before) > 0
+        ):
+            return False
+        if _as_its_country_writes(plain[a:b], region, alone=alone):
+            seen.append((a, b))
+            return True
+        return False
+
+    chosen = spans_of(_best_cut(plain, groups, written_one))
+    # Another valid number sharing digits with a chosen one and covering as many ("8821 8123" and "8123 4567"): the
+    # cut cannot tell which is the number, and a doubt is replaced. A shorter one is a neighbour (the second review).
+    size = {span: len(_digits_all(plain[span[0] : span[1]])) for span in seen}
+    tied = [
+        (a, b)
+        for a, b in seen
+        if any(c < b and a < d and size[(a, b)] >= len(_digits_all(plain[c:d])) for c, d in chosen)
+    ]
+    written = _merged(chosen + tied)
     if before:
+        spans = spans_of(_best_cut(plain, groups, lambda a, b: _valid(plain[a:b], region)))
         kept: list[tuple[int, int]] = []
         for a, b in spans:
             match = next((m for m in before if m.start() <= a < m.end()), None)
             if match is None or "+" in plain[a + 1 : b]:
                 continue
-            after_one = [end for _, end in kept if match.start() <= end <= a]
+            after_one = [end for _, end in kept + written if match.start() <= end <= a]
             since = max([match.start(), *after_one])
             beyond = _beyond(plain, a, b, before)
             # It starts where the match starts or another number ends. Only the second of two numbers runs on past
@@ -149,11 +186,8 @@ def _run_parts(
             runs_on = beyond == 0 or (after_one and since == max(after_one) and beyond >= _A_NUMBER)
             if not _digits_all(plain[since:a]) and runs_on and not _DATE.search(plain[a:b]):
                 kept.append((a, b))
-        return kept
-    if len(parts) != 1 or parts[0] != (0, len(groups) - 1) or "," in plain[start:end]:
-        return []
-    written = plain[start:end]
-    return spans if written.lstrip("(").startswith(("+", "00")) or _as_its_country_writes(written, region) else []
+        return _merged(kept + written)
+    return written
 
 
 def _beyond(plain: str, a: int, b: int, before: list[re.Match[str]]) -> int:
@@ -168,15 +202,47 @@ def _beyond(plain: str, a: int, b: int, before: list[re.Match[str]]) -> int:
     return sum(len(_digits_all(piece)) for piece in outside)
 
 
-def _as_its_country_writes(written: str, region: str | None) -> bool:
-    """The number's figures are those of its national format, trunk prefix included ("0300 1234567", not
-    "300 1234567"): a list of amounts in a country whose numbers start with 0 is not one."""
-    try:
-        number = phonenumbers.parse(_digits_all(written), region)
-    except phonenumbers.NumberParseException:
+@functools.lru_cache(maxsize=8192)
+def _as_its_country_writes(written: str, region: str | None, *, alone: bool = True) -> bool:
+    """A valid number written with ``+`` or ``00``, or whose figures are those of its national format, trunk prefix
+    included ("0300 1234567", not "300 1234567"): a list of amounts in a country whose numbers start with 0 is not
+    one, nor anything with a comma inside. A number that is not ``alone`` in its run, or that starts with its country
+    code and no ``+`` ("1 415 555 0132"), is also grouped as its country groups it, or written as one block: a list
+    of amounts is rarely grouped like a phone number, and a quantity after the number is no group of it."""
+    if "," in written or (not alone and _DATE.search(written)):
         return False
-    national = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL)
-    return re.sub(r"\D", "", national) == _digits_all(written)
+    if written.lstrip("(").startswith(("+", "00")):
+        return _valid(written, region)
+    if region is None:
+        return False
+    digits = _digits_all(written)
+    found = _ONE_GROUP.findall(written)
+    sizes = tuple(len(_digits_all(group)) for group in found)
+    spoken = not all(group[-1].isdigit() for group in found)  # spoken digits are one group each: no grouping to see
+
+    def blocks(text: str) -> tuple[int, ...]:
+        return tuple(len(group) for group in re.findall(r"\d+", text))
+
+    # Read as a national number, and, where the digits start with the country's code, as an international one: in
+    # Germany "4915123456789" is also a valid national number, which keeps the 49 (the review).
+    readings = [digits]
+    if digits.startswith(str(phonenumbers.country_code_for_region(region))):
+        readings.append("+" + digits)
+    for reading in readings:
+        try:
+            number = phonenumbers.parse(reading, region)
+        except phonenumbers.NumberParseException:
+            continue
+        if not phonenumbers.is_valid_number(number):
+            continue
+        national = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.NATIONAL)
+        international = phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.INTERNATIONAL)
+        code, nsn = str(number.country_code), phonenumbers.national_significant_number(number)
+        if digits == re.sub(r"\D", "", national) and (alone or spoken or sizes in {blocks(national), (len(digits),)}):
+            return True
+        if digits == code + nsn and (spoken or sizes in {blocks(international), (len(code), len(nsn)), (len(digits),)}):
+            return True
+    return False
 
 
 def _kind(name: str) -> str:
@@ -209,8 +275,11 @@ class Redaction(Model):
     patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[Pattern]] = {}
 
 
-def has_phone(text: str) -> bool:
-    return _PHONE.search(text.replace("_", " ").translate(_PLAIN)) is not None
+def has_phone(text: str, region: str | None = None) -> bool:
+    """Would redaction with this country replace a phone number in ``text``, an id: underscores, and a dash after a
+    letter ("call-415..."), read as spaces."""
+    plain = re.sub(r"_|(?<=[^\W\d_])-", " ", text)
+    return _Labels(Redaction(region=region))._phones_out(plain) != plain
 
 
 def _digits_all(text: str) -> str:
