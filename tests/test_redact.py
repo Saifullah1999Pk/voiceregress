@@ -1,4 +1,6 @@
 import json
+import sys
+import unicodedata
 
 import pytest
 
@@ -576,6 +578,77 @@ def test_a_home_number_meets_its_country_code_form_that_is_read_only_as_digits(c
 )
 def test_with_a_country_a_number_in_words_or_wide_figures_has_the_label_of_its_international_form(call_data, spoken):
     assert text_after(call_data, f"{spoken} or +33 6 12 34 56 78", region="FR") == "[phone-A] or [phone-A]"
+
+
+# Milestone 13: phone numbers in every Unicode digit script, read as the digits they stand for.
+DIGIT_ZEROS = sorted(
+    {c - unicodedata.digit(chr(c)) for c in range(sys.maxunicode + 1) if unicodedata.category(chr(c)) == "Nd"}
+)
+
+
+def in_script(text, zero):
+    return "".join(chr(zero + int(c)) if "0" <= c <= "9" else c for c in text)
+
+
+def as_ascii(text):
+    return "".join(str(unicodedata.digit(c)) if unicodedata.category(c) == "Nd" else c for c in text)
+
+
+def test_unicode_has_sixty_eight_digit_scripts():
+    assert len(DIGIT_ZEROS) == 68  # the measure of research.md; a new Unicode version may add more
+
+
+@pytest.mark.parametrize("zero", DIGIT_ZEROS, ids=hex)
+def test_a_number_in_any_digit_script_is_replaced(call_data, zero):
+    assert text_after(call_data, f"Mine is {in_script('0300 1234567', zero)}.") == "Mine is [phone-A]."
+    text = f"Call {in_script('+92 300 1234567', zero)} or {in_script('03001234567 0301 7654321', zero)}"
+    assert text_after(call_data, text, region="PK") == "Call [phone-A] or [phone-A] [phone-B]"
+
+
+def test_a_number_in_another_script_has_the_label_of_its_ascii_form(call_data):
+    text = "\u0966\u0969\u0966\u0966 \u0967\u0968\u0969\u096a\u096b\u096c\u096d or 0300 1234567"
+    assert text_after(call_data, text) == "[phone-A] or [phone-A]"
+
+
+@pytest.mark.parametrize("zero", [0x966, 0x9E6, 0xE50, 0xBE6, 0x1E950, 0x1D7CE], ids=hex)
+@pytest.mark.parametrize("region", [None, "PK", "IN"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is 1,750 rupees at 8:30 on 2026-12-29, 45 minutes, table 12.",
+        "Totals 510 743 796 841 584, call 0300 1234567 or +91 98765 43210.",
+        "Mine is zero three 0 0 1 2 3 4 5 6 7, order 1234 of 2.5 kg.",
+    ],
+)
+def test_a_text_in_another_script_is_redacted_as_its_ascii_form(call_data, zero, region, text):
+    expected = text_after(call_data, text, region=region)
+    assert text_after(call_data, in_script(text, zero), region=region) == in_script(expected, zero)
+
+
+def test_a_number_written_in_mixed_scripts_is_replaced(call_data):
+    assert text_after(call_data, "Mine is \u09660\u0e510 1\u09e823\u0be94567.") == "Mine is [phone-A]."
+
+
+def test_digits_that_are_not_decimal_digits_stay(call_data):
+    superscript = "\u2070\u00b3\u2070\u2070 \u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077"
+    text = f"Call {superscript} or \u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468\u2469"
+    assert text_after(call_data, text) == text
+
+
+def test_a_call_id_with_a_number_in_another_script_is_warned_about():
+    assert has_phone("room_\u0966\u0969\u0966\u0966_\u0967\u0968\u0969\u096a\u096b\u096c\u096d")
+
+
+def test_random_texts_in_random_scripts_are_redacted_as_their_ascii_form(call_data):
+    import random
+
+    rng = random.Random(13)
+    pieces = ["0300 1234567", "+92 301 7654321", "1,750", "8:30", "2026-12-29", "12", "zero three", "rupees", "and"]
+    for _ in range(300):
+        text = " ".join(rng.choice(pieces) for _ in range(rng.randint(2, 7)))
+        mixed = "".join(chr(rng.choice(DIGIT_ZEROS) + int(c)) if "0" <= c <= "9" else c for c in text)
+        region = rng.choice([None, "PK"])
+        assert as_ascii(text_after(call_data, mixed, region=region)) == text_after(call_data, text, region=region)
 
 
 def test_with_a_country_forty_thousand_digits_are_quick(call_data):

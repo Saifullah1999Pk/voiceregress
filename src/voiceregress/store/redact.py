@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import functools
 import re
+import sys
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
@@ -44,8 +45,12 @@ _PHONE = re.compile(
 _PART = re.compile(rf"(double|triple)|(\d+|\b(?:{'|'.join(_WORDS)})\b)", re.IGNORECASE)
 # One character for one, so that a match in the plain text has the same place in the original.
 _PLAIN = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212/"}
+# Every decimal digit, in all of Unicode's scripts ("०३००" in Devanagari, "๐๓๐๐" in Thai), is read as its figure
+# (Milestone 13). Superscript and circled digits are not decimal digits and stay as they are.
 _PLAIN |= {
-    ord(c): str(unicodedata.digit(c)) for start in (0x660, 0x6F0, 0xFF10) for c in map(chr, range(start, start + 10))
+    c: str(unicodedata.digit(chr(c)))
+    for c in range(sys.maxunicode + 1)
+    if unicodedata.category(chr(c)) == "Nd" and not "0" <= chr(c) <= "9"
 }
 _SAME_NUMBER = 10  # +92 300 1234567 and 0300 1234567 are one number: compare the last digits
 
