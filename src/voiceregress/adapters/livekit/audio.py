@@ -2,17 +2,22 @@
 
 The target builds the recogniser exactly as the agent's calls use it. The clip goes in as 20 ms frames, then half a
 second of silence so the recogniser ends the line; its final transcripts, joined, are what it heard. Nothing else of
-the agent runs (ADR-08).
+the agent runs (ADR-08). The frames go in at the speed the clip was spoken, as on a call: LiveKit's gateway client
+ends a stream 3 s after the last final once the input has ended, so a clip pushed at once lost the later lines of a
+recogniser that transcribes at the speed of speech (Milestone 11).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
+import time
 from array import array
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from livekit import rtc
 from livekit.agents import APIConnectOptions, stt, utils
@@ -20,6 +25,8 @@ from livekit.agents import APIConnectOptions, stt, utils
 from voiceregress.schema.cases import TestCase
 from voiceregress.schema.contracts import Observation, Target
 from voiceregress.store.audio import Audio, AudioError, read_wav
+
+_T = TypeVar("_T")
 
 FRAME_MS = 20
 TAIL_MS = 500
@@ -55,9 +62,17 @@ def _frames(audio: Audio) -> list[rtc.AudioFrame]:
 class AudioDriver:
     """``folders`` says where each test's file is: a clip's path is relative to it."""
 
-    def __init__(self, folders: dict[str, Path], timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        folders: dict[str, Path],
+        timeout: float = 30.0,
+        *,
+        clock: Callable[[], float] = time.perf_counter,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
         self._folders = folders
-        self._timeout = timeout
+        self._timeout = timeout  # for the answer, after the clip has played
+        self._clock, self._sleep = clock, sleep
 
     @property
     def mode(self) -> Literal["transcript", "audio"]:
@@ -90,19 +105,36 @@ class AudioDriver:
         recogniser: Any = None
         try:
             frames = _frames(read_wav(self._clip(case)))
+            playing = len(frames) * FRAME_MS / 1000
             async with utils.http_context.open():  # LiveKit's gateway takes its HTTP session from here
                 recogniser = target(case.agent_inputs, case.started_at)
                 try:
-                    heard = await asyncio.wait_for(self._hear(recogniser, frames), self._timeout)
+                    heard = await self._within(self._hear(recogniser, frames), self._timeout + playing)
                 finally:
                     await recogniser.aclose()
         except TimeoutError:
-            return Observation(error=f"no answer from the recogniser within {self._timeout:g} s")
+            return Observation(error=f"no answer from the recogniser within {self._timeout:g} s of the clip's end")
         except Exception as exc:
             return Observation(error=_reason(exc))
         if heard is None:  # LiveKit's gateway stream ends quietly when the recogniser never answers
             return Observation(error="the recogniser gave no final transcript")
         return Observation(heard=heard, model=getattr(recogniser, "model", None))
+
+    async def _within(self, work: Coroutine[Any, Any, _T], limit: float) -> _T:
+        """``work``'s result, or TimeoutError after ``limit`` seconds on the driver's own clock."""
+        task = asyncio.ensure_future(work)
+        watchdog = asyncio.ensure_future(self._sleep(limit))
+        try:
+            await asyncio.wait({task, watchdog}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            watchdog.cancel()
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        if task.cancelled():
+            raise TimeoutError
+        return task.result()
 
     async def _hear(self, recogniser: stt.STT[Any], frames: list[rtc.AudioFrame]) -> str | None:
         """The final transcripts, joined; None when no final transcript came at all (one with no words is "")."""
@@ -111,14 +143,22 @@ class AudioDriver:
             event = await recogniser.recognize(frames, conn_options=once)
             return event.alternatives[0].text.strip() if event.alternatives else ""
         stream = recogniser.stream(conn_options=once)
-        try:
-            for n, frame in enumerate(frames):
+
+        async def play() -> None:
+            start = self._clock()
+            for n, frame in enumerate(frames):  # each frame when its time comes, so the delays do not add up
+                while (wait := start + n * FRAME_MS / 1000 - self._clock()) > 0:  # a sleep can end early
+                    await self._sleep(wait)
                 stream.push_frame(frame)
-                if n % 50 == 0:
-                    await asyncio.sleep(0)
             stream.end_input()
+
+        player = asyncio.create_task(play())
+        try:  # read while it plays: a recogniser that fails stops the run then, not after the clip
             finals = [event async for event in stream if event.type == stt.SpeechEventType.FINAL_TRANSCRIPT]
         finally:
+            player.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await player
             await stream.aclose()
         if not finals:
             return None
