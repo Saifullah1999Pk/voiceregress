@@ -41,3 +41,29 @@ Gateway audio used: about 8.5 minutes of LiveKit's free credit, one connection a
 - The time limit runs on the driver's own clock (a watchdog sleep, not `asyncio.wait_for`), so tests can run a clip
   on a fast clock and still check that the limit starts after the clip.
 - The finals are read while the clip plays: a recogniser that fails stops the run then, not after the clip.
+
+## The independent review (2026-12-29)
+
+Pacing held on the real clock (10.5 s of audio played in 10.51-10.53 s; frames 9 ms late on average, no drift); a
+recogniser failing at a random moment stopped the run at once in 150 of 150 runs; every mutation was caught. It found,
+each now a test:
+
+- **A stream that ends normally while the clip plays** (a plugin whose server closes) gave its partial words as what
+  it heard: a failed test for a run that did not happen. Now "the recogniser stopped listening before the clip
+  ended", could not run. Pushing everything first had hidden this, since the next push failed.
+- **A frame that cannot go in** (a resampler error, a plugin's own `push_frame`) could replace the run's real outcome,
+  skip closing the stream, and make the run wait out the whole limit. The player and the listener are now watched
+  together; the stream is always closed. When the recogniser closes as a frame goes in, the push can fail a moment
+  before the listener sees the end (6 runs in 40 before the fix): the listener gets 0.5 s to show how it ended, and its
+  end comes first.
+- **The stand-in for the gateway client** stopped as soon as its lines ran out, without the 3 s wait, so the time-limit
+  test did not test the limit (a limit without the clip's playing time passed it). It now waits, and that mutation
+  fails two tests.
+- **A caller's own cancellation** during the cleanup after the limit came back as "no answer"; it is now the caller's
+  cancellation.
+- **A recogniser that does not stream** got the clip's playing time added to its limit, against FR-003; it no longer
+  does.
+- `plan.md` named `time.monotonic`; Milestone 4's research note on refusals mid-clip pointed nowhere: both updated.
+
+After the fixes: `tests/test_audio_driver.py` 40 runs in a row and 12 runs four at a time all passed; 8 mutations of
+the driver, each caught by at least one test (the grace period by a test that sets up the race every time).

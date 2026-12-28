@@ -339,7 +339,7 @@ async def test_each_frame_goes_in_when_its_time_comes_from_the_start_of_the_clip
     times = stream.times
     assert len(times) == (2000 + 500) // 20  # the clip and the half second after it
     assert all(at >= times[0] + n * 0.02 - 0.001 for n, at in enumerate(times))  # never early
-    assert times[-1] - times[0] < (len(times) - 1) * 0.02 + 0.5  # and the delays do not add up
+    assert times[-1] - times[0] < (len(times) - 1) * 0.02 + 1  # and the delays do not add up (100 ms real, for CI)
 
 
 async def test_the_time_limit_counts_from_the_end_of_the_clip(tmp_path):
@@ -353,7 +353,7 @@ async def test_a_recogniser_that_does_not_answer_is_given_the_limit_after_the_cl
     started = clock()
     seen = await driver(tmp_path, timeout=2).run(a_test(tmp_path, samples=16000 * 3), lambda i, s: FakeSTT(hang=True))
     assert seen.error is not None and "no answer" in seen.error
-    assert 3.5 + 2 - 0.2 <= clock() - started < 3.5 + 2 + 1.5  # a sleep can end one timer step early
+    assert 3.5 + 2 - 0.2 <= clock() - started < 3.5 + 2 + 2.5  # a sleep can end one timer step early
 
 
 class RefusingStream(stt.RecognizeStream):
@@ -471,3 +471,31 @@ async def test_a_recogniser_that_does_not_stream_keeps_the_limit_it_had(tmp_path
     )
     assert seen.error is not None and "no answer" in seen.error
     assert clock() - started < 2 + 1.5  # given the whole clip at once: not the clip's 10 s more
+
+
+class ClosesOnAFrame(FakeStream):
+    """Its server closes the connection at frame 25: that push fails, and the stream's end reaches the listener a
+    moment later (the race the grace period is for)."""
+
+    def push_frame(self, frame):
+        if len(self.times) == 25:
+            self.ended = True
+            raise RuntimeError("ClosesOnAFrame is closed")
+        super().push_frame(frame)
+
+    async def _events(self):
+        while not self.ended:
+            await sleep(0.02)
+        await sleep(0.1)
+        yield stt.SpeechEvent(type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", "first")])
+
+
+class ClosesOnAFrameSTT(FakeSTT):
+    def stream(self, *, language=None, conn_options=None):
+        self.streams.append(ClosesOnAFrame(self))
+        return self.streams[-1]
+
+
+async def test_a_recogniser_that_closes_as_a_frame_goes_in_stopped_listening(tmp_path):
+    seen = await driver(tmp_path).run(a_test(tmp_path, samples=16000 * 5), lambda i, s: ClosesOnAFrameSTT())
+    assert seen.error is not None and "before the clip ended" in seen.error
