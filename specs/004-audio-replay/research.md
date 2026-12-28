@@ -98,4 +98,6 @@ Left as they are:
   nothing". LiveKit's gateway ends a stream the same quiet way when the recogniser never answers, so the two cannot be
   told apart. The spec's edge case "the recogniser hears nothing at all" holds when it answers with no words.
 - If the gateway refuses while the clip is still going in, the error says the stream is closed, not why. It is still
-  "could not run".
+  "could not run". *Since Milestone 11 the driver listens while the clip plays, so the recogniser's own error comes
+  first, and "the 3 s between finals" above is closed: the clip plays in real time
+  ([research](../011-real-time-audio/research.md)).*

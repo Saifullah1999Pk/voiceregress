@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import time
 import wave
 from array import array
 
@@ -19,8 +20,10 @@ from voiceregress.schema.cases import TestCase
 class FakeStream:
     def __init__(self, owner):
         self.owner, self.samples, self.ended, self.closed, self.sizes = owner, 0, False, False, set()
+        self.times = []
 
     def push_frame(self, frame):
+        self.times.append(clock())
         self.samples += frame.samples_per_channel
         self.sizes.add(frame.samples_per_channel)
 
@@ -31,6 +34,10 @@ class FakeStream:
         return self._events()
 
     async def _events(self):
+        # Changed test (reason): the clip now plays while the finals are read, and a fake that answered at once ended
+        # the run mid-clip; a real stream gives its last finals once the input has ended (Milestone 11).
+        while not self.ended:
+            await sleep(0.02)
         if self.owner.hang:
             await asyncio.sleep(10)
         for kind in (stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.END_OF_SPEECH) * self.owner.noise:
@@ -56,6 +63,8 @@ class FakeSTT(stt.STT):
 
     async def _recognize_impl(self, buffer, *, language=None, conn_options=None):
         self.options = conn_options
+        if self.hang:
+            await asyncio.sleep(10)
         return stt.SpeechEvent(
             type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", " ".join(self.texts))]
         )
@@ -67,6 +76,68 @@ class FakeSTT(stt.STT):
 
     async def aclose(self):
         self.closed = True
+
+
+SPEED = 10  # the tests' clock runs this much faster than a real one: a 12 s clip plays in 1.2 s
+
+
+def clock():
+    return time.perf_counter() * SPEED
+
+
+async def sleep(seconds):
+    await asyncio.sleep(seconds / SPEED)
+
+
+class SpokenPaceStream(stt.RecognizeStream):
+    """LiveKit's gateway client in front of a recogniser that works through the audio at the speed it was spoken
+    (AssemblyAI, Cartesia, measured 2026-12-29): a line's final comes 0.3 s after the line was spoken, counted from the
+    first frame, and once the input has ended the stream ends 3 s after the last final (LiveKit 1.9.1 and 1.9.6,
+    ``inference/stt.py``, ``FINAL_TRANSCRIPT_INACTIVITY_TIMEOUT``)."""
+
+    def __init__(self, owner, conn_options):
+        super().__init__(stt=owner, conn_options=conn_options, sample_rate=16000)
+        self.owner = owner
+
+    async def _run(self):
+        lines, start, heard, ended, last = list(self.owner.lines), None, 0.0, asyncio.Event(), None
+
+        async def take_input():
+            nonlocal start, heard
+            async for item in self._input_ch:
+                if isinstance(item, rtc.AudioFrame):
+                    start = clock() if start is None else start
+                    heard += item.samples_per_channel / item.sample_rate
+            ended.set()
+
+        reader = asyncio.create_task(take_input())
+        while True:  # once the input has ended it waits 3 s after the last final, even with nothing left to say
+            spoken_by, text = lines[0] if lines else (float("inf"), "")
+            if start is not None and heard >= spoken_by and clock() >= start + spoken_by + 0.3:
+                self._event_ch.send_nowait(
+                    stt.SpeechEvent(
+                        type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", text)]
+                    )
+                )
+                last = clock()
+                lines.pop(0)
+            elif ended.is_set() and (last is None or clock() >= last + 3):
+                break  # the gateway client gives up waiting: the lines still to come are lost
+            else:
+                await sleep(0.02)
+        await reader
+
+
+class SpokenPaceSTT(stt.STT):
+    def __init__(self, lines):
+        super().__init__(capabilities=stt.STTCapabilities(streaming=True, interim_results=False))
+        self.lines = lines
+
+    async def _recognize_impl(self, buffer, *, language=None, conn_options=None):
+        raise NotImplementedError
+
+    def stream(self, *, language=None, conn_options=None):
+        return SpokenPaceStream(self, conn_options)
 
 
 def a_test(tmp_path, samples=16000):
@@ -91,7 +162,8 @@ def a_test(tmp_path, samples=16000):
 
 
 def driver(tmp_path, **options):
-    return AudioDriver({"a": tmp_path}, **options)
+    """On the tests' fast clock: a clip plays in real time (Milestone 11), which on a real clock would take seconds."""
+    return AudioDriver({"a": tmp_path}, **{"clock": clock, "sleep": sleep, **options})
 
 
 async def test_the_clip_is_streamed_into_the_recogniser_and_what_it_heard_comes_back(tmp_path):
@@ -110,7 +182,8 @@ async def test_a_recogniser_that_does_not_stream_gets_the_whole_clip(tmp_path):
 
 @pytest.mark.parametrize(("options", "words"), [({"hang": True}, "no answer"), ({"fail": True}, "gateway refused")])
 async def test_a_recogniser_that_fails_is_an_error_not_a_failure(tmp_path, options, words):
-    seen = await driver(tmp_path, timeout=0.2).run(a_test(tmp_path), lambda i, s: FakeSTT(**options))
+    # Changed test (reason): 0.2 s on the tests' fast clock is 20 ms, one step of the Windows timer (Milestone 11)
+    seen = await driver(tmp_path, timeout=2).run(a_test(tmp_path), lambda i, s: FakeSTT(**options))
     assert seen.error is not None and words in seen.error
 
 
@@ -205,7 +278,7 @@ async def test_the_recogniser_has_livekits_http_session(tmp_path):
 @pytest.mark.parametrize("options", [{}, {"hang": True}, {"fail": True}])
 async def test_the_stream_and_the_recogniser_are_closed_however_the_run_ends(tmp_path, options):
     recogniser = FakeSTT(**options)
-    await driver(tmp_path, timeout=0.2).run(a_test(tmp_path), lambda i, s: recogniser)
+    await driver(tmp_path, timeout=2).run(a_test(tmp_path), lambda i, s: recogniser)  # changed: as above
     assert recogniser.closed and recogniser.streams[0].closed
 
 
@@ -244,3 +317,185 @@ def test_an_older_livekit_without_a_final_response_deadline_is_asked_the_same_wa
 
     monkeypatch.setattr(module, "APIConnectOptions", OlderOptions)
     assert module._once(45) == OlderOptions(max_retry=0, timeout=45)
+
+
+# --- Milestone 11 (2026-12-29): the clip plays at the speed it was spoken
+
+TWO_LINES = [(2.0, "the chicken tikka was for 600 rupees"), (9.0, "so for chicken karahi only")]
+
+
+async def test_every_line_of_a_clip_is_heard_by_a_recogniser_working_at_the_speed_of_speech(tmp_path):
+    """Pushed at once, the input ended before the second line was transcribed, and LiveKit's gateway client gave up
+    3 s after the first final: only the first line was heard (AssemblyAI and Cartesia, 3 of 3 runs each)."""
+    recogniser = SpokenPaceSTT(TWO_LINES)
+    seen = await driver(tmp_path).run(a_test(tmp_path, samples=16000 * 12), lambda i, s: recogniser)
+    assert seen.error is None and seen.heard == "the chicken tikka was for 600 rupees so for chicken karahi only"
+
+
+async def test_each_frame_goes_in_when_its_time_comes_from_the_start_of_the_clip(tmp_path):
+    recogniser = FakeSTT()
+    await driver(tmp_path).run(a_test(tmp_path, samples=16000 * 2), lambda i, s: recogniser)
+    [stream] = recogniser.streams
+    times = stream.times
+    assert len(times) == (2000 + 500) // 20  # the clip and the half second after it
+    assert all(at >= times[0] + n * 0.02 - 0.001 for n, at in enumerate(times))  # never early
+    assert times[-1] - times[0] < (len(times) - 1) * 0.02 + 1  # and the delays do not add up (100 ms real, for CI)
+
+
+async def test_the_time_limit_counts_from_the_end_of_the_clip(tmp_path):
+    """A 3.5 s clip with a 4 s limit: its last final comes 0.3 s after the line, and the gateway waits 3 s more."""
+    recogniser = SpokenPaceSTT([(1.0, "chicken"), (2.5, "karahi")])
+    seen = await driver(tmp_path, timeout=4).run(a_test(tmp_path, samples=16000 * 3), lambda i, s: recogniser)
+    assert seen.error is None and seen.heard == "chicken karahi"
+
+
+async def test_a_recogniser_that_does_not_answer_is_given_the_limit_after_the_clip_and_no_more(tmp_path):
+    started = clock()
+    seen = await driver(tmp_path, timeout=2).run(a_test(tmp_path, samples=16000 * 3), lambda i, s: FakeSTT(hang=True))
+    assert seen.error is not None and "no answer" in seen.error
+    assert 3.5 + 2 - 0.2 <= clock() - started < 3.5 + 2 + 2.5  # a sleep can end one timer step early
+
+
+class RefusingStream(stt.RecognizeStream):
+    def __init__(self, owner, conn_options):
+        super().__init__(stt=owner, conn_options=conn_options, sample_rate=16000)
+
+    async def _run(self):
+        raise APIConnectionError("gateway gone")
+
+
+class RefusingSTT(RealSTT):
+    def stream(self, *, language=None, conn_options=None):
+        self.options = conn_options
+        return RefusingStream(self, conn_options)
+
+
+async def test_a_recogniser_that_fails_while_the_clip_plays_stops_the_run_then(tmp_path):
+    started = clock()
+    seen = await driver(tmp_path).run(a_test(tmp_path, samples=16000 * 20), lambda i, s: RefusingSTT())
+    assert seen.error is not None and "gateway gone" in seen.error
+    assert clock() - started < 5  # not after the 20 s clip
+
+
+# --- Milestone 11's review (2026-12-29)
+
+
+class EndsEarlyStream(stt.RecognizeStream):
+    """A plugin whose server closes the connection after a while: its stream ends normally, the clip still playing."""
+
+    def __init__(self, owner, conn_options):
+        super().__init__(stt=owner, conn_options=conn_options, sample_rate=16000)
+
+    async def _run(self):
+        frames = 0
+        async for item in self._input_ch:
+            frames += isinstance(item, rtc.AudioFrame)
+            if frames == 25:
+                self._event_ch.send_nowait(
+                    stt.SpeechEvent(
+                        type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", "first part")]
+                    )
+                )
+                return
+
+
+class EndsEarlySTT(RealSTT):
+    def stream(self, *, language=None, conn_options=None):
+        return EndsEarlyStream(self, conn_options)
+
+
+async def test_a_recogniser_that_stops_listening_before_the_clip_ends_could_not_run(tmp_path):
+    """Before, the whole clip went in first and a push into the closed stream failed; now its partial words would
+    have been judged as what it heard: a failed test for a run that did not happen."""
+    seen = await driver(tmp_path).run(a_test(tmp_path, samples=16000 * 10), lambda i, s: EndsEarlySTT())
+    assert seen.error is not None and "before the clip ended" in seen.error
+
+
+class PushFails(FakeStream):
+    def push_frame(self, frame):
+        if len(self.times) == 10:
+            raise ValueError("cannot resample this frame")
+        super().push_frame(frame)
+
+
+class PushFailsSTT(FakeSTT):
+    def stream(self, *, language=None, conn_options=None):
+        self.options = conn_options
+        self.streams.append(PushFails(self))
+        return self.streams[-1]
+
+
+async def test_a_frame_that_cannot_go_in_stops_the_run_at_once_and_the_stream_is_closed(tmp_path):
+    recogniser, started = PushFailsSTT(hang=True), clock()
+    seen = await driver(tmp_path, timeout=1).run(a_test(tmp_path, samples=16000 * 2), lambda i, s: recogniser)
+    assert seen.error is not None and "cannot resample" in seen.error
+    assert clock() - started < 1.5  # not after the clip and the limit
+    assert recogniser.streams[0].closed
+
+
+async def test_a_callers_own_time_limit_is_its_own_and_the_stream_is_still_closed(tmp_path):
+    recogniser = FakeSTT(hang=True)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(driver(tmp_path).run(a_test(tmp_path, samples=16000 * 5), lambda i, s: recogniser), 0.1)
+    assert recogniser.streams[0].closed
+
+
+class SlowToClose(FakeStream):
+    async def aclose(self):
+        await sleep(5)
+        self.closed = True
+
+
+class SlowToCloseSTT(FakeSTT):
+    def stream(self, *, language=None, conn_options=None):
+        self.streams.append(SlowToClose(self))
+        return self.streams[-1]
+
+
+async def test_a_caller_that_cancels_while_the_run_cleans_up_gets_its_cancellation(tmp_path):
+    """The limit runs out (1.5 s), closing the stream takes 5 s, and the caller cancels in between: that is a
+    cancellation, not "no answer"."""
+    run = asyncio.ensure_future(
+        driver(tmp_path, timeout=0.5).run(a_test(tmp_path), lambda i, s: SlowToCloseSTT(hang=True))
+    )
+    await sleep(3)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+
+async def test_a_recogniser_that_does_not_stream_keeps_the_limit_it_had(tmp_path):
+    started = clock()
+    seen = await driver(tmp_path, timeout=2).run(
+        a_test(tmp_path, samples=16000 * 10), lambda i, s: FakeSTT(streaming=False, hang=True)
+    )
+    assert seen.error is not None and "no answer" in seen.error
+    assert clock() - started < 2 + 1.5  # given the whole clip at once: not the clip's 10 s more
+
+
+class ClosesOnAFrame(FakeStream):
+    """Its server closes the connection at frame 25: that push fails, and the stream's end reaches the listener a
+    moment later (the race the grace period is for)."""
+
+    def push_frame(self, frame):
+        if len(self.times) == 25:
+            self.ended = True
+            raise RuntimeError("ClosesOnAFrame is closed")
+        super().push_frame(frame)
+
+    async def _events(self):
+        while not self.ended:
+            await sleep(0.02)
+        await sleep(0.1)
+        yield stt.SpeechEvent(type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", "first")])
+
+
+class ClosesOnAFrameSTT(FakeSTT):
+    def stream(self, *, language=None, conn_options=None):
+        self.streams.append(ClosesOnAFrame(self))
+        return self.streams[-1]
+
+
+async def test_a_recogniser_that_closes_as_a_frame_goes_in_stopped_listening(tmp_path):
+    seen = await driver(tmp_path).run(a_test(tmp_path, samples=16000 * 5), lambda i, s: ClosesOnAFrameSTT())
+    assert seen.error is not None and "before the clip ended" in seen.error
