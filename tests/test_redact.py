@@ -554,6 +554,19 @@ def test_a_number_that_meets_two_labels_takes_the_one_of_its_digits_as_written(c
     assert text_after(call_data, text) == "[phone-A] or [phone-B] or [phone-A] or [phone-B]"
 
 
+def test_a_number_that_takes_a_label_by_its_country_code_passes_on_its_digits_as_written(call_data):
+    # "+33 (0)6..." takes the first label as a number; "06..." shared a label with it in 0.4.0, by the digits as
+    # written, so it must take the same one (the review: remembering keys only for a new label split them).
+    text = "+33 6 12 34 56 78 or +33 (0)6 12 34 56 78 or 06 12 34 56 78"
+    assert text_after(call_data, text) == "[phone-A] or [phone-A] or [phone-A]"
+
+
+def test_a_home_number_meets_its_country_code_form_that_is_read_only_as_digits(call_data):
+    # "62 812-345-678" is keyed by its last ten digits; the home form's key is cut to ten digits to meet it (the review:
+    # a key of the whole international number gave two labels).
+    assert text_after(call_data, "62 812-345-678 or 0812-345-678", region="ID") == "[phone-A] or [phone-A]"
+
+
 @pytest.mark.parametrize(
     "spoken",
     [

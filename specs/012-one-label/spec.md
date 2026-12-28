@@ -69,7 +69,10 @@ it back as "06 12 34 56 78".
 ## Assumptions
 
 - The key of a valid number is its last ten digits written with the country code, the key 0.4.0 already gives a number
-  written with `+`. Keeping that key, rather than a full international number, is what keeps FR-002: a number 0.4.0
-  read only as digits still meets the same number written with `+`.
+  written with `+`. FR-002 is kept by looking up 0.4.0's key first. The cut to ten digits lets a home number meet the
+  same number written with its country code but no `+`, which is read only as digits ("62 812-345-678" and
+  "0812-345-678" in `ID`); a key of the whole international number would leave them two labels (the review).
+- Two different numbers whose keys meet share a label, and then every writing of either does: joining is never
+  undone (FR-002).
 - Re-importing a call with a number written two ways gives other letters than before. Stored calls and tests are not
   re-imported by any command, so nothing stored changes.

@@ -64,8 +64,10 @@ _MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is
 Group = tuple[int, int, int, bool]  # start, end, digits, written in figures
 
 
+@functools.lru_cache(maxsize=8192)
 def _number(part: str, region: str | None) -> phonenumbers.PhoneNumber | None:
-    """The valid phone number ``part`` is, of ``region``, or of any country when written with ``+`` or ``00``."""
+    """The valid phone number ``part`` is, of ``region``, or of any country when written with ``+`` or ``00``. Cached:
+    cutting a run and labelling its parts read the same parts (the result is only read, never changed)."""
     written = part.lstrip("(")
     international = written.startswith("+") or written.startswith("00")
     if not international and region is None:

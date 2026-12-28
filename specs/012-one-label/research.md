@@ -50,8 +50,29 @@ home form now meets it too. Among the numbering plans' example numbers, which re
 Australian "+61 412 345 678", whatever country it was generated for. A full international key would end this, but it
 would split what 0.4.0 joined without a country ("0300 1234567" and "+92 300 1234567"), so it is not used.
 
+## Review
+
+An independent review (fuzzing 0.4.0 against this version: 27,000 random sequences, 257,000 replaced places, no
+country and 25 countries, user patterns of the kind "phone", values in keys, lists and JSON; 12,240 cases in all 68
+Unicode digit blocks; 6,248 order-agent files with no country, PK, US, FR and GB) found 0 splits, 0 changes in what
+is replaced, 0 letters skipped and 0 errors. Its findings, each acted on:
+
+- **Two mutations no test caught**: remembering keys only when a label is new (it split "+33 (0)6 12 34 56 78" from
+  "06 12 34 56 78" without a country, which 0.4.0 joined), and keying by the whole international number (it gave
+  "62 812-345-678" and "0812-345-678" in `ID` two labels). A test for each; each mutation now fails it.
+- **Joins through a chain**: in `FR`, "06 12 34 56 78" and "+39 06 1234 5678" share 0.4.0's key as written; the French
+  number's other writings now join them too (0.4.0: A, B, B; now A, A, A). Undoing it would split what 0.4.0 joined,
+  so it is written down in the README instead. Among the numbering plans' example numbers, which reuse digits: 15 of
+  238,520 ordered pairs; among random valid numbers: 0 of 40,000 sequences.
+- **Docs**: the README said a number always gets two labels without a country; not where the country code ends in 0
+  ("+60 12-345 6789" and "012-345 6789"), so "can get". The spec gave the wrong reason for the ten-digit cut; fixed.
+- **Speed**: each replaced place was parsed again. `_number` is now cached. 3,000 numbers in one text, first run:
+  1.3 s with `+33` in `FR` (0.4.0: 2.2 s; before the cache 2.6 s), 1.0 s for home forms (0.4.0: 1.7 s).
+
+Side note, not this milestone: neither version replaces a number in Devanagari digits ("०६१२३४५६७८").
+
 ## Tests
 
-18 new tests in `tests/test_redact.py`. 9 failed before the change; the other 9 pin what must not change (one, on the order keys are looked up in, was written after the code and checked by mutation). Six mutations of the new code were each caught:
+20 new tests in `tests/test_redact.py` (two from the review). 9 failed before the change; the other 9 pin what must not change (one, on the order keys are looked up in, was written after the code and checked by mutation). Six mutations of the new code were each caught:
 looking the international key up first, overwriting a key's label, letters counted by keys, only the international key,
 no country passed, only the written key.

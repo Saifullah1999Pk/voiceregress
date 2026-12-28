@@ -203,8 +203,8 @@ id that holds a phone number uses the region too.
 
 With a region, one number keeps one label however it is written: in `FR`, "06 12 34 56 78", "+33 6 12 34 56 78",
 "0033 6 12 34 56 78" and "+33 (0)6 12 34 56 78" are all `[phone-A]`, so a rule can see that the agent read back the
-caller's number. Without one, a number with fewer than ten digits after its country code gets one label written at
-home and another written with the code. Labels are only ever joined, never split, compared with earlier versions; a
+caller's number. Without one, a number with fewer than ten digits after its country code can get one label written
+at home and another written with the code. Labels are only ever joined, never split, compared with earlier versions; a
 call imported again can get other letters, and calls already stored keep theirs.
 
 A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
@@ -219,8 +219,9 @@ in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some wr
 0132"), is still left. With or without one, a short number, time or date right after a phone number can go with it
 ("0300 0000001 150 rupees" gives "[phone-A] rupees"), a list of times or prices, or a string of ten spoken digits,
 can be taken for a phone number, and a short list that is exactly one valid number of the country ("77 02 04 98 06"
-in `US`, "163 141 917" in `IT`) is: a doubt is replaced. Two different numbers whose last ten digits are the same,
-written with their country codes, share a label. `import` prints what it replaced: read it, and read a call
+in `US`, "163 141 917" in `IT`) is: a doubt is replaced. Two different numbers share a label when their last ten
+digits are the same, as written or with their country codes ("06 12 34 56 78" and "+39 06 1234 5678"); then every
+writing of either number in that call has it. `import` prints what it replaced: read it, and read a call
 before you publish a test made from it.
 
 ## What it does not do yet

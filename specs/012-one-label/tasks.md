@@ -11,5 +11,5 @@
   per label; full suite, ruff, mypy (FR-001 to FR-003)
 - [x] T003 Sweeps against 0.4.0 (`scratchpad/m12_measure.py`): SC-001 to SC-004, speed; results in `research.md`
 - [x] T004 README "Personal data"; `specs/README.md` row 12 (FR-005)
-- [ ] T005 Independent review (the plan's review focus); fixes test-first; sweeps again after every fix
+- [x] T005 Independent review (the plan's review focus); fixes test-first; sweeps again after every fix
 - [ ] T006 PR, CI, merge; notes
