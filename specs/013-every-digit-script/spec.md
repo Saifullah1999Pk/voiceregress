@@ -40,8 +40,9 @@ A team's agent speaks Hindi; its recogniser writes the caller's number as "режре
 
 - **FR-001**: Every Unicode decimal digit is read as the digit it stands for, everywhere redaction looks for phone
   numbers (with or without a country, in the call-id warning too).
-- **FR-002**: A text is redacted as the same text with ASCII digits would be: the same places replaced, the same
-  labels.
+- **FR-002**: A text loses at least what the same text with ASCII digits loses, with the same labels. It loses more
+  only where FR-003 keeps what 0.5.0 replaced: 0.5.0 read other scripts' digits differently and sometimes took an
+  amount, or a number the ASCII form leaves, with a number (a sweep found it in 25 of 50,000 random mixed texts).
 - **FR-003**: Only ever adds: nothing 0.5.0 replaced is left; a text with no digits of the newly read scripts is
   redacted exactly as by 0.5.0.
 - **FR-004**: No change to the schema, the test files, evaluation or regression.
@@ -51,7 +52,7 @@ A team's agent speaks Hindi; its recogniser writes the caller's number as "режре
 
 - **SC-001**: The 30,150 texts of the measurement: 0 keep a digit of the number (0.5.0: 8,064).
 - **SC-002**: Random texts mixing numbers, amounts, times and dates in random scripts (also mixed within a number),
-  under 10 settings: each is redacted as its ASCII form is, with the same labels.
+  under 10 settings: each loses at least what its ASCII form loses.
 - **SC-003**: The same random texts: no digit 0.5.0 replaced is left; ASCII-only texts identical to 0.5.0.
 - **SC-004**: order-agent's saved files: identical to 0.5.0 (no country, PK, US).
 - **SC-005**: `git diff` of schema, evaluation and regression over this milestone is empty.

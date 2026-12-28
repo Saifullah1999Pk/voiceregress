@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import unicodedata
 
@@ -625,6 +626,14 @@ def test_a_text_in_another_script_is_redacted_as_its_ascii_form(call_data, zero,
     assert text_after(call_data, in_script(text, zero), region=region) == in_script(expected, zero)
 
 
+def test_what_0_5_0_replaced_in_another_script_stays_replaced(call_data):
+    # In ASCII "3,523" stays next to the numbers; 0.5.0, reading Lao digits differently, took it with them. Its
+    # replacements are kept (only ever adds), and the numbers it left ("67 89") are now replaced too (the sweep).
+    text = in_script("+49 30 123456 3,523 01 23 45 67 89 oh +66212345678", 0xED0)
+    after = text_after(call_data, text, region="US")
+    assert not any(unicodedata.category(c) == "Nd" for c in after), after
+
+
 def test_a_number_written_in_mixed_scripts_is_replaced(call_data):
     assert text_after(call_data, "Mine is \u09660\u0e510 1\u09e823\u0be94567.") == "Mine is [phone-A]."
 
@@ -639,7 +648,9 @@ def test_a_call_id_with_a_number_in_another_script_is_warned_about():
     assert has_phone("room_\u0966\u0969\u0966\u0966_\u0967\u0968\u0969\u096a\u096b\u096c\u096d")
 
 
-def test_random_texts_in_random_scripts_are_redacted_as_their_ascii_form(call_data):
+def test_random_texts_in_random_scripts_lose_at_least_what_their_ascii_form_loses(call_data):
+    # Changed from "exactly as their ASCII form": what 0.5.0 replaced reading a script differently is also kept
+    # replaced (FR-003), so a mixed text can lose more ("0300 1234567 1234567": 0.5.0 took the second 1234567 too).
     import random
 
     rng = random.Random(13)
@@ -648,7 +659,12 @@ def test_random_texts_in_random_scripts_are_redacted_as_their_ascii_form(call_da
         text = " ".join(rng.choice(pieces) for _ in range(rng.randint(2, 7)))
         mixed = "".join(chr(rng.choice(DIGIT_ZEROS) + int(c)) if "0" <= c <= "9" else c for c in text)
         region = rng.choice([None, "PK"])
-        assert as_ascii(text_after(call_data, mixed, region=region)) == text_after(call_data, text, region=region)
+        after, ascii_after = (
+            as_ascii(text_after(call_data, mixed, region=region)),
+            text_after(call_data, text, region=region),
+        )
+        left = iter(re.sub(r"\D", "", ascii_after))
+        assert all(d in left for d in re.sub(r"\D", "", after)), (text, after, ascii_after)
 
 
 def test_with_a_country_forty_thousand_digits_are_quick(call_data):

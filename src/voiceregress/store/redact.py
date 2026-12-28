@@ -45,6 +45,11 @@ _PHONE = re.compile(
 _PART = re.compile(rf"(double|triple)|(\d+|\b(?:{'|'.join(_WORDS)})\b)", re.IGNORECASE)
 # One character for one, so that a match in the plain text has the same place in the original.
 _PLAIN = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212/"}
+# 0.5.0 read Arabic-Indic, Extended Arabic-Indic and full-width digits as figures. What it replaced reading a text so
+# stays replaced (Milestone 13, only ever adds).
+_PLAIN_0_5 = _PLAIN | {
+    ord(c): str(unicodedata.digit(c)) for start in (0x660, 0x6F0, 0xFF10) for c in map(chr, range(start, start + 10))
+}
 # Every decimal digit, in all of Unicode's scripts ("०३००" in Devanagari, "๐๓๐๐" in Thai), is read as its figure
 # (Milestone 13). Superscript and circled digits are not decimal digits and stay as they are.
 _PLAIN |= {
@@ -357,34 +362,57 @@ class _Labels:
 
     def _phones_out(self, text: str) -> str:
         plain = text.translate(_PLAIN)
-        before = list(_PHONE.finditer(plain))  # 0.2.0's patterns: everything they find is replaced
-        parts: list[tuple[int, int]] = []
-        n = 0
-        for run in _RUN.finditer(plain):
-            while n < len(before) and before[n].end() <= run.start():
-                n += 1
-            mine: list[re.Match[str]] = []
-            while n + len(mine) < len(before) and before[n + len(mine)].start() < run.end():
-                mine.append(before[n + len(mine)])
-            parts += _run_parts(plain, run.start(), run.end(), mine, self._region)
+        stretches = _stretches(plain, self._region)
+        if (earlier := text.translate(_PLAIN_0_5)) != plain:  # digits of a script 0.5.0 did not read as figures
+            stretches = _with(stretches, _stretches(earlier, self._region))
         out, done = [], 0
-        parts.sort()
-        k = 0
-        for start, end in _merged([m.span() for m in before] + parts):
-            while k < len(parts) and parts[k][0] < start:
-                k += 1
-            inside = []
-            while k < len(parts) and parts[k][1] <= end:
-                inside.append(parts[k])
-                k += 1
-            edges = [start, *(x for p in inside for x in p), end]
-            joins = [plain[edges[k] : edges[k + 1]] for k in range(0, len(edges), 2)]
-            if not inside or any(_ONE_GROUP.search(join) for join in joins):
-                inside = [(start, end)]  # digits no valid number holds: one label for the whole stretch, as 0.2.0
-            for a, b in inside:  # else a label for each valid number ("[phone-A] [phone-B]")
+        for _, _, inside in stretches:
+            for a, b in inside:  # a label for each valid number ("[phone-A] [phone-B]"), or one for the stretch
                 out += [text[done:a], self._label("phone", *_keys(plain[a:b], self._region))]
                 done = b
         return "".join([*out, text[done:]])
+
+
+Stretch = tuple[int, int, list[tuple[int, int]]]  # start, end, and the parts that get a label each
+
+
+def _stretches(plain: str, region: str | None) -> list[Stretch]:
+    """Where ``plain`` holds phone numbers: 0.2.0's patterns, and the valid numbers of the region's numbering plan."""
+    before = list(_PHONE.finditer(plain))  # 0.2.0's patterns: everything they find is replaced
+    parts: list[tuple[int, int]] = []
+    n = 0
+    for run in _RUN.finditer(plain):
+        while n < len(before) and before[n].end() <= run.start():
+            n += 1
+        mine: list[re.Match[str]] = []
+        while n + len(mine) < len(before) and before[n + len(mine)].start() < run.end():
+            mine.append(before[n + len(mine)])
+        parts += _run_parts(plain, run.start(), run.end(), mine, region)
+    out: list[Stretch] = []
+    parts.sort()
+    k = 0
+    for start, end in _merged([m.span() for m in before] + parts):
+        while k < len(parts) and parts[k][0] < start:
+            k += 1
+        inside = []
+        while k < len(parts) and parts[k][1] <= end:
+            inside.append(parts[k])
+            k += 1
+        edges = [start, *(x for p in inside for x in p), end]
+        joins = [plain[edges[k] : edges[k + 1]] for k in range(0, len(edges), 2)]
+        if not inside or any(_ONE_GROUP.search(join) for join in joins):
+            inside = [(start, end)]  # digits no valid number holds: one label for the whole stretch, as 0.2.0
+        out.append((start, end, inside))
+    return out
+
+
+def _with(mine: list[Stretch], earlier: list[Stretch]) -> list[Stretch]:
+    """``mine`` and what an earlier reading replaced: a stretch of ``mine`` that grows gets one label for all of it."""
+    out: list[Stretch] = []
+    for start, end in _merged([(a, b) for a, b, _ in mine + earlier]):
+        own = [s for s in mine if start <= s[0] and s[1] <= end]
+        out.append(own[0] if len(own) == 1 and own[0][:2] == (start, end) else (start, end, [(start, end)]))
+    return out
 
 
 def _merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
