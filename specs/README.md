@@ -17,10 +17,11 @@ Decisions that outlive a milestone are in [`docs/decisions/`](../docs/decisions/
 | 9 | [Redaction v2](009-redaction-v2/) | `redact.region`: a country's numbering plan finds phone numbers the patterns cut short or missed, and only ever adds to what is replaced | Two numbers in a row get two labels, "415 555 0132" is seen in US; three reviews' sweeps (up to 72,510 texts in eight countries): no digit 0.2.0 removed is left; order-agent's texts unchanged | 0.3.0 |
 | 10 | [A country's number next to other digits](010-redaction-neighbours/) | A number only the numbering plan finds is replaced also with digits next to it ("1 415 555 0132", "table 12 415 555 0132"); the call-id warning uses the region | Sweeps of 10 countries: numbers written as their country writes them left 0 times (Milestone 9: up to 150 of 150); 0 of 44,000 texts give back what Milestone 9 replaced; order-agent's texts unchanged | 0.3.0 |
 | 11 | [Audio at the speed it was spoken](011-real-time-audio/) | On LiveKit an audio test's clip plays in real time, as on a call; the time limit counts from the clip's end | Through LiveKit's gateway, AssemblyAI and Cartesia lost a clip's second line in 3 of 3 runs pushed at once, and heard both in 3 of 3 with the change; Deepgram's words unchanged | 0.4.0 |
+| 12 | [One number, one label](012-one-label/) | With the project's country, a number keeps one label however it is written ("06 12 34 56 78" and "+33 6 12 34 56 78" in `FR`); labels are only ever joined | Example numbers of every country in five writings: one label in 3,285 of 3,305 pairs (0.4.0: 1,599); different numbers of one country joined 0 of 21,508; 120,000 random texts: nothing 0.4.0 joined split; order-agent's labels unchanged | not released |
 
 Milestones 0-5 are the engineering plan's; 6-8 came from what the proofs showed: 6 because `draft` refused real
 failures, 7 because 6's failures did not come back in replay, 8 because audio tests ran only on LiveKit, 9 to close
-Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit.
+Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit, 12 for Milestone 10's last minor.
 
 After 0.2.0 each of Milestones 1-8 was checked again: every requirement and edge case given code and a test that
 fails when it breaks, then an independent review that broke behaviours on purpose (each milestone's `tasks.md`, the
@@ -28,4 +29,4 @@ converge tasks, and `research.md`). The fixes they found are in 0.3.0.
 
 ## Next
 
-Not started. A new milestone begins as `012-...` here, with its spec before any code.
+Not started. A new milestone begins as `013-...` here, with its spec before any code.
