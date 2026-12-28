@@ -13,7 +13,7 @@ Pipecat, recorders for both, four kinds of rule. To plug in your own agent, read
 ## Install
 
 ```console
-pip install "voiceregress[livekit] @ git+https://github.com/Saifullah1999Pk/voiceregress@v0.2.0"
+pip install "voiceregress[livekit] @ git+https://github.com/Saifullah1999Pk/voiceregress@v0.3.0"
 ```
 
 Use the `pipecat` extra for Pipecat agents. Python 3.12 or newer.
