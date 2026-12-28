@@ -10,7 +10,6 @@ recogniser that transcribes at the speed of speech (Milestone 11).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import hashlib
 import time
@@ -30,6 +29,7 @@ _T = TypeVar("_T")
 
 FRAME_MS = 20
 TAIL_MS = 500
+GRACE_SECS = 0.5  # for the listener, after a frame failed
 
 
 def _once(timeout: float) -> APIConnectOptions:
@@ -57,6 +57,22 @@ def _frames(audio: Audio) -> list[rtc.AudioFrame]:
         )
         for i in range(0, len(samples), size)
     ]
+
+
+async def _stopped(task: asyncio.Future[Any]) -> None:
+    """Cancel ``task`` and wait for it to end; its own error or cancellation is not the caller's, but the caller's
+    own cancellation still is."""
+    if task.done():
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+    except Exception:
+        pass
 
 
 class AudioDriver:
@@ -103,17 +119,22 @@ class AudioDriver:
 
     async def run(self, case: TestCase, target: Target) -> Observation:
         recogniser: Any = None
+        streaming = True
         try:
             frames = _frames(read_wav(self._clip(case)))
             playing = len(frames) * FRAME_MS / 1000
             async with utils.http_context.open():  # LiveKit's gateway takes its HTTP session from here
                 recogniser = target(case.agent_inputs, case.started_at)
+                streaming = recogniser.capabilities.streaming  # one that does not stream gets the clip at once
                 try:
-                    heard = await self._within(self._hear(recogniser, frames), self._timeout + playing)
+                    heard = await self._within(
+                        self._hear(recogniser, frames), self._timeout + (playing if streaming else 0)
+                    )
                 finally:
                     await recogniser.aclose()
         except TimeoutError:
-            return Observation(error=f"no answer from the recogniser within {self._timeout:g} s of the clip's end")
+            after = " of the clip's end" if streaming else ""
+            return Observation(error=f"no answer from the recogniser within {self._timeout:g} s{after}")
         except Exception as exc:
             return Observation(error=_reason(exc))
         if heard is None:  # LiveKit's gateway stream ends quietly when the recogniser never answers
@@ -127,12 +148,10 @@ class AudioDriver:
         try:
             await asyncio.wait({task, watchdog}, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            timed_out = watchdog.done() and not task.done()
             watchdog.cancel()
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-        if task.cancelled():
+            await _stopped(task)
+        if timed_out:
             raise TimeoutError
         return task.result()
 
@@ -152,14 +171,31 @@ class AudioDriver:
                 stream.push_frame(frame)
             stream.end_input()
 
-        player = asyncio.create_task(play())
-        try:  # read while it plays: a recogniser that fails stops the run then, not after the clip
-            finals = [event async for event in stream if event.type == stt.SpeechEventType.FINAL_TRANSCRIPT]
+        async def listen() -> list[stt.SpeechEvent]:
+            return [event async for event in stream if event.type == stt.SpeechEventType.FINAL_TRANSCRIPT]
+
+        # It listens while the clip plays: a recogniser or a frame that fails stops the run then, not after the clip.
+        player, listener = asyncio.ensure_future(play()), asyncio.ensure_future(listen())
+        try:
+            await asyncio.wait({player, listener}, return_when=asyncio.FIRST_COMPLETED)
+            if player.done() and player.exception() is not None and not listener.done():
+                # A frame that hit a stream the recogniser had just closed: let the listener see how it ended.
+                grace = asyncio.ensure_future(self._sleep(GRACE_SECS))
+                await asyncio.wait({listener, grace}, return_when=asyncio.FIRST_COMPLETED)
+                grace.cancel()
+            if listener.done():
+                listener.result()  # the recogniser's own error comes first
+                if not player.done() or player.exception() is not None:  # a frame may have hit the closed stream
+                    # It ended normally, the clip still playing: what it heard so far is not what the clip says.
+                    raise RuntimeError("the recogniser stopped listening before the clip ended")
+            player.result()  # a frame that could not go in
+            finals = await listener
         finally:
-            player.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await player
-            await stream.aclose()
+            try:
+                await _stopped(player)
+                await _stopped(listener)
+            finally:
+                await stream.aclose()
         if not finals:
             return None
         return " ".join(text for e in finals if e.alternatives and (text := e.alternatives[0].text.strip()))
