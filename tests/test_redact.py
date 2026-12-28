@@ -745,3 +745,8 @@ def test_a_whole_run_milestone_9_took_stays_taken_dates_and_all(call_data, text,
     """``after`` is Milestone 9's output (63250ec): "a date is never a number" holds only for a number carved out of
     a longer run, or these would be given back (the add-only sweep, 2026-12-28)."""
     assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.xfail(strict=True, reason="README: a number grouped oddly with other digits next to it is still left")
+def test_a_number_grouped_oddly_next_to_other_digits_is_a_known_hole(call_data):
+    assert "0132" not in text_after(call_data, "table 12 4155 55 0132", region="US")
