@@ -10,4 +10,4 @@ Each task: write the tests, see them fail, write the code, see everything pass, 
 - [x] T004 README: audio tests take as long as their clip; "Version 0.3" (FR-005)
 - [x] T005 Live runs through LiveKit's gateway with voiceregress's driver: AssemblyAI and Cartesia on the joined
   clip, 3 each; Saif's two approved tests 3 each; `research.md` (SC-002, SC-003)
-- [ ] T006 `git diff` of schema/store/evaluation/regression empty (SC-004); independent review; fixes; PR
+- [x] T006 `git diff` of schema/store/evaluation/regression empty (SC-004); independent review; fixes; PR
