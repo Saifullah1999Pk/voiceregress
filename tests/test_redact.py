@@ -270,8 +270,6 @@ CLOSED_HOLES = [
 # a time or a date 0.2.0 took with a number stays taken: replaced too much, never too little.
 STILL_HOLES = [
     ("0300 0000001 150 rupees", "PK", "[phone-A] 150 rupees"),
-    ("0300 0000001 22:00", "PK", "[phone-A] 22:00"),
-    ("0300-0000001. 2026-12-18", "PK", "[phone-A]. 2026-12-18"),
 ]
 
 
@@ -284,6 +282,33 @@ def test_a_known_hole_that_replaces_too_much(call_data, text, region, after):
 @pytest.mark.parametrize(("text", "region", "after"), CLOSED_HOLES)
 def test_a_hole_of_0_2_0_is_closed_by_the_projects_country(call_data, text, region, after):
     assert text_after(call_data, text, region=region) == after
+
+
+# Milestone 19: a time or a date right after a number is no part of it (two holes of 0.2.0, closed).
+@pytest.mark.parametrize("region", [None, "PK"])
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        ("0300 0000001 22:00", "[phone-A] 22:00"),
+        ("0300-0000001. 2026-12-18", "[phone-A]. 2026-12-18"),
+        ("Call 0300 1234567 9:30 pm.", "Call [phone-A] 9:30 pm."),
+        ("0300 1234567 9:30 or 0301 7654321 2026-01-05", "[phone-A] 9:30 or [phone-B] 2026-01-05"),
+    ],
+)
+def test_a_time_or_a_date_right_after_a_number_stays(call_data, text, after, region):
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        ("0300 0000001-22:00", "[phone-A]:00"),  # joined to the number with no space: as 0.9.0
+        ("0300 000 22:00", "[phone-A]:00"),  # the digits before it are no phone number by themselves: as 0.9.0
+        ("0300 0000001.22:00", "[phone-A]:00"),  # a full stop with no space: no sentence ends there; as 0.9.0
+    ],
+)
+def test_a_time_that_cannot_be_told_from_the_number_is_taken_as_before(call_data, text, after):
+    assert text_after(call_data, text) == after
 
 
 def test_a_list_of_times_stays_replaced_on_purpose(call_data):
@@ -427,8 +452,9 @@ def test_without_a_country_decimals_are_not_numbers_with_an_international_prefix
     assert text_after(call_data, text) == text
 
 
-def test_without_a_country_a_number_and_a_date_are_as_before(call_data):
-    assert text_after(call_data, "031 00690344 2026-07-19") == "[phone-A]-07-19"  # 0.2.0's output
+def test_without_a_country_a_date_after_a_number_stays(call_data):
+    # Changed in Milestone 19: 0.2.0 took the date's year with the number ("[phone-A]-07-19"); the date now stays.
+    assert text_after(call_data, "031 00690344 2026-07-19") == "[phone-A] 2026-07-19"
 
 
 @pytest.mark.parametrize(
@@ -872,7 +898,7 @@ def test_a_country_never_leaves_a_number_that_none_removes(call_data):
         ("+92 617069274, three", "PK", "[phone-A], three"),
         ("061-6185398, 6 rupees", "PK", "[phone-A], 6 rupees"),
         ("0412287210 two", "PK", "[phone-A] two"),
-        ("031 - 00628096 2026-05-01", "PK", "[phone-A]-05-01"),
+        ("031 - 00628096 2026-05-01", "PK", "[phone-A] 2026-05-01"),  # Milestone 19: the date stays (was "-05-01")
     ],
 )
 def test_a_number_does_not_run_on_past_the_patterns_into_a_quantity(call_data, text, region, after):

@@ -220,8 +220,8 @@ are not caught. Nor is a phone number a tool was given as a plain number (`30012
 what a test compares. Without a `region`, two phone numbers right next to each other can leave the end of the second
 in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen at all ("415 555
 0132"). With one, a number the patterns miss, grouped oddly and with other digits next to it ("table 12 4155 55
-0132"), is still left. With or without one, a short number, time or date right after a phone number can go with it
-("0300 0000001 150 rupees" gives "[phone-A] rupees"), a list of times or prices, or a string of ten spoken digits,
+0132"), is still left. With or without one, a short number right after a phone number can go with it ("0300 0000001
+150 rupees" gives "[phone-A] rupees"); a time or a date after it stays ("[phone-A] 22:00"). A list of times or prices, or a string of ten spoken digits,
 can be taken for a phone number, and a short list that is exactly one valid number of the country ("77 02 04 98 06"
 in `US`, "163 141 917" in `IT`) is: a doubt is replaced. Two different numbers share a label when their last ten
 digits are the same, as written or with their country codes ("06 12 34 56 78" and "+39 06 1234 5678"); then every
