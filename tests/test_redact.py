@@ -715,6 +715,20 @@ def test_with_a_country_a_number_written_without_its_0_is_replaced(call_data, re
     assert text_after(call_data, f"My number is {number}, thanks.", region=region) == "My number is [phone-A], thanks."
 
 
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("My number is 9876543210. One more thing", "IN", "My number is [phone-A]. One more thing"),
+        ("Call 7400 123456. Two pizzas.", "GB", "Call [phone-A]. Two pizzas."),
+        ("Call 7400 123456 - two pizzas.", "GB", "Call [phone-A] - two pizzas."),
+        ("Call 98765 43210 o.k.", "IN", "Call [phone-A] o.k."),
+        ("Call 1 234 5678 please", "HU", "Call [phone-A] please"),  # eight digits: at the floor
+    ],
+)
+def test_a_number_without_its_0_next_to_words_is_replaced(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
 def test_a_number_without_its_0_has_the_label_of_its_other_writings(call_data):
     text = "98765 43210 or 9876543210 or +91 98765 43210 or 098765 43210"
     assert text_after(call_data, text, region="IN") == "[phone-A] or [phone-A] or [phone-A] or [phone-A]"
@@ -735,6 +749,15 @@ def test_an_agent_reading_back_ten_digits_has_them_replaced(call_data):
         ("My number is 3001234567", None),
         ("30498 rupees, 82 items", "DE"),  # a valid German number without its 0, but too short to be taken so
         ("Room 8123456", "SE"),
+        # From the review: a number word after a sentence end joins the run; it neither skips the checks nor is eaten.
+        ("The total is 4803493. One more thing", "DE"),
+        ("Totals 43445 2571. One more thing", "IN"),
+        ("Room 8123456. One guest", "SE"),
+        # A decimal, a dotted amount and a date are no number without its 0.
+        ("Total 98765.43210 rupees", "IN"),
+        ("Total 54.827.836 lek", "AL"),
+        ("on 20241229 we", "DE"),
+        ("on 29122024 we", "DE"),
     ],
 )
 def test_a_number_without_its_0_is_left_where_it_cannot_be_told_from_other_digits(call_data, text, region):

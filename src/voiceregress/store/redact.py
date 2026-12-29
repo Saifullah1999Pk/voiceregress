@@ -12,6 +12,7 @@ only the latter. Digits no valid number covers are judged by the patterns, as be
 
 from __future__ import annotations
 
+import datetime
 import functools
 import re
 import sys
@@ -78,6 +79,21 @@ _JOINED = re.compile(r"\d[.:]\d")  # a decimal or a time: no carved number holds
 # Without its trunk prefix a number is taken only from this many digits: "30498" is a valid German number without
 # its 0, and an amount (Milestone 14).
 _WITHOUT_TRUNK_SHORTEST = 8
+
+
+def _a_date(digits: str) -> bool:
+    """Eight figures that are a date ("20241229", "29122024"): no number written without its trunk prefix."""
+    if len(digits) != 8:
+        return False
+    for form in ("%Y%m%d", "%d%m%Y"):
+        try:
+            if 1900 <= datetime.datetime.strptime(digits, form).year <= 2099:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 _A_NUMBER = 4  # past the patterns' match, a valid number goes on by a number's worth of digits, not by a quantity
 _MOST_GROUPS = 64  # a longer run is a list or a dump, not a phone number: it is left to 0.2.0's patterns
 
@@ -183,7 +199,8 @@ def _run_parts(
             any(m.start() < a < m.end() for m in before) and _beyond(plain, a, b, before) > 0
         ):
             return False
-        if _as_its_country_writes(plain[a:b], region, alone=alone):
+        beside = any(g[3] for g in groups if g[1] <= a or b <= g[0])  # other figures in the run, not words
+        if _as_its_country_writes(plain[a:b], region, alone=alone, beside=beside):
             seen.append((a, b))
             return True
         return False
@@ -230,13 +247,14 @@ def _beyond(plain: str, a: int, b: int, before: list[re.Match[str]]) -> int:
 
 
 @functools.lru_cache(maxsize=8192)
-def _as_its_country_writes(written: str, region: str | None, *, alone: bool = True) -> bool:
+def _as_its_country_writes(written: str, region: str | None, *, alone: bool = True, beside: bool = False) -> bool:
     """A valid number written with ``+`` or ``00``, or whose figures are those of its national format, trunk prefix
     included ("0300 1234567"), nothing with a comma inside. A number that is not ``alone`` in its run, or that starts
     with its country code and no ``+`` ("1 415 555 0132"), is also grouped as its country groups it, or written as one
     block: a list of amounts is rarely grouped like a phone number, and a quantity after the number is no group of it.
-    Without its trunk prefix ("98765 43210" in India, "3001234567" in Pakistan) a number is taken only ``alone`` and so
-    grouped (Milestone 14): carved out of a longer run it would be taken from lists of amounts."""
+    Without its trunk prefix ("98765 43210" in India, "3001234567" in Pakistan) a number is taken only so grouped, in
+    figures, with no other figures ``beside`` it in its run (words such as "One" after a full stop may be), and not a
+    decimal or a date (Milestone 14): carved out of figures it would be taken from lists of amounts."""
     if "," in written or (not alone and _DATE.search(written)):
         return False
     if written.lstrip("(").startswith(("+", "00")):
@@ -271,8 +289,11 @@ def _as_its_country_writes(written: str, region: str | None, *, alone: bool = Tr
         if digits == code + nsn and (spoken or sizes in {blocks(international), (len(code), len(nsn)), (len(digits),)}):
             return True
         without_code = blocks(international)[1:]  # "+91 98765 43210": (5, 5)
-        trunk_left_off = alone and len(nsn) >= _WITHOUT_TRUNK_SHORTEST and digits == nsn != re.sub(r"\D", "", national)
-        if trunk_left_off and (spoken or sizes in {without_code, (len(nsn),)}):
+        # Without its trunk prefix: always so grouped, so a number word in the run ("4803493. One") is no way past the
+        # grouping (the review); nor a decimal or a date. A country with no trunk prefix: its national rule above.
+        trunk_left_off = not beside and digits == nsn and len(nsn) >= _WITHOUT_TRUNK_SHORTEST
+        plainly = not _JOINED.search(written) and not _a_date(digits)
+        if trunk_left_off and plainly and sizes in {without_code, (len(nsn),)}:
             return True
     return False
 
