@@ -714,7 +714,7 @@ async def test_the_words_before_an_invalid_last_call_are_kept():
 
 
 # Milestone 18: Pipecat's AWS Bedrock service drops a call whose arguments are not valid JSON (it only logs it).
-def _bedrock_streaming(*blocks, caching=False):
+def _bedrock_streaming(*blocks, caching=False, stop="tool_use"):
     """A real Pipecat Bedrock service whose model streams these blocks: (id, name, [argument pieces]) for a call,
     ("text", words), ("reasoning", words), or ("cut", id, name, [pieces]): a call the stream times out in."""
     from botocore.exceptions import ReadTimeoutError
@@ -727,8 +727,8 @@ def _bedrock_streaming(*blocks, caching=False):
             events.append({"contentBlockDelta": {"contentBlockIndex": index, "delta": body}})
             events.append({"contentBlockStop": {"contentBlockIndex": index}})
             continue
-        cut = block[0] == "cut"
-        call_id, name, pieces = block[1:] if cut else block
+        cut, left_open = block[0] == "cut", block[0] == "open"
+        call_id, name, pieces = block[1:] if cut or left_open else block
         start = {"contentBlockIndex": index, "start": {"toolUse": {"toolUseId": call_id, "name": name}}}
         events.append({"contentBlockStart": start})
         events += [
@@ -738,9 +738,11 @@ def _bedrock_streaming(*blocks, caching=False):
         if cut:
             events.append(ReadTimeoutError(endpoint_url="bedrock"))
             break
+        if left_open:  # the reply stops before this call's block ends
+            continue
         events.append({"contentBlockStop": {"contentBlockIndex": index}})
     else:
-        events.append({"messageStop": {"stopReason": "tool_use"}})
+        events.append({"messageStop": {"stopReason": stop}})
 
     class Streaming(AWSBedrockLLMService):
         requests: list = []
@@ -803,11 +805,12 @@ async def test_a_real_tool_named_no_operation_is_seen():
     assert _calls(seen) == [("no_operation", {NOT_AN_OBJECT: '{"x": '})]
 
 
-async def test_a_bedrock_call_cut_off_by_a_timeout_is_not_seen():
-    # Pipecat swallows the timeout and takes a call only when its block ends (the review).
+async def test_a_bedrock_call_cut_off_by_a_timeout_could_not_run():
+    # Changed in Milestone 22 (its review): Pipecat swallows the timeout, so the reply was judged without the call cut
+    # off; a stream that broke off is an outage, so the replay could not run.
     llm = _bedrock_streaming(("t1", "check_availability", ["{}"]), ("cut", "t2", "book_appointment", ['{"day": "Fri']))
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
-    assert _calls(seen) == [("check_availability", {})]
+    assert seen.error is not None and "ReadTimeoutError" in seen.error
 
 
 async def test_words_and_reasoning_around_bedrock_calls_change_nothing():
@@ -1022,3 +1025,70 @@ async def test_an_interaction_that_did_not_complete_could_not_run(status, unfini
     ]
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
     assert (seen.error is not None and status in seen.error) if unfinished else seen.error is None
+
+
+@pytest.mark.parametrize(
+    "reason", ["CONTINUATION", "MISSING_THOUGHT_SIGNATURE", "OTHER", "TOO_MANY_TOOL_CALLS", "MALFORMED_RESPONSE"]
+)
+async def test_a_gemini_reply_that_stopped_for_anything_unusual_could_not_run(reason):
+    # The review: listing the unfinished reasons let every other, and any new one, be judged; now the judged are listed.
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_gemini_ending(reason, "Let me")))
+    assert seen.error is not None and reason in seen.error
+
+
+@pytest.mark.parametrize("reason", ["RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"])
+async def test_a_gemini_reply_withheld_is_judged_as_what_the_caller_got(reason):
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_gemini_ending(reason, "Booking")))
+    assert seen.error is None
+
+
+async def test_a_completed_interaction_with_words_is_judged():
+    from types import SimpleNamespace as NS
+
+    events = [
+        NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+        NS(event_type="step.delta", index=0, delta=NS(type="text", text="Booking it now.")),
+        NS(event_type="step.stop", index=0),
+        _completed("completed"),
+    ]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is None and seen.said == "Booking it now."
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "model_context_window_exceeded", "pause_turn"])
+async def test_an_anthropic_reply_cut_off_could_not_run(stop):
+    # The review: the same false pass as Gemini's token limit, on Anthropic.
+    llm = _anthropic_streaming(("text", "Let me"), ("tool", "t1", "book_appointment", ['{"day": "Fri']), stop=stop)
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is not None and stop in seen.error
+
+
+async def test_a_bedrock_reply_cut_off_could_not_run():
+    llm = _bedrock_streaming(
+        ("text", "Let me"), ("open", "t1", "book_appointment", ['{"day": "Fri']), stop="max_tokens"
+    )
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is not None
+
+
+async def test_a_bedrock_reply_stopped_at_the_token_limit_could_not_run():
+    llm = _bedrock_streaming(("text", "Let me"), stop="max_tokens")
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is not None and "max_tokens" in seen.error
+
+
+async def test_an_openai_reply_cut_off_at_the_length_limit_could_not_run():
+    from openai.types.chat import ChatCompletionChunk
+
+    end = ChatCompletionChunk.model_validate(
+        {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "fake",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+        }
+    )
+    llm = _openai_streaming(_chunk(role="assistant", content="Let me"), end)
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is not None and "length" in seen.error

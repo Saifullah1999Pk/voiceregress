@@ -21,9 +21,10 @@ asking for that very tool, and words cut off are judged as if whole.
 
 ## Requirements
 
-- **FR-001**: On Pipecat, a replay whose model stopped for `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`,
-  `TOO_MANY_TOOL_CALLS`, `MALFORMED_RESPONSE` or `MAX_TOKENS` (Gemini), or whose interaction ended with a status
-  other than `completed` or `requires_action` (Google interactions), is "could not run", naming the reason.
+- **FR-001**: On Pipecat, a replay whose model reply never finished is "could not run", naming the reason: Gemini
+  stopping for anything but a normal end or a withheld reply, a Google interaction ending other than `completed` or
+  `requires_action`, a reply cut off at a limit on OpenAI-style, Anthropic or Bedrock services, or a stream that broke
+  off (widened after the review).
 - **FR-002**: Other stops (normal, safety, recitation) are judged as before.
 - **FR-003**: No change to the schema, the test files, evaluation or regression.
 - **FR-004**: The README's limit is replaced by what happens.
