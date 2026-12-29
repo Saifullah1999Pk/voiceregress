@@ -711,3 +711,67 @@ async def test_the_words_before_an_invalid_last_call_are_kept():
     llm = _anthropic_streaming(("text", "Booking it now."), INVALID_BOOK)
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
     assert seen.error is None and seen.said == "Booking it now."
+
+
+# Milestone 18: Pipecat's AWS Bedrock service drops a call whose arguments are not valid JSON (it only logs it).
+def _bedrock_streaming(*blocks):
+    """A real Pipecat Bedrock service whose model streams these tool calls: (id, name, [argument pieces])."""
+    from pipecat.services.aws.llm import AWSBedrockLLMService
+
+    events = []
+    for index, (call_id, name, pieces) in enumerate(blocks):
+        start = {"contentBlockIndex": index, "start": {"toolUse": {"toolUseId": call_id, "name": name}}}
+        events.append({"contentBlockStart": start})
+        events += [
+            {"contentBlockDelta": {"contentBlockIndex": index, "delta": {"toolUse": {"input": piece}}}}
+            for piece in pieces
+        ]
+        events.append({"contentBlockStop": {"contentBlockIndex": index}})
+    events.append({"messageStop": {"stopReason": "tool_use"}})
+
+    class Streaming(AWSBedrockLLMService):
+        requests: list = []
+
+        async def _create_converse_stream(self, client, request_params):
+            self.requests.append(request_params)
+
+            async def stream():
+                for event in events:
+                    yield event
+
+            return {"stream": stream()}
+
+    return Streaming(
+        aws_access_key="none",
+        aws_secret_key="none",
+        aws_region="us-east-1",
+        settings=Streaming.Settings(model="fake"),
+    )
+
+
+async def test_a_call_bedrock_dropped_for_its_arguments_is_seen_and_fails_tool_not_called():
+    from voiceregress.evaluation.checks import judge
+
+    llm = _bedrock_streaming(("t1", "book_appointment", ['{"day": ', '"Fri']), ("t2", "check_availability", ["{}"]))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None, seen.error
+    assert sorted(_calls(seen)) == [
+        ("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'}),
+        ("check_availability", {}),
+    ]  # before: only check_availability, and a pass
+    assert judge(CASE, seen)
+
+
+async def test_a_valid_bedrock_call_is_seen_once():
+    llm = _bedrock_streaming(("t1", "book_appointment", ['{"day": "Friday"}']))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None and _calls(seen) == [("book_appointment", {"day": "Friday"})]
+
+
+async def test_the_calls_of_a_reply_bedrock_ignores_are_not_seen():
+    # The conversation holds tool messages but the agent offers no tools: Pipecat sends its no_operation tool and
+    # ignores every call of the reply.
+    llm = _bedrock_streaming(("t1", "book_appointment", ['{"day": "Fri']), ("t2", "no_operation", ["{}"]))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm, tools=()))
+    names = [t.get("toolSpec", {}).get("name") for t in llm.requests[0].get("toolConfig", {}).get("tools", [])]
+    assert names == ["no_operation"] and seen.tool_calls == ()
