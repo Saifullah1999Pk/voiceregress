@@ -8,4 +8,4 @@
   mypy
 - [x] T003 README (FR-004); `specs/README.md` row 16; `research.md`
 - [x] T004 Independent review; fixes test-first
-- [ ] T005 PR, CI, merge; notes
+- [x] T005 PR, CI, merge; notes
