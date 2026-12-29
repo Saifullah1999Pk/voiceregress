@@ -25,7 +25,8 @@ call's arguments when its block ends; when they are not valid JSON it logs an er
 
 - **FR-001**: On Pipecat's Bedrock service every tool call the model streamed is in the replay's observation, also
   one Pipecat dropped, with its name and its arguments (Milestone 15's marker when they are not a JSON object).
-- **FR-002**: The calls of a reply Pipecat ignores (the placeholder tool) are not seen.
+- **FR-002**: The calls of a reply Pipecat ignores (the agent offers no tools: the placeholder) are not seen, nor a
+  call whose block never ended (the review).
 - **FR-003**: No change to the schema, the test files, evaluation or regression.
 - **FR-004**: The README no longer lists Bedrock as a limit.
 
