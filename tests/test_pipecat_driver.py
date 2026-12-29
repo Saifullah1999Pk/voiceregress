@@ -17,7 +17,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.llm_service import LLMService
 
-from voiceregress.adapters.pipecat.transcript import ReplayAgent, TranscriptDriver
+from voiceregress.adapters.pipecat.transcript import NOT_AN_OBJECT, ReplayAgent, TranscriptDriver
 from voiceregress.schema.base import parse
 from voiceregress.schema.cases import TestCase
 
@@ -340,3 +340,125 @@ def test_a_result_stays_after_what_the_agent_said_between_it_and_its_call():
     case = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": done})
     assert [m["role"] for m in _messages(case)][-3:] == ["assistant", "assistant", "tool"]
     assert _messages(case)[-2]["content"] == "One moment."
+
+
+# Milestone 15: a tool call Pipecat dropped (arguments not valid JSON, a second call in one chunk) is seen by its name,
+# with what the model wrote, so tool_not_called fails as it should. Changed after the review from "could not run",
+# which was retried until the model asked well, and which watched a log that other services share.
+def _chunk(**delta):
+    from openai.types.chat import ChatCompletionChunk
+
+    choice = {"index": 0, "delta": delta, "finish_reason": None}
+    return ChatCompletionChunk.model_validate(
+        {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "fake", "choices": [choice]}
+    )
+
+
+def _call(index, call_id, name, arguments=""):
+    return {"index": index, "id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def _openai_streaming(*chunks, service=None):
+    """A real Pipecat OpenAI-style service whose model streams these chunks."""
+    from pipecat.services.openai.llm import OpenAILLMService
+
+    base = service or OpenAILLMService
+
+    class Streaming(base):
+        closed = entered = exited = False
+
+        async def get_chat_completions(self, context):
+            owner = self
+
+            class Stream:
+                def __aiter__(self):
+                    async def chunks_():
+                        for chunk in chunks:
+                            yield chunk
+
+                    return chunks_()
+
+                async def close(self):
+                    owner.closed = True
+
+                async def __aenter__(self):  # as openai's AsyncStream: SambaNova opens it with "async with"
+                    owner.entered = True
+                    return self
+
+                async def __aexit__(self, *exc):
+                    owner.exited = True
+
+            return Stream()
+
+    return Streaming(api_key="none", settings=Streaming.Settings(model="fake"))
+
+
+def _asking(arguments):
+    return _openai_streaming(
+        _chunk(role="assistant", tool_calls=[_call(0, "t1", "book_appointment")]),
+        _chunk(tool_calls=[{"index": 0, "function": {"arguments": arguments}}]),
+    )
+
+
+def _calls(seen):
+    return [(c.name, c.arguments) for c in seen.tool_calls]
+
+
+async def test_a_tool_call_pipecat_dropped_for_its_arguments_is_seen_and_fails_tool_not_called():
+    from voiceregress.evaluation.checks import judge
+
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_asking('{"day": "Fri')))
+    assert seen.error is None
+    assert _calls(seen) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'})]  # before: [] and a pass
+    assert judge(CASE, seen)  # tool_not_called book_appointment fails
+
+
+async def test_a_tool_call_with_valid_arguments_is_seen_once():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_asking('{"day": "Friday"}')))
+    assert seen.error is None and _calls(seen) == [("book_appointment", {"day": "Friday"})]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "kept"), [('"x"', '"x"'), ("5", "5"), ('[["day", "Friday"]]', '[["day", "Friday"]]')]
+)
+async def test_arguments_that_are_json_but_no_object_are_kept_as_written(arguments, kept):
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_asking(arguments)))
+    assert seen.error is None and _calls(seen) == [("book_appointment", {NOT_AN_OBJECT: kept})]
+
+
+async def test_a_second_call_in_one_chunk_is_seen():
+    llm = _openai_streaming(
+        _chunk(
+            role="assistant",
+            tool_calls=[_call(0, "t1", "check_availability", "{}"), _call(1, "t2", "book_appointment", "{}")],
+        )
+    )
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert sorted(name for name, _ in _calls(seen)) == ["book_appointment", "check_availability"]
+
+
+async def test_a_call_sambanova_skipped_for_empty_arguments_is_seen():
+    from pipecat.services.sambanova.llm import SambaNovaLLMService
+
+    llm = _openai_streaming(
+        _chunk(role="assistant", tool_calls=[_call(0, "t1", "book_appointment")]), service=SambaNovaLLMService
+    )
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert _calls(seen) == [("book_appointment", {})]
+    assert llm.entered and llm.exited  # the stream's own "async with" still runs
+
+
+async def test_the_models_stream_is_still_closed():
+    llm = _asking('{"day": "Friday"}')
+    await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert llm.closed
+
+
+async def test_replays_at_the_same_time_keep_their_own_calls():
+    driver = TranscriptDriver(timeout=5)
+    bad, good = await asyncio.gather(
+        driver.run(CASE, lambda i, s: agent(_asking('{"day": "Fri'))),
+        driver.run(CASE, lambda i, s: agent(_asking('{"day": "Friday"}'))),
+    )
+    assert _calls(bad) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'})]
+    assert _calls(good) == [("book_appointment", {"day": "Friday"})]
