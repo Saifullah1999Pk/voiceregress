@@ -820,3 +820,66 @@ async def test_words_and_reasoning_around_bedrock_calls_change_nothing():
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
     assert seen.said == "Let me check."
     assert sorted(_calls(seen)) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'}), ("check_availability", {})]
+
+
+# Milestone 21: OpenAI Responses and Google interactions replace invalid arguments with {} (or the first arguments).
+def _responses_asking(arguments):
+    """A real Pipecat OpenAI Responses (HTTP) service whose stream asks for book_appointment with these arguments."""
+    from openai.types.responses import ResponseOutputItemAddedEvent, ResponseOutputItemDoneEvent
+    from pipecat.services.openai.responses.llm import OpenAIResponsesHttpLLMService
+
+    item = {"type": "function_call", "id": "fc1", "call_id": "t1", "name": "book_appointment", "status": "in_progress"}
+    events = [
+        ResponseOutputItemAddedEvent.model_validate(
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "sequence_number": 1,
+                "item": {**item, "arguments": ""},
+            }
+        ),
+        ResponseOutputItemDoneEvent.model_validate(
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "sequence_number": 2,
+                "item": {**item, "arguments": arguments, "status": "completed"},
+            }
+        ),
+    ]
+
+    class Asking(OpenAIResponsesHttpLLMService):
+        async def _create_stream(self, params):
+            async def stream():
+                for event in events:
+                    yield event
+
+            return stream()
+
+    return Asking(api_key="none", settings=Asking.Settings(model="fake"))
+
+
+async def test_a_responses_call_with_invalid_arguments_keeps_them_as_written():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_responses_asking('{"day": "Fri')))
+    assert seen.error is None
+    assert _calls(seen) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'})]  # before: {}
+
+
+async def test_a_responses_call_with_valid_arguments_is_unchanged():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_responses_asking('{"day": "Friday"}')))
+    assert _calls(seen) == [("book_appointment", {"day": "Friday"})]
+
+
+async def test_a_google_interactions_call_with_invalid_arguments_keeps_them_as_written():
+    from pipecat.services.google.interactions.llm import GoogleInteractionsLLMService
+
+    class Asking(GoogleInteractionsLLMService):
+        async def _process_context(self, context):
+            call = {"id": "t1", "name": "book_appointment", "initial": {}, "arguments": '{"day": "Fri'}
+            await self.push_frame(LLMFullResponseStartFrame())
+            await self.run_function_calls([self._function_call(context, call)])  # Pipecat's own conversion
+            await self.push_frame(LLMFullResponseEndFrame())
+
+    llm = Asking(api_key="none", settings=Asking.Settings(model="fake"))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert _calls(seen) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'})]  # before: the first arguments

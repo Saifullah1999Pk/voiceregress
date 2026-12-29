@@ -288,6 +288,41 @@ def _noting(
     return noted
 
 
+def _raw_arguments(raw: Any) -> dict[str, Any] | None:
+    """The arguments as written, when they are not valid JSON; else None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        json.loads(raw)
+    except json.JSONDecodeError:
+        return {NOT_AN_OBJECT: raw}
+    return None
+
+
+def _keeping_raw_arguments(llm: Any) -> None:
+    """Pipecat's OpenAI Responses services replace invalid arguments with {}, and Google's interactions service with
+    the call's first arguments, when they turn a streamed call into a tool call; keep them as written (Milestone 21)."""
+    if callable(process := getattr(llm, "_process_function_calls", None)):  # OpenAI Responses (and Perplexity)
+
+        def processed(context: Any, function_calls: dict[str, dict[str, str]]) -> Any:
+            calls = process(context, function_calls)
+            for call, raw in zip(calls, function_calls.values(), strict=False):
+                if (kept := _raw_arguments(raw.get("arguments"))) is not None:
+                    call.arguments = kept
+            return calls
+
+        llm._process_function_calls = processed
+    if callable(convert := getattr(llm, "_function_call", None)):  # Google interactions
+
+        def converted(context: Any, call: dict[str, Any]) -> Any:
+            made = convert(context, call)
+            if (kept := _raw_arguments(call.get("arguments"))) is not None:
+                made.arguments = kept
+            return made
+
+        llm._function_call = converted
+
+
 class TranscriptDriver:
     def __init__(self, timeout: float = 45.0) -> None:
         self._timeout = timeout
@@ -345,6 +380,7 @@ class TranscriptDriver:
             for method, noter, waits in wrapped:
                 if callable(original := getattr(agent.llm, method, None)):  # OpenAI-style services; Anthropic's
                     setattr(agent.llm, method, _noting(original, noter, streamed, replies, waits))
+            _keeping_raw_arguments(agent.llm)
             if callable(original := getattr(agent.llm, "_create_converse_stream", None)):  # AWS Bedrock
                 agent.llm._create_converse_stream = _conversing(
                     original, streamed, replies, bool(_tools(agent.context))
