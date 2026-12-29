@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -178,12 +178,40 @@ def _parsed(raw: str) -> dict[str, Any]:
         return {NOT_AN_OBJECT: raw}
 
 
-class _Streamed:
-    """The model's stream as it reaches Pipecat's OpenAI-style service, with the tool calls in it noted: Pipecat drops a
-    call whose arguments are not valid JSON, or a second call in one chunk, and only logs the first (Milestone 15)."""
+Noted = dict[str, str]  # a streamed tool call: id, name, arguments as written
+Noter = Callable[[Any, Callable[[int], Noted]], None]
 
-    def __init__(self, stream: Any, calls: dict[tuple[int, int], dict[str, str]], reply: int) -> None:
-        self._stream, self._calls, self._reply = stream, calls, reply
+
+def _note_openai(chunk: Any, note: Callable[[int], Noted]) -> None:
+    """Pipecat's OpenAI-style services drop a call whose arguments are not valid JSON, and read only the first call of
+    a chunk (Milestone 15)."""
+    for choice in getattr(chunk, "choices", None) or []:
+        for delta in getattr(choice.delta, "tool_calls", None) or []:
+            call = note(delta.index)
+            call["id"] = delta.id or call["id"]
+            if delta.function is not None:
+                call["name"] += delta.function.name or ""
+                call["arguments"] += delta.function.arguments or ""
+
+
+def _note_anthropic(event: Any, note: Callable[[int], Noted]) -> None:
+    """Pipecat's Anthropic service keeps only the last tool_use block of a reply (Milestone 16)."""
+    kind = getattr(event, "type", None)
+    if kind == "content_block_start" and getattr(event.content_block, "type", None) == "tool_use":
+        call = note(event.index)
+        call["id"], call["name"] = event.content_block.id, event.content_block.name
+    elif kind == "content_block_delta" and isinstance(getattr(event.delta, "partial_json", None), str):
+        note(event.index)["arguments"] += event.delta.partial_json
+
+
+class _Streamed:
+    """The model's stream as it reaches the agent's Pipecat service, with the tool calls in it noted by ``noter``."""
+
+    def __init__(self, stream: Any, noter: Noter, calls: dict[tuple[int, int], Noted], reply: int) -> None:
+        self._stream, self._noter, self._calls, self._reply = stream, noter, calls, reply
+
+    def _note(self, index: int) -> Noted:
+        return self._calls.setdefault((self._reply, index), {"id": "", "name": "", "arguments": ""})
 
     def __aiter__(self) -> Any:
         return self._noted()
@@ -192,14 +220,7 @@ class _Streamed:
         inner = self._stream.__aiter__()
         try:
             async for chunk in inner:
-                for choice in getattr(chunk, "choices", None) or []:
-                    for delta in getattr(choice.delta, "tool_calls", None) or []:
-                        empty = {"id": "", "name": "", "arguments": ""}
-                        call = self._calls.setdefault((self._reply, delta.index), empty)
-                        call["id"] = delta.id or call["id"]
-                        if delta.function is not None:
-                            call["name"] += delta.function.name or ""
-                            call["arguments"] += delta.function.arguments or ""
+                self._noter(chunk, self._note)
                 yield chunk
         finally:
             if hasattr(inner, "aclose"):
@@ -216,6 +237,13 @@ class _Streamed:
 
     def __getattr__(self, name: str) -> Any:  # close(), aclose(), response, ...: the stream's own
         return getattr(self._stream, name)
+
+
+def _noting(original: Callable[..., Any], noter: Noter, streamed: dict[tuple[int, int], Noted], replies: Any) -> Any:
+    async def noted(*args: Any, **kwargs: Any) -> Any:
+        return _Streamed(await original(*args, **kwargs), noter, streamed, next(replies))
+
+    return noted
 
 
 class TranscriptDriver:
@@ -268,16 +296,11 @@ class TranscriptDriver:
             if hasattr(agent.llm, "_run_function_calls_past_extensions"):  # Pipecat 1.19: where extensions' calls go
                 agent.llm._run_function_calls_past_extensions = record
             agent.llm._run_function_call = record_one  # the last step of every path to a tool
-            streamed: dict[tuple[int, int], dict[str, str]] = {}
-            if callable(getattr(agent.llm, "get_chat_completions", None)):  # Pipecat's OpenAI-style services
-                completions = agent.llm.get_chat_completions
-
-                replies = iter(range(1_000_000))
-
-                async def noted(*args: Any, **kwargs: Any) -> Any:
-                    return _Streamed(await completions(*args, **kwargs), streamed, next(replies))
-
-                agent.llm.get_chat_completions = noted
+            streamed: dict[tuple[int, int], Noted] = {}
+            replies = iter(range(1_000_000))  # each reply's calls apart: a block's index restarts in each
+            for method, noter in (("get_chat_completions", _note_openai), ("_create_message_stream", _note_anthropic)):
+                if callable(original := getattr(agent.llm, method, None)):  # OpenAI-style services; Anthropic's
+                    setattr(agent.llm, method, _noting(original, noter, streamed, replies))
             signed = _signatures(case) if _speaks_gemini(agent.llm) else []
             messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *signed]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)

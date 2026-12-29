@@ -462,3 +462,80 @@ async def test_replays_at_the_same_time_keep_their_own_calls():
     )
     assert _calls(bad) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'})]
     assert _calls(good) == [("book_appointment", {"day": "Friday"})]
+
+
+# Milestone 16: Pipecat's Anthropic service keeps only the last tool_use block of a reply; every block is seen.
+def _anthropic_streaming(*blocks):
+    """A real Pipecat Anthropic service whose model streams these tool_use blocks: (id, name, json)."""
+    from anthropic.types.beta import (
+        BetaRawContentBlockDeltaEvent,
+        BetaRawContentBlockStartEvent,
+        BetaRawContentBlockStopEvent,
+        BetaRawMessageDeltaEvent,
+    )
+    from pipecat.services.anthropic.llm import AnthropicLLMService
+
+    events = []
+    for index, (call_id, name, arguments) in enumerate(blocks):
+        block = {"type": "tool_use", "id": call_id, "name": name, "input": {}}
+        events.append(
+            BetaRawContentBlockStartEvent.model_validate(
+                {"type": "content_block_start", "index": index, "content_block": block}
+            )
+        )
+        delta = {"type": "input_json_delta", "partial_json": arguments}
+        events.append(
+            BetaRawContentBlockDeltaEvent.model_validate(
+                {"type": "content_block_delta", "index": index, "delta": delta}
+            )
+        )
+        events.append(BetaRawContentBlockStopEvent.model_validate({"type": "content_block_stop", "index": index}))
+    stop = {
+        "type": "message_delta",
+        "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+        "usage": {"output_tokens": 9},
+    }
+    events.append(BetaRawMessageDeltaEvent.model_validate(stop))
+
+    class Streaming(AnthropicLLMService):
+        async def _create_message_stream(self, api_call, params):
+            async def stream():
+                for event in events:
+                    yield event
+
+            return stream()
+
+    return Streaming(api_key="none", settings=Streaming.Settings(model="fake"))
+
+
+async def test_every_tool_call_of_an_anthropic_reply_is_seen():
+    from voiceregress.evaluation.checks import judge
+
+    llm = _anthropic_streaming(("t1", "book_appointment", '{"day": "Friday"}'), ("t2", "check_availability", "{}"))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None
+    assert sorted(_calls(seen)) == [("book_appointment", {"day": "Friday"}), ("check_availability", {})]
+    assert judge(CASE, seen)  # tool_not_called book_appointment fails; before, only check_availability was seen
+
+
+async def test_one_tool_call_of_an_anthropic_reply_is_seen_once():
+    llm = _anthropic_streaming(("t1", "book_appointment", '{"day": "Friday"}'))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None and _calls(seen) == [("book_appointment", {"day": "Friday"})]
+
+
+async def test_an_anthropic_retry_inside_the_stream_is_not_counted_twice():
+    # Pipecat's Anthropic service retries a timed-out request by calling _create_message_stream again from inside it.
+    llm = _anthropic_streaming(("t1", "book_appointment", '{"day": "Friday"}'), ("t2", "check_availability", "{}"))
+    once, retried = type(llm)._create_message_stream, []
+
+    async def retrying(api_call, params):
+        if not retried:
+            retried.append(True)
+            return await llm._create_message_stream(api_call, params)
+        return await once(llm, api_call, params)
+
+    llm._create_message_stream = retrying
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None  # the dropped first call's arguments are not read twice
+    assert sorted(_calls(seen)) == [("book_appointment", {"day": "Friday"}), ("check_availability", {})]
