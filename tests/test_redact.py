@@ -266,8 +266,8 @@ CLOSED_HOLES = [
 ]
 
 
-# Changed (reason): after the second review (2026-12-27) the plan only ever adds to what 0.2.0 replaces, so an amount,
-# a time or a date 0.2.0 took with a number stays taken: replaced too much, never too little.
+# Changed (reason): after the second review (2026-12-27) the plan only ever adds to what 0.2.0 replaces, so an amount
+# 0.2.0 took with a number stays taken: replaced too much, never too little. A time or a date is not (Milestone 19).
 STILL_HOLES = [
     ("0300 0000001 150 rupees", "PK", "[phone-A] 150 rupees"),
 ]
@@ -305,10 +305,28 @@ def test_a_time_or_a_date_right_after_a_number_stays(call_data, text, after, reg
         ("0300 0000001-22:00", "[phone-A]:00"),  # joined to the number with no space: as 0.9.0
         ("0300 000 22:00", "[phone-A]:00"),  # the digits before it are no phone number by themselves: as 0.9.0
         ("0300 0000001.22:00", "[phone-A]:00"),  # a full stop with no space: no sentence ends there; as 0.9.0
+        # From the review: no clock time or date, or too few digits before it to be a whole number.
+        ("0300 0000001 25:00", "[phone-A]:00"),
+        ("0300 0000001 123:45", "[phone-A]:45"),
+        ("0300 0000001 22:005", "[phone-A]:005"),
+        ("0300 0000001 2026-13-01", "[phone-A]-13-01"),
+        ("0300 0000001 1234-5678", "[phone-A]-5678"),
+        ("0300 12345 12:30", "[phone-A]:30"),
     ],
 )
 def test_a_time_that_cannot_be_told_from_the_number_is_taken_as_before(call_data, text, after):
     assert text_after(call_data, text) == after
+
+
+@pytest.mark.parametrize("text", ["0300 12345 12:30", "0 3 0 0 1 2 3 4 5 6 7:30"])
+def test_with_a_country_a_time_after_digits_that_are_no_valid_number_is_taken_as_before(call_data, text):
+    # The time's first digit could be the number's last (the review): with a country, only a valid number is cut.
+    assert text_after(call_data, text, region="PK") == "[phone-A]:30"
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\r\n", "\u2003"])
+def test_a_time_after_any_space_stays(call_data, space):
+    assert text_after(call_data, f"0300 0000001{space}22:00") == f"[phone-A]{space}22:00"
 
 
 def test_a_list_of_times_stays_replaced_on_purpose(call_data):

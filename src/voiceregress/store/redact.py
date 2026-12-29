@@ -439,30 +439,35 @@ def _stretches(plain: str, region: str | None) -> list[Stretch]:
         edges = [start, *(x for p in inside for x in p), end]
         joins = [plain[edges[k] : edges[k + 1]] for k in range(0, len(edges), 2)]
         if not inside or any(_ONE_GROUP.search(join) for join in joins):
+            end = _cut_before_time(plain, start, end, region)
             inside = [(start, end)]  # digits no valid number holds: one label for the whole stretch, as 0.2.0
-            end = _cut_before_time(plain, start, end)
-            inside = [(start, end)]
         out.append((start, end, inside))
     return out
 
 
 # A time or an ISO date starting at a stretch's last group: no phone number holds a ":" or a date (Milestone 19).
-_TIME_OR_DATE = re.compile(r"\d{1,2}:\d{2}(?!\d)|\d{4}-\d{1,2}-\d{1,2}(?!\d)")
-_SET_APART = re.compile(r"(?:\s|\.\s)\s*$")  # what sets the last group apart: a space, or ". "
+_TIME_OR_DATE = re.compile(  # a clock time, or an ISO date of 1900-2099
+    r"(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)|(?:19|20)\d\d-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])(?!\d)"
+)
+_WHOLE_NUMBER = 10  # without a country, the fewest digits before a time for them to be a whole number (the review)
 
 
-def _cut_before_time(plain: str, start: int, end: int) -> int:
-    """Where a stretch labelled whole ends, without its last group if that group starts a time or a date and the
-    digits before it are a phone number to 0.2.0's patterns by themselves ("0300 0000001 22:00")."""
+def _cut_before_time(plain: str, start: int, end: int, region: str | None) -> int:
+    """Where a stretch labelled whole ends, without its last group when that group, set apart by a space or ". ",
+    starts a clock time or a date, and the digits before it are a whole number: a valid one of the region, or without
+    a region a phone number to 0.2.0's patterns of at least 10 digits ("0300 0000001 22:00"; Milestone 19)."""
     groups = list(re.finditer(r"\d+", plain[start:end]))
     if len(groups) < 2:
         return end
     last = start + groups[-1].start()
-    before = plain[start:last]
-    if not _TIME_OR_DATE.match(plain, last) or not _SET_APART.search(before):
+    number = re.sub(r"[\s.]+$", "", plain[start:last])
+    if not _TIME_OR_DATE.match(plain, last) or not plain[start + len(number) : last][-1:].isspace():
         return end
-    number = before.rstrip(". \t\n")
-    return start + len(number) if _PHONE.fullmatch(number) else end
+    if region is not None:
+        whole = _number(number, region) is not None
+    else:
+        whole = bool(_PHONE.fullmatch(number)) and len(_digits_all(number)) >= _WHOLE_NUMBER
+    return start + len(number) if whole else end
 
 
 def _with(mine: list[Stretch], earlier: list[Stretch], plain: str) -> list[Stretch]:

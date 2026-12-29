@@ -27,6 +27,27 @@ One stated exception to that promise. A stretch labelled whole loses its last gr
 A phone number holds no ":" and no date, so such a group ends the number before it. An amount ("150 rupees") has no
 such sign and stays a known hole.
 
+## Review
+
+An independent review found no realistic leak: 100,800 random runs over 16 settings and 499,392 runs of every
+country's example numbers before times and dates, with no digit of a number given back and nothing new replaced. Its
+findings, all minor, each acted on:
+
+- **A digit could come back in theory.** The digits before the time had only to look like a phone number: a 0 and 8
+  more digits. And any `dd:dd` counted. So "0 3 0 0 1 2 3 4 5 6 7:30" (the "7" is the number's 11th digit) and
+  "0300 12345 12:30" gave a digit back. Now only a clock time (hour up to 23, minutes up to 59) or a date of 1900-2099
+  counts. The digits before it must be a whole number: a valid one of the region, or without a region at least ten
+  digits. The two examples stay as 0.9.0 gave them with a country; without one, ten digits or more are still taken for
+  a whole number.
+- **The README's "labels are only ever joined, never split" was no longer exact.** Such a number followed by a time no
+  longer shares the label of a different number that matched it only with the time's first digits. The README says
+  so.
+- **Some spaces were missed.** A no-break space, `\r\n` or an em space before the time left it taken. Every space now
+  counts.
+- **Gaps and tidy-ups**: mutants survived (any `dd:dd`, the date shortened, no lookahead), a dead regular expression
+  alternative, a doubled line, a stale comment. Each now has a test or is gone. `search` instead of `fullmatch` still
+  survives: it is close to equivalent, because 0.2.0's pattern stops before a longer run.
+
 ## Sweeps
 
 - Random texts: numbers of 9 countries (at home, with `+`, E.164; neighbours of the example numbers), times, ISO
@@ -50,4 +71,5 @@ The two expected failures for a time and a date now pass, with and without a cou
 Two older tests pinned 0.9.0's output for a date after a number ("[phone-A]-07-19"). They now expect the date to
 stay, and the reason is written beside each. The amount case stays a strict expected failure.
 
-Mutations caught: dates not recognised, never cut, the phone check gone, the set-apart check gone.
+Mutations caught: dates not recognised, never cut, the phone check gone, the set-apart check gone, any hour, minutes
+with no lookahead, any date, the region's validity not asked, no ten-digit floor.

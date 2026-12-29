@@ -208,7 +208,8 @@ id that holds a phone number uses the region too.
 With a region, one number keeps one label however it is written: in `FR`, "06 12 34 56 78", "+33 6 12 34 56 78",
 "0033 6 12 34 56 78" and "+33 (0)6 12 34 56 78" are all `[phone-A]`, so a rule can see that the agent read back the
 caller's number. Without one, a number with fewer than ten digits after its country code can get one label written
-at home and another written with the code. Labels are only ever joined, never split, compared with earlier versions; a
+at home and another written with the code. Labels are only ever joined, never split, compared with earlier versions, but for one case: a number followed by a
+time no longer shares the label of another number that only matched it with the time's first digits; a
 call imported again can get other letters, and calls already stored keep theirs.
 
 A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
@@ -221,7 +222,9 @@ what a test compares. Without a `region`, two phone numbers right next to each o
 in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen at all ("415 555
 0132"). With one, a number the patterns miss, grouped oddly and with other digits next to it ("table 12 4155 55
 0132"), is still left. With or without one, a short number right after a phone number can go with it ("0300 0000001
-150 rupees" gives "[phone-A] rupees"); a time or a date after it stays ("[phone-A] 22:00"). A list of times or prices, or a string of ten spoken digits,
+150 rupees" gives "[phone-A] rupees"); a clock time or an ISO date after it, set apart by a space or ". ", stays
+("[phone-A] 22:00") when the digits before it are a whole number: a valid one of the region, or without a region at
+least ten digits. A list of times or prices, or a string of ten spoken digits,
 can be taken for a phone number, and a short list that is exactly one valid number of the country ("77 02 04 98 06"
 in `US`, "163 141 917" in `IT`) is: a doubt is replaced. Two different numbers share a label when their last ten
 digits are the same, as written or with their country codes ("06 12 34 56 78" and "+39 06 1234 5678"); then every
