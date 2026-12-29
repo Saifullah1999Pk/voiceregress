@@ -38,9 +38,7 @@ voiceregress run --repeat 20 --interval 5
 ```
 
 `run` exits with 0 when everything passed, 1 when a test failed, and 2 when a test could not run (provider down, not
-approved, agent could not be built). CI can tell a regression from an outage. On Pipecat a replay whose model asked
-for a tool call with arguments that are not valid JSON could not run either: Pipecat drops such a call and only logs
-it, so there is no call to judge, and "no call" would let a `tool_not_called` test pass.
+approved, agent could not be built). CI can tell a regression from an outage.
 
 ## Setting it up
 
@@ -238,6 +236,10 @@ before you publish a test made from it.
 - Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
   reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;
   `draft` refuses those.
+- See, on Pipecat, a tool call AWS Bedrock dropped because its arguments were not valid JSON, or the tool calls before
+  the last one in a reply on Anthropic: Pipecat leaves them out. OpenAI-style services' dropped calls are seen: the
+  model's own stream is read, and a call whose arguments are not a JSON object keeps them, as written, under
+  `(arguments not a JSON object)`.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 

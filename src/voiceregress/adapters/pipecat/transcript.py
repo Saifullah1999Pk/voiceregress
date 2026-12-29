@@ -12,13 +12,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import re
-import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from loguru import logger
 from pipecat.frames.frames import (
     ErrorFrame,
     Frame,
@@ -161,10 +158,64 @@ class _Reply(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-# How Pipecat says it dropped a tool call whose arguments were not valid JSON: its OpenAI base (24 services) and its AWS
-# Bedrock service only log it, so a replay would see no call, and a tool_not_called test would pass (Milestone 15).
-_DROPPED = re.compile(r"Failed to parse (?:function call|tool) arguments: (?P<arguments>.*)", re.DOTALL)
-_SHOWN = 80  # characters of the dropped arguments shown in the reason
+# A tool call's arguments that are not a JSON object, kept as the model wrote them under this key, so a test sees the
+# call and a check on its arguments fails (Milestone 15).
+NOT_AN_OBJECT = "(arguments not a JSON object)"
+
+
+def _arguments(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {}
+    return dict(value) if isinstance(value, dict) else {NOT_AN_OBJECT: json.dumps(value)}
+
+
+def _parsed(raw: str) -> dict[str, Any]:
+    if not raw.strip():
+        return {}  # Pipecat reads no arguments as {}
+    try:
+        return _arguments(json.loads(raw))
+    except json.JSONDecodeError:
+        return {NOT_AN_OBJECT: raw}
+
+
+class _Streamed:
+    """The model's stream as it reaches Pipecat's OpenAI-style service, with the tool calls in it noted: Pipecat drops a
+    call whose arguments are not valid JSON, or a second call in one chunk, and only logs the first (Milestone 15)."""
+
+    def __init__(self, stream: Any, calls: dict[tuple[int, int], dict[str, str]], reply: int) -> None:
+        self._stream, self._calls, self._reply = stream, calls, reply
+
+    def __aiter__(self) -> Any:
+        return self._noted()
+
+    async def _noted(self) -> Any:
+        inner = self._stream.__aiter__()
+        try:
+            async for chunk in inner:
+                for choice in getattr(chunk, "choices", None) or []:
+                    for delta in getattr(choice.delta, "tool_calls", None) or []:
+                        empty = {"id": "", "name": "", "arguments": ""}
+                        call = self._calls.setdefault((self._reply, delta.index), empty)
+                        call["id"] = delta.id or call["id"]
+                        if delta.function is not None:
+                            call["name"] += delta.function.name or ""
+                            call["arguments"] += delta.function.arguments or ""
+                yield chunk
+        finally:
+            if hasattr(inner, "aclose"):
+                await inner.aclose()
+
+    async def __aenter__(self) -> _Streamed:  # SambaNova opens its stream with "async with"
+        if hasattr(self._stream, "__aenter__"):
+            await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        if hasattr(self._stream, "__aexit__"):
+            await self._stream.__aexit__(*exc)
+
+    def __getattr__(self, name: str) -> Any:  # close(), aclose(), response, ...: the stream's own
+        return getattr(self._stream, name)
 
 
 class TranscriptDriver:
@@ -203,34 +254,6 @@ class TranscriptDriver:
         return found
 
     async def run(self, case: TestCase, target: Target) -> Observation:
-        """The replay, with what Pipecat logged about it: each task the replay starts carries its id (a context
-        variable), so a replay running at the same time logs under another."""
-        replay, dropped = uuid.uuid4().hex, []
-
-        def ours(record: Any) -> bool:
-            return bool(
-                record["extra"].get("voiceregress_replay") == replay
-                and record["name"].startswith("pipecat.services")
-                and _DROPPED.search(record["message"])
-            )
-
-        sink = logger.add(lambda message: dropped.append(message.record["message"]), level="WARNING", filter=ours)
-        try:
-            with logger.contextualize(voiceregress_replay=replay):
-                seen = await self._replay(case, target)
-        finally:
-            logger.remove(sink)
-        if not dropped:
-            return seen
-        match = _DROPPED.search(dropped[0])
-        shown = match["arguments"] if match else ""
-        shown = shown if len(shown) <= _SHOWN else shown[:_SHOWN] + "..."
-        return Observation(
-            error=f"the model asked for a tool call whose arguments were not valid JSON ({shown}); Pipecat dropped it",
-            model=seen.model,
-        )
-
-    async def _replay(self, case: TestCase, target: Target) -> Observation:
         try:
             agent = target(case.agent_inputs, case.started_at)
             asked: list[FunctionCallFromLLM] = []
@@ -245,6 +268,16 @@ class TranscriptDriver:
             if hasattr(agent.llm, "_run_function_calls_past_extensions"):  # Pipecat 1.19: where extensions' calls go
                 agent.llm._run_function_calls_past_extensions = record
             agent.llm._run_function_call = record_one  # the last step of every path to a tool
+            streamed: dict[tuple[int, int], dict[str, str]] = {}
+            if callable(getattr(agent.llm, "get_chat_completions", None)):  # Pipecat's OpenAI-style services
+                completions = agent.llm.get_chat_completions
+
+                replies = iter(range(1_000_000))
+
+                async def noted(*args: Any, **kwargs: Any) -> Any:
+                    return _Streamed(await completions(*args, **kwargs), streamed, next(replies))
+
+                agent.llm.get_chat_completions = noted
             signed = _signatures(case) if _speaks_gemini(agent.llm) else []
             messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *signed]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
@@ -269,7 +302,11 @@ class TranscriptDriver:
         if errors.errors:
             return Observation(error="; ".join(errors.errors), model=model)
         unique = {c.tool_call_id: c for c in asked}.values()  # a call may be recorded at two of its steps
-        calls = tuple(
-            ToolCall(id=c.tool_call_id, name=c.function_name, arguments=dict(c.arguments or {})) for c in unique
-        )
-        return Observation(said="".join(reply.words).strip(), tool_calls=calls, model=model)
+        calls = [ToolCall(id=c.tool_call_id, name=c.function_name, arguments=_arguments(c.arguments)) for c in unique]
+        handed = {c.id for c in calls}
+        for (reply_n, index), call in sorted(streamed.items()):  # asked for, but Pipecat dropped it
+            if call["name"] and call["id"] not in handed:
+                call_id = call["id"] or f"dropped-{reply_n}-{index}"
+                calls.append(ToolCall(id=call_id, name=call["name"], arguments=_parsed(call["arguments"])))
+                handed.add(call_id)
+        return Observation(said="".join(reply.words).strip(), tool_calls=tuple(calls), model=model)
