@@ -208,9 +208,9 @@ id that holds a phone number uses the region too.
 With a region, one number keeps one label however it is written: in `FR`, "06 12 34 56 78", "+33 6 12 34 56 78",
 "0033 6 12 34 56 78" and "+33 (0)6 12 34 56 78" are all `[phone-A]`, so a rule can see that the agent read back the
 caller's number. Without one, a number with fewer than ten digits after its country code can get one label written
-at home and another written with the code. Labels are only ever joined, never split, compared with earlier versions, but for one case: a number followed by a
-time no longer shares the label of another number that only matched it with the time's first digits; a
-call imported again can get other letters, and calls already stored keep theirs.
+at home and another written with the code. Labels are only ever joined, never split, compared with earlier versions,
+but for one case: a number followed by a time no longer shares the label of another number that only matched it with
+the time's first digits. A call imported again can get other letters, and calls already stored keep theirs.
 
 A model's thought signatures (ADR-10) are kept as they came: they are opaque state, encrypted by the provider, and a
 pattern would break them. `from_tools: true` on `argument_said` counts a number from a tool's result or from a note of

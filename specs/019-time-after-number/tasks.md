@@ -7,4 +7,4 @@
 - [x] T002 `store/redact.py`: `_cut_before_time` in `_stretches`; full suite, ruff, mypy
 - [x] T003 Sweeps against 0.9.0 (SC-002, SC-003); README; `specs/README.md` row 19; `research.md`
 - [x] T004 Independent review; fixes test-first; sweeps again
-- [ ] T005 PR, CI, merge; notes
+- [x] T005 PR, CI, merge; notes
