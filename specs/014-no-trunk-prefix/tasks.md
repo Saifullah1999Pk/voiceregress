@@ -8,5 +8,5 @@
 - [x] T002 `store/redact.py`: the rule in `_as_its_country_writes`; full suite, ruff, mypy
 - [x] T003 Sweeps against `main`: SC-001 to SC-004; results in `research.md`
 - [x] T004 README "Personal data"; `specs/README.md` row 14 (FR-006)
-- [ ] T005 Independent review; fixes test-first; sweeps again after every fix
+- [x] T005 Independent review; fixes test-first; sweeps again after every fix
 - [ ] T006 PR, CI, merge; notes

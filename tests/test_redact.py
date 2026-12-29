@@ -758,6 +758,10 @@ def test_an_agent_reading_back_ten_digits_has_them_replaced(call_data):
         ("Total 54.827.836 lek", "AL"),
         ("on 20241229 we", "DE"),
         ("on 29122024 we", "DE"),
+        # In one block only from ten digits: an amount of eight or nine is as likely (19% of them were taken in 97
+        # countries; the review), and short numbers are written grouped.
+        ("Total 532491959 please", "AE"),
+        ("Total 612345678 please", "FR"),
     ],
 )
 def test_a_number_without_its_0_is_left_where_it_cannot_be_told_from_other_digits(call_data, text, region):

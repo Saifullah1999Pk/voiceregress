@@ -79,6 +79,7 @@ _JOINED = re.compile(r"\d[.:]\d")  # a decimal or a time: no carved number holds
 # Without its trunk prefix a number is taken only from this many digits: "30498" is a valid German number without
 # its 0, and an amount (Milestone 14).
 _WITHOUT_TRUNK_SHORTEST = 8
+_WITHOUT_TRUNK_ONE_BLOCK = 10  # in one block: an amount of 8 or 9 figures is as likely (the review)
 
 
 def _a_date(digits: str) -> bool:
@@ -293,7 +294,8 @@ def _as_its_country_writes(written: str, region: str | None, *, alone: bool = Tr
         # grouping (the review); nor a decimal or a date. A country with no trunk prefix: its national rule above.
         trunk_left_off = not beside and digits == nsn and len(nsn) >= _WITHOUT_TRUNK_SHORTEST
         plainly = not _JOINED.search(written) and not _a_date(digits)
-        if trunk_left_off and plainly and sizes in {without_code, (len(nsn),)}:
+        in_one_block = len(nsn) >= _WITHOUT_TRUNK_ONE_BLOCK and sizes == (len(nsn),)
+        if trunk_left_off and plainly and (sizes == without_code or in_one_block):
             return True
     return False
 

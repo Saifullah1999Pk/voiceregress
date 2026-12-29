@@ -40,8 +40,10 @@ A team in India names its country (`region: IN`). The caller says "my number is 
 
 ## Requirements
 
-- **FR-001**: With a country named, a valid number of that country written without its trunk prefix is replaced when
-  it is all of its run of digits, grouped as the country groups it written with its country code, or in one block.
+- **FR-001**: With a country named, a valid number of that country written without its trunk prefix, of at least 8
+  digits, is replaced when no other figures stand in its run of digits (words such as "One" after a full stop may),
+  grouped as the country groups it written with its country code, or in one block from 10 digits. A decimal, a time or
+  a date is not one (changed after the review).
 - **FR-002**: Only ever adds: nothing replaced before is left.
 - **FR-003**: Without a country, nothing changes.
 - **FR-004**: It has the label of the same number written any other way (Milestone 12).
@@ -51,7 +53,8 @@ A team in India names its country (`region: IN`). The caller says "my number is 
 
 ## Success Criteria
 
-- **SC-001**: The 428 writings of the measurement: 0 left (now 423).
+- **SC-001**: The 428 writings of the measurement: every grouped writing of 8 digits or more, and every one-block
+  writing of 10 digits or more, replaced (now 423 left).
 - **SC-002**: Random texts mixing such numbers with amounts, ids, times and dates, under 12 settings: no digit replaced
   before is left.
 - **SC-003**: order-agent's saved texts: only the number above changes (no country, PK, IN).
