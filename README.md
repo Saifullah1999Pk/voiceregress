@@ -239,9 +239,8 @@ before you publish a test made from it.
 - See, on Pipecat, a tool call AWS Bedrock dropped because its arguments were not valid JSON: Pipecat leaves it out.
   On OpenAI-style services and Anthropic every call the model streamed is seen, also one Pipecat dropped: the model's
   own stream is read, and a call whose arguments are not a JSON object keeps them, as written, under
-  `(arguments not a JSON object)`. Two cases differ: on Anthropic, invalid arguments in a reply's last call make
-  Pipecat fail, so the test could not run; and OpenAI Responses, Perplexity and Google's interactions service replace
-  invalid arguments with `{}` (or the call's first arguments), so the call is seen but not what its arguments were.
+  `(arguments not a JSON object)`. OpenAI Responses, Perplexity and Google's interactions service replace invalid
+  arguments with `{}` (or the call's first arguments), so there the call is seen but not what its arguments were.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 
