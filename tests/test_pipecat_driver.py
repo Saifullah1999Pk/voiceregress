@@ -464,78 +464,140 @@ async def test_replays_at_the_same_time_keep_their_own_calls():
     assert _calls(good) == [("book_appointment", {"day": "Friday"})]
 
 
-# Milestone 16: Pipecat's Anthropic service keeps only the last tool_use block of a reply; every block is seen.
-def _anthropic_streaming(*blocks):
-    """A real Pipecat Anthropic service whose model streams these tool_use blocks: (id, name, json)."""
+# Milestone 16: Pipecat's Anthropic service keeps only the last tool_use block of a reply; every block is seen, when
+# the reply stops for its tools, as Pipecat runs them only then (the review; the first tests had one delta per block).
+def _anthropic_events(*blocks, stop="tool_use"):
+    """SDK events: ("tool", id, name, [argument pieces]), ("text", words), ("thinking", words), ("server", id, name)."""
     from anthropic.types.beta import (
         BetaRawContentBlockDeltaEvent,
         BetaRawContentBlockStartEvent,
         BetaRawContentBlockStopEvent,
         BetaRawMessageDeltaEvent,
     )
-    from pipecat.services.anthropic.llm import AnthropicLLMService
+
+    def start(index, block):
+        return BetaRawContentBlockStartEvent.model_validate(
+            {"type": "content_block_start", "index": index, "content_block": block}
+        )
+
+    def delta(index, body):
+        return BetaRawContentBlockDeltaEvent.model_validate(
+            {"type": "content_block_delta", "index": index, "delta": body}
+        )
 
     events = []
-    for index, (call_id, name, arguments) in enumerate(blocks):
-        block = {"type": "tool_use", "id": call_id, "name": name, "input": {}}
-        events.append(
-            BetaRawContentBlockStartEvent.model_validate(
-                {"type": "content_block_start", "index": index, "content_block": block}
-            )
-        )
-        delta = {"type": "input_json_delta", "partial_json": arguments}
-        events.append(
-            BetaRawContentBlockDeltaEvent.model_validate(
-                {"type": "content_block_delta", "index": index, "delta": delta}
-            )
-        )
+    for index, (kind, *rest) in enumerate(blocks):
+        if kind == "tool":
+            call_id, name, pieces = rest
+            events.append(start(index, {"type": "tool_use", "id": call_id, "name": name, "input": {}}))
+            events += [delta(index, {"type": "input_json_delta", "partial_json": piece}) for piece in ["", *pieces]]
+        elif kind == "server":
+            call_id, name = rest
+            events.append(start(index, {"type": "server_tool_use", "id": call_id, "name": name, "input": {}}))
+        elif kind == "text":
+            events.append(start(index, {"type": "text", "text": ""}))
+            events.append(delta(index, {"type": "text_delta", "text": rest[0]}))
+        else:
+            events.append(start(index, {"type": "thinking", "thinking": "", "signature": ""}))
+            events.append(delta(index, {"type": "thinking_delta", "thinking": rest[0]}))
         events.append(BetaRawContentBlockStopEvent.model_validate({"type": "content_block_stop", "index": index}))
-    stop = {
-        "type": "message_delta",
-        "delta": {"stop_reason": "tool_use", "stop_sequence": None},
-        "usage": {"output_tokens": 9},
-    }
-    events.append(BetaRawMessageDeltaEvent.model_validate(stop))
+    if stop is not None:
+        body = {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}}
+        events.append(BetaRawMessageDeltaEvent.model_validate({**body, "usage": {"output_tokens": 9}}))
+    return events
 
-    class Streaming(AnthropicLLMService):
-        async def _create_message_stream(self, api_call, params):
-            async def stream():
-                for event in events:
-                    yield event
 
-            return stream()
+def _anthropic_streaming(*blocks, stop="tool_use", **settings):
+    """A real Pipecat Anthropic service whose client streams these blocks (Pipecat's own _create_message_stream)."""
+    from pipecat.services.anthropic.llm import AnthropicLLMService
 
-    return Streaming(api_key="none", settings=Streaming.Settings(model="fake"))
+    llm = AnthropicLLMService(api_key="none", settings=AnthropicLLMService.Settings(model="fake"), **settings)
+    events, asked = _anthropic_events(*blocks, stop=stop), []
+
+    async def create(**params):
+        asked.append(params)
+        if settings.get("retry_on_timeout") and len(asked) == 1:
+            await asyncio.sleep(30)  # the first request times out; Pipecat asks again
+
+        async def stream():
+            for event in events:
+                yield event
+
+        return stream()
+
+    llm._client.beta.messages.create = create
+    llm.asked = asked
+    return llm
+
+
+BOOK_FRIDAY = ("tool", "t1", "book_appointment", ['{"day": ', '"Friday"}'])
+CHECK_CALL = ("tool", "t2", "check_availability", ["{}"])
 
 
 async def test_every_tool_call_of_an_anthropic_reply_is_seen():
     from voiceregress.evaluation.checks import judge
 
-    llm = _anthropic_streaming(("t1", "book_appointment", '{"day": "Friday"}'), ("t2", "check_availability", "{}"))
-    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    seen = await TranscriptDriver(timeout=5).run(
+        CASE, lambda i, s: agent(_anthropic_streaming(BOOK_FRIDAY, CHECK_CALL))
+    )
     assert seen.error is None
     assert sorted(_calls(seen)) == [("book_appointment", {"day": "Friday"}), ("check_availability", {})]
     assert judge(CASE, seen)  # tool_not_called book_appointment fails; before, only check_availability was seen
 
 
 async def test_one_tool_call_of_an_anthropic_reply_is_seen_once():
-    llm = _anthropic_streaming(("t1", "book_appointment", '{"day": "Friday"}'))
-    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_anthropic_streaming(BOOK_FRIDAY)))
     assert seen.error is None and _calls(seen) == [("book_appointment", {"day": "Friday"})]
 
 
-async def test_an_anthropic_retry_inside_the_stream_is_not_counted_twice():
-    # Pipecat's Anthropic service retries a timed-out request by calling _create_message_stream again from inside it.
-    llm = _anthropic_streaming(("t1", "book_appointment", '{"day": "Friday"}'), ("t2", "check_availability", "{}"))
-    once, retried = type(llm)._create_message_stream, []
-
-    async def retrying(api_call, params):
-        if not retried:
-            retried.append(True)
-            return await llm._create_message_stream(api_call, params)
-        return await once(llm, api_call, params)
-
-    llm._create_message_stream = retrying
+@pytest.mark.parametrize("stop", ["max_tokens", "refusal", "end_turn", None])
+async def test_tool_calls_of_a_reply_that_did_not_stop_for_them_are_not_seen(stop):
+    # Pipecat runs an Anthropic reply's calls only when it stops for its tools (the review).
+    llm = _anthropic_streaming(BOOK_FRIDAY, ("tool", "t2", "check_availability", ['{"da']), stop=stop)
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
-    assert seen.error is None  # the dropped first call's arguments are not read twice
+    assert seen.tool_calls == ()
+
+
+async def test_words_thinking_and_server_tools_around_the_calls_change_nothing():
+    llm = _anthropic_streaming(
+        ("thinking", "The caller wants Friday."),
+        ("server", "s1", "web_search"),
+        ("text", "Let me check."),
+        BOOK_FRIDAY,
+        CHECK_CALL,
+    )
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None and seen.said == "Let me check."
     assert sorted(_calls(seen)) == [("book_appointment", {"day": "Friday"}), ("check_availability", {})]
+
+
+async def test_pipecats_retry_after_a_timeout_reads_the_reply_once():
+    llm = _anthropic_streaming(BOOK_FRIDAY, CHECK_CALL, retry_on_timeout=True, retry_timeout_secs=0.2)
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert len(llm.asked) == 2  # Pipecat asked twice
+    assert sorted(_calls(seen)) == [("book_appointment", {"day": "Friday"}), ("check_availability", {})]
+
+
+async def test_a_stream_cut_off_by_the_time_limit_is_closed():
+    from pipecat.services.openai.llm import OpenAILLMService
+
+    closed = []
+
+    class Hanging(OpenAILLMService):
+        async def get_chat_completions(self, context):
+            class Stream:
+                def __aiter__(self):
+                    async def chunks():
+                        try:
+                            yield _chunk(role="assistant", content="One moment")
+                            await asyncio.sleep(30)
+                        finally:
+                            closed.append(True)
+
+                    return chunks()
+
+            return Stream()
+
+    llm = Hanging(api_key="none", settings=Hanging.Settings(model="fake"))
+    seen = await TranscriptDriver(timeout=0.5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is not None and closed == [True]

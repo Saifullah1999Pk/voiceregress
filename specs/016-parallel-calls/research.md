@@ -17,18 +17,40 @@ agent's own service. An Anthropic noter notes each `tool_use` block by its index
 After the reply, a noted call Pipecat did not hand on is added by its name. The OpenAI noter and the Anthropic noter
 share one stream wrapper.
 
-Pipecat retries a timed-out request by calling `_create_message_stream` again from inside it. That second call goes
-through the wrapper too, so each call of the method notes into its own reply: one shared reply number read a dropped
-call's arguments twice, and the test for it failed.
+Pipecat runs an Anthropic reply's calls only when the reply stops for them (`stop_reason` `tool_use`). The noter keeps
+each reply's stop, and its calls count only after that stop; an OpenAI-style reply's calls count whatever it stopped
+for, as Pipecat runs them so.
+
+## Review
+
+The independent review found:
+- **Important**: calls of a reply that stopped for `max_tokens` or `refusal`, or with no stop, were reported, though
+  Pipecat runs none of them. Now they count only after a `tool_use` stop; a test for four other stops.
+- **Minor**: the first build said Pipecat's retry calls `_create_message_stream` again from inside it. It does not:
+  it calls the API again inside the same call, before any stream exists. The test that re-entered the method was
+  replaced by one that drives Pipecat's own retry through its client (two requests, the reply read once).
+- **Minor**: the fake streams had one argument piece per call and no other blocks. They now send arguments in pieces
+  after an empty one, as the API does, with thinking, a server tool and words around the calls.
+- **Minor**: the README did not say that invalid arguments in Anthropic's last call make the test "could not run",
+  or that three services replace invalid arguments with `{}`. It does now.
 
 ## Tests
 
-3 new tests in `tests/test_pipecat_driver.py`, with Pipecat's real `AnthropicLLMService` fed a stream of SDK events:
-- two blocks, both seen, and `tool_not_called` on the first fails (it failed against `main`: only the second was seen);
-- one block, seen once;
-- Pipecat's retry inside the stream, the dropped call's arguments read once.
+9 new tests in `tests/test_pipecat_driver.py`, with Pipecat's real `AnthropicLLMService`; its client is faked to
+stream the SDK's own event models:
+- two calls (arguments in pieces) both seen, and `tool_not_called` on the first fails (against `main` only the second
+  was seen);
+- one call seen once;
+- no call seen after `max_tokens`, `refusal`, `end_turn` or no stop;
+- thinking, a server tool and words around the calls change nothing;
+- Pipecat's retry after a timeout reads the reply once;
+- a stream cut off by the time limit is closed.
 
-Mutations caught: the Anthropic stream not wrapped, its `partial_json` ignored, one reply number for every stream.
+Mutations caught: the Anthropic stream not wrapped, its argument pieces replaced instead of joined, the `tool_use`
+type check gone, no stop gate, OpenAI-style replies made to wait for a stop. Close to equivalent, and left: closing
+the inner stream after the outer one (cancellation closes it anyway), and one reply number for every stream
+(Pipecat reads one stream per reply).
 
 The Anthropic SDK was added to the development dependencies (through Pipecat's `anthropic` extra) so that the tests
-run Pipecat's real service; users' installs do not change. Left as the README's limit: AWS Bedrock.
+run Pipecat's real service; users' installs do not change. Left as the README's limits: AWS Bedrock; Anthropic's
+invalid last call ("could not run"); three services that replace invalid arguments with `{}`.

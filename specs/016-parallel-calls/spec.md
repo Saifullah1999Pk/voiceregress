@@ -28,7 +28,8 @@ one reply.
 
 - **FR-001**: On Pipecat's Anthropic service, every `tool_use` block the model streamed in a reply is in the replay's
   observation, with its name and arguments, also those Pipecat left out.
-- **FR-002**: A call Pipecat handed on is not counted twice; the model's stream is used as Pipecat uses it.
+- **FR-002**: A call Pipecat handed on is not counted twice; the model's stream is used as Pipecat uses it, and a
+  reply's calls count only when it stopped for them (`tool_use`), as Pipecat runs them only then (the review).
 - **FR-003**: No change to the schema, the test files, evaluation or regression.
 - **FR-004**: The README's limit names only what is still not seen.
 

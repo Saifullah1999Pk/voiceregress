@@ -179,6 +179,7 @@ def _parsed(raw: str) -> dict[str, Any]:
 
 
 Noted = dict[str, str]  # a streamed tool call: id, name, arguments as written
+_REPLY = -1  # the index under which a reply's own notes are kept: whether its calls wait for a stop, and its stop
 Noter = Callable[[Any, Callable[[int], Noted]], None]
 
 
@@ -195,8 +196,11 @@ def _note_openai(chunk: Any, note: Callable[[int], Noted]) -> None:
 
 
 def _note_anthropic(event: Any, note: Callable[[int], Noted]) -> None:
-    """Pipecat's Anthropic service keeps only the last tool_use block of a reply (Milestone 16)."""
+    """Pipecat's Anthropic service keeps only the last tool_use block of a reply (Milestone 16), and runs a reply's
+    calls only when it stops for them ("tool_use"; the review)."""
     kind = getattr(event, "type", None)
+    if kind == "message_delta" and getattr(event.delta, "stop_reason", None):
+        note(_REPLY)["stop"] = event.delta.stop_reason
     if kind == "content_block_start" and getattr(event.content_block, "type", None) == "tool_use":
         call = note(event.index)
         call["id"], call["name"] = event.content_block.id, event.content_block.name
@@ -239,9 +243,13 @@ class _Streamed:
         return getattr(self._stream, name)
 
 
-def _noting(original: Callable[..., Any], noter: Noter, streamed: dict[tuple[int, int], Noted], replies: Any) -> Any:
+def _noting(
+    original: Callable[..., Any], noter: Noter, streamed: dict[tuple[int, int], Noted], replies: Any, waits: bool
+) -> Any:
     async def noted(*args: Any, **kwargs: Any) -> Any:
-        return _Streamed(await original(*args, **kwargs), noter, streamed, next(replies))
+        reply = next(replies)
+        streamed[(reply, _REPLY)] = {"waits": "yes" if waits else "", "stop": ""}
+        return _Streamed(await original(*args, **kwargs), noter, streamed, reply)
 
     return noted
 
@@ -298,9 +306,11 @@ class TranscriptDriver:
             agent.llm._run_function_call = record_one  # the last step of every path to a tool
             streamed: dict[tuple[int, int], Noted] = {}
             replies = iter(range(1_000_000))  # each reply's calls apart: a block's index restarts in each
-            for method, noter in (("get_chat_completions", _note_openai), ("_create_message_stream", _note_anthropic)):
+            # OpenAI-style services run a reply's calls whatever it stopped for; Anthropic's only for "tool_use".
+            wrapped = (("get_chat_completions", _note_openai, False), ("_create_message_stream", _note_anthropic, True))
+            for method, noter, waits in wrapped:
                 if callable(original := getattr(agent.llm, method, None)):  # OpenAI-style services; Anthropic's
-                    setattr(agent.llm, method, _noting(original, noter, streamed, replies))
+                    setattr(agent.llm, method, _noting(original, noter, streamed, replies, waits))
             signed = _signatures(case) if _speaks_gemini(agent.llm) else []
             messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *signed]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
@@ -328,7 +338,9 @@ class TranscriptDriver:
         calls = [ToolCall(id=c.tool_call_id, name=c.function_name, arguments=_arguments(c.arguments)) for c in unique]
         handed = {c.id for c in calls}
         for (reply_n, index), call in sorted(streamed.items()):  # asked for, but Pipecat dropped it
-            if call["name"] and call["id"] not in handed:
+            notes = streamed.get((reply_n, _REPLY), {})
+            runs = not notes.get("waits") or notes.get("stop") == "tool_use"
+            if index != _REPLY and runs and call.get("name") and call["id"] not in handed:
                 call_id = call["id"] or f"dropped-{reply_n}-{index}"
                 calls.append(ToolCall(id=call_id, name=call["name"], arguments=_parsed(call["arguments"])))
                 handed.add(call_id)
