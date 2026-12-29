@@ -973,3 +973,52 @@ async def test_two_responses_calls_keep_their_own_arguments():
 async def test_an_openai_style_call_with_null_arguments_keeps_them_as_written():
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_asking("null")))
     assert _calls(seen) == [("book_appointment", {NOT_AN_OBJECT: "null"})]  # before: {}, no arguments
+
+
+# Milestone 22: a reply the model never finished (Gemini's malformed call or token limit, an interaction that did not
+# complete) is "could not run": Pipecat only logs it, and a reply with no call was judged.
+def _gemini_ending(reason, words=""):
+    """A real Pipecat Gemini service whose stream gives one chunk, with these words, stopping for ``reason``."""
+    from google.genai.types import GenerateContentResponse
+    from pipecat.services.google.llm import GoogleLLMService
+
+    parts = [{"text": words}] if words else []
+    chunk = GenerateContentResponse.model_validate(
+        {"candidates": [{"content": {"role": "model", "parts": parts}, "finish_reason": reason}]}
+    )
+
+    class Ending(GoogleLLMService):
+        async def _stream_response(self, context):
+            yield chunk
+
+    return Ending(api_key="none", settings=Ending.Settings(model="fake"))
+
+
+@pytest.mark.parametrize("reason", ["MALFORMED_FUNCTION_CALL", "MAX_TOKENS", "UNEXPECTED_TOOL_CALL"])
+async def test_a_gemini_reply_that_never_finished_could_not_run(reason):
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_gemini_ending(reason, "Let me")))
+    assert seen.error is not None and reason in seen.error  # before: judged as "Let me", with no call
+
+
+@pytest.mark.parametrize("reason", ["STOP", "SAFETY"])
+async def test_a_gemini_reply_that_stopped_as_usual_is_judged(reason):
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_gemini_ending(reason, "Booking it now.")))
+    assert seen.error is None and seen.said == "Booking it now."
+
+
+@pytest.mark.parametrize(("status", "unfinished"), [("incomplete", True), ("failed", True), ("requires_action", False)])
+async def test_an_interaction_that_did_not_complete_could_not_run(status, unfinished):
+    from types import SimpleNamespace as NS
+
+    events = [
+        NS(
+            event_type="step.start",
+            index=0,
+            step=NS(type="function_call", id="t1", name="book_appointment", arguments=None),
+        ),
+        NS(event_type="step.delta", index=0, delta=NS(type="arguments_delta", arguments='{"day": "Fri')),
+        *([NS(event_type="step.stop", index=0)] if not unfinished else []),
+        _completed(status),
+    ]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert (seen.error is not None and status in seen.error) if unfinished else seen.error is None

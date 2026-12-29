@@ -321,6 +321,40 @@ def _keeping_raw_arguments(llm: Any) -> None:
         llm._function_call = converted
 
 
+# Why a model's reply never finished, so it cannot be judged: what it was asking for is unknown (Milestone 22).
+_UNFINISHED = {
+    "MALFORMED_FUNCTION_CALL",
+    "UNEXPECTED_TOOL_CALL",
+    "TOO_MANY_TOOL_CALLS",
+    "MALFORMED_RESPONSE",
+    "MAX_TOKENS",
+}
+_FINISHED_INTERACTION = {"completed", "requires_action"}
+
+
+def _noting_unfinished(llm: Any, unfinished: list[str]) -> None:
+    """Pipecat's Gemini service only logs a reply stopped for a malformed call or the token limit, and its interactions
+    service one whose interaction ended incomplete or failed; note them."""
+    if callable(finish := getattr(llm, "_handle_finish_reason", None)):  # Gemini
+
+        def finished(reason: Any, *args: Any, **kwargs: Any) -> Any:
+            if getattr(reason, "name", str(reason)) in _UNFINISHED:
+                unfinished.append(f"the model stopped for {getattr(reason, 'name', reason)}")
+            return finish(reason, *args, **kwargs)
+
+        llm._handle_finish_reason = finished
+    if callable(handle := getattr(llm, "_handle_event", None)):  # Google interactions
+
+        async def handled(event: Any, *args: Any, **kwargs: Any) -> Any:
+            if getattr(event, "event_type", None) == "interaction.completed":
+                status = getattr(getattr(event, "interaction", None), "status", None)
+                if status is not None and status not in _FINISHED_INTERACTION:
+                    unfinished.append(f"the interaction ended {status}")
+            return await handle(event, *args, **kwargs)
+
+        llm._handle_event = handled
+
+
 class TranscriptDriver:
     def __init__(self, timeout: float = 45.0) -> None:
         self._timeout = timeout
@@ -379,6 +413,8 @@ class TranscriptDriver:
                 if callable(original := getattr(agent.llm, method, None)):  # OpenAI-style services; Anthropic's
                     setattr(agent.llm, method, _noting(original, noter, streamed, replies, waits))
             _keeping_raw_arguments(agent.llm)
+            unfinished: list[str] = []
+            _noting_unfinished(agent.llm, unfinished)
             if callable(original := getattr(agent.llm, "_create_converse_stream", None)):  # AWS Bedrock
                 agent.llm._create_converse_stream = _conversing(
                     original, streamed, replies, bool(_tools(agent.context))
@@ -433,6 +469,10 @@ class TranscriptDriver:
         asked_badly = bool(errors.exceptions) and all(
             isinstance(e, json.JSONDecodeError) and e.doc in parsed for e in errors.exceptions
         )
+        if unfinished:  # what the model was asking for is unknown: a reply with no call would be judged (Milestone 22)
+            return Observation(
+                error=f"the model's reply did not finish ({'; '.join(unfinished)}), so it cannot be judged", model=model
+            )
         if errors.errors and not asked_badly:
             return Observation(error="; ".join(errors.errors), model=model)
         return Observation(said="".join(reply.words).strip(), tool_calls=tuple(calls), model=model)
