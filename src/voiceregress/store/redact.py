@@ -12,6 +12,7 @@ only the latter. Digits no valid number covers are judged by the patterns, as be
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import functools
 import re
@@ -19,7 +20,7 @@ import sys
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol
 
 import phonenumbers
 from pydantic import AfterValidator, ConfigDict, Field
@@ -166,9 +167,7 @@ def _best_cut(plain: str, groups: list[Group], valid: Callable[[int, int], bool]
     return found[::-1]
 
 
-def _run_parts(
-    plain: str, start: int, end: int, before: list[re.Match[str]], region: str | None
-) -> list[tuple[int, int]]:
+def _run_parts(plain: str, start: int, end: int, before: list[_Matched], region: str | None) -> list[tuple[int, int]]:
     """Valid numbers in the run ``plain[start:end]`` to replace besides what 0.2.0's patterns found (``before``).
 
     They only ever add to what is replaced (the second review: every rule that let a digit go opened a leak). In a run
@@ -235,7 +234,7 @@ def _run_parts(
     return written
 
 
-def _beyond(plain: str, a: int, b: int, before: list[re.Match[str]]) -> int:
+def _beyond(plain: str, a: int, b: int, before: list[_Matched]) -> int:
     """How many digits of ``plain[a:b]`` lie outside the patterns' matches."""
     outside, at = [], a
     for m in before:
@@ -414,15 +413,75 @@ class _Labels:
 Stretch = tuple[int, int, list[tuple[int, int]]]  # start, end, and the parts that get a label each
 
 
+_HEX_RUN = re.compile(r"[0-9A-Fa-f-]+")
+_HEX_ID_SHORTEST = 16  # hexadecimal characters in the shortest id taken for one ("7bc37f49b098-20261223" has 20)
+
+
+class _Matched(Protocol):
+    """A stretch 0.2.0's patterns found: a match, or the part of one after a hexadecimal id."""
+
+    def start(self) -> int: ...
+    def end(self) -> int: ...
+    def span(self) -> tuple[int, int]: ...
+
+
+@dataclasses.dataclass(frozen=True)
+class _Part:
+    first: int
+    last: int
+
+    def start(self) -> int:
+        return self.first
+
+    def end(self) -> int:
+        return self.last
+
+    def span(self) -> tuple[int, int]:
+        return self.first, self.last
+
+
+def _outside_hex_ids(plain: str) -> list[_Matched]:
+    """0.2.0's matches, but not their part inside a long hexadecimal id (Milestone 20). What a match takes past the id
+    stays taken ("...f073 (11) 2345-6786": only "(11) 2345-6786", the sweep), and the search goes on after the id."""
+    found: list[_Matched] = []
+    at = 0
+    while match := _PHONE.search(plain, at):
+        if (end := _hex_id_end(plain, match.start())) is None:
+            found.append(match)
+            at = match.end()
+        elif match.end() > end and (digit := re.search(r"\d", plain[end : match.end()])):
+            found.append(
+                _Part(end + digit.start() - (plain[end + digit.start() - 1 : end + digit.start()] == "("), match.end())
+            )
+            at = match.end()
+        else:
+            at = end
+    return found
+
+
+def _hex_id_end(plain: str, start: int) -> int | None:
+    """Where the id ends when a match starting at ``start`` follows a letter a-f inside a run of hexadecimal characters
+    and dashes holding at least 16 of them (a UUID or another id, which no phone number is glued to); else None."""
+    if start == 0 or plain[start - 1] not in "abcdefABCDEF":
+        return None
+    left = start
+    while left > 0 and (
+        plain[left - 1].isascii() and (plain[left - 1].isdigit() or plain[left - 1] in "abcdefABCDEF-")
+    ):
+        left -= 1
+    run = _HEX_RUN.match(plain, left)
+    return run.end() if run is not None and len(run[0].replace("-", "")) >= _HEX_ID_SHORTEST else None
+
+
 def _stretches(plain: str, region: str | None) -> list[Stretch]:
     """Where ``plain`` holds phone numbers: 0.2.0's patterns, and the valid numbers of the region's numbering plan."""
-    before = list(_PHONE.finditer(plain))  # 0.2.0's patterns: everything they find is replaced
+    before = _outside_hex_ids(plain)  # 0.2.0's patterns: everything they find is replaced
     parts: list[tuple[int, int]] = []
     n = 0
     for run in _RUN.finditer(plain):
         while n < len(before) and before[n].end() <= run.start():
             n += 1
-        mine: list[re.Match[str]] = []
+        mine: list[_Matched] = []
         while n + len(mine) < len(before) and before[n + len(mine)].start() < run.end():
             mine.append(before[n + len(mine)])
         parts += _run_parts(plain, run.start(), run.end(), mine, region)

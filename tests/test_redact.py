@@ -329,6 +329,39 @@ def test_a_time_after_any_space_stays(call_data, space):
     assert text_after(call_data, f"0300 0000001{space}22:00") == f"[phone-A]{space}22:00"
 
 
+# Milestone 20: 0.2.0's pattern found "a number" inside a hexadecimal id (found testing 0.10.0 on ai-receptionist).
+@pytest.mark.parametrize("region", [None, "PK"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Order 729e9f94-099b-4703-8ca7-7bc37f49b098-20261223-174135 is ready.",
+        "session a3f0c2e1b098765432104f2e9d1c0b7a",
+    ],
+)
+def test_digits_inside_a_long_hexadecimal_id_stay(call_data, text, region):
+    assert text_after(call_data, text, region=region) == text
+
+
+def test_a_call_id_that_is_a_hexadecimal_id_is_not_warned_about():
+    assert not has_phone("call-729e9f94-099b-4703-8ca7-7bc37f49b098-20261223-174135")
+
+
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        ("tel:03001234567", "tel:[phone-A]"),
+        ("No.03001234567 please", "No.[phone-A] please"),
+        ("Bed03001234567", "Bed[phone-A]"),  # letters a-f, but no long id
+        ("ref ab12 03001234567", "ref ab12 [phone-A]"),
+        ("id deadbeef-0300 1234567", "id deadbeef-[phone-A]"),  # too short to be such an id
+        ("a3f0c2e1b098765a-0300 1234567", "a3f0c2e1b098765a-[phone-A]"),  # after a dash, not glued to a letter
+        ("g0300123456789abcdef", "g[phone-A]abcdef"),  # "g" is no hexadecimal letter
+    ],
+)
+def test_a_number_after_letters_that_are_no_long_id_is_replaced_as_before(call_data, text, after):
+    assert text_after(call_data, text) == after
+
+
 def test_a_list_of_times_stays_replaced_on_purpose(call_data):
     """No valid number of the country, but so is a foreign number written without its country code: a doubt is
     replaced (Milestone 9's spec, decided 2026-12-27)."""
@@ -1194,3 +1227,20 @@ def test_spoken_digits_after_a_country_code_are_read_as_one_number(call_data):
     spoken = " ".join(["one two three four five six seven eight nine zero"] * 2)
     text = f"2026-07-08 43 1 234567890 {spoken} 2026-05-02"
     assert text_after(call_data, text, region="AT") == "2026-07-08 [phone-A] 2026-05-02"
+
+
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        ("84362e5f172676b27bd6993fc3c2f073 (11) 2345-6786", "84362e5f172676b27bd6993fc3c2f073 [phone-A]"),
+        ("ecf67b9013755554ab69db1dbed91a07 0121 234 5679", "ecf67b9013755554ab69db1dbed91a07 [phone-A]"),
+        (
+            "call-9ccee1e0-c585-9423-7dd3-f7c40fa01442 (201) 555-0129 and",
+            "call-9ccee1e0-c585-9423-7dd3-f7c40fa01442 [phone-A] and",
+        ),
+    ],
+)
+def test_a_number_right_after_a_hexadecimal_id_is_still_replaced(call_data, text, after):
+    # The sweep: 0.2.0's match began inside the id and ran on into the number after it; leaving the whole match out
+    # left the number. Only the id is left out.
+    assert text_after(call_data, text) == after

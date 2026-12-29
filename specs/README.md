@@ -25,10 +25,11 @@ Decisions that outlive a milestone are in [`docs/decisions/`](../docs/decisions/
 | 17 | [An Anthropic call with invalid arguments is judged](017-anthropic-invalid-call/) | On Pipecat's Anthropic service a reply's last call with invalid arguments is judged, not "could not run" (which was retried until the model asked well) | Pipecat's real `AnthropicLLMService` streaming `book_appointment` with `{"day": "Fri`: before, an error; now seen, and `tool_not_called` fails; other model errors still errors | 0.9.0 |
 | 18 | [A tool call AWS Bedrock dropped is not a pass](018-bedrock-dropped-call/) | On Pipecat's Bedrock service every tool call the model streamed is seen, also one Pipecat dropped for invalid arguments; calls of a reply Pipecat ignores (its placeholder tool) are not | Pipecat's real `AWSBedrockLLMService` streaming `book_appointment` with `{"day": "Fri`: before, only the other call was seen and `tool_not_called` passed; now both, and it fails | 0.9.0 |
 | 19 | [A time or a date after a phone number stays](019-time-after-number/) | The first group of a time or an ISO date right after a phone number is no longer taken with it ("0300 0000001 22:00" gives "[phone-A] 22:00"), the one stated exception to "only ever adds" | Two of 0.2.0's holes closed, with and without a country; 80,000 random runs: every digit given back starts a time or a date; order-agent's texts unchanged | 0.10.0 |
+| 20 | [Digits inside a hexadecimal id are no phone number](020-hex-ids/) | 0.2.0's pattern no longer finds a number inside a UUID or another long hex id; a number right after one is still replaced | Found testing 0.10.0 on ai-receptionist (a call id warned about, 13 saved texts with part of an id replaced); 60,000 random runs: nothing given back outside such an id, no phone number left (a first build left the number after an id: fixed) | not released |
 
 Milestones 0-5 are the engineering plan's; 6-8 came from what the proofs showed: 6 because `draft` refused real
 failures, 7 because 6's failures did not come back in replay, 8 because audio tests ran only on LiveKit, 9 to close
-Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit, 12 for Milestone 10's last minor, 13 for a hole Milestone 12's review found, 14 for one found while testing 13, 15 for a limit the README listed since Milestone 5, 16 for one Milestone 15's review found, 17 for a limit 16 wrote down, 18 for the last tool-call limit of 15, 19 for a hole of 0.2.0.
+Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit, 12 for Milestone 10's last minor, 13 for a hole Milestone 12's review found, 14 for one found while testing 13, 15 for a limit the README listed since Milestone 5, 16 for one Milestone 15's review found, 17 for a limit 16 wrote down, 18 for the last tool-call limit of 15, 19 for a hole of 0.2.0, 20 for one found testing 0.10.0 end to end.
 
 After 0.2.0 each of Milestones 1-8 was checked again: every requirement and edge case given code and a test that
 fails when it breaks, then an independent review that broke behaviours on purpose (each milestone's `tasks.md`, the
@@ -36,4 +37,4 @@ converge tasks, and `research.md`). The fixes they found are in 0.3.0.
 
 ## Next
 
-Not started. A new milestone begins as `020-...` here, with its spec before any code.
+Not started. A new milestone begins as `021-...` here, with its spec before any code.

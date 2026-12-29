@@ -224,7 +224,8 @@ in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some wr
 0132"), is still left. With or without one, a short number right after a phone number can go with it ("0300 0000001
 150 rupees" gives "[phone-A] rupees"); a clock time or an ISO date after it, set apart by a space or ". ", stays
 ("[phone-A] 22:00") when the digits before it are a whole number: a valid one of the region, or without a region at
-least ten digits. A list of times or prices, or a string of ten spoken digits,
+least ten digits. Digits inside a long hexadecimal id (a UUID, 16 or more hexadecimal characters) are kept, and
+a number written right after one is still replaced. A list of times or prices, or a string of ten spoken digits,
 can be taken for a phone number, and a short list that is exactly one valid number of the country ("77 02 04 98 06"
 in `US`, "163 141 917" in `IT`) is: a doubt is replaced. Two different numbers share a label when their last ten
 digits are the same, as written or with their country codes ("06 12 34 56 78" and "+39 06 1234 5678"); then every
