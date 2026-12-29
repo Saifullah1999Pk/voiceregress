@@ -19,7 +19,7 @@ pipecat = ["pipecat-ai[google]>=1.17,<2"]
 voiceregress = "voiceregress.cli.main:entry"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=5", "ruff>=0.8", "mypy>=1.13", "types-pyyaml", "pipecat-ai[anthropic]>=1.17,<2"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=5", "ruff>=0.8", "mypy>=1.13", "types-pyyaml", "pipecat-ai[anthropic,aws]>=1.17,<2"]
 
 [build-system]
 requires = ["hatchling"]

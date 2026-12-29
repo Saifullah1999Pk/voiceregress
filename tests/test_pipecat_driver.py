@@ -711,3 +711,112 @@ async def test_the_words_before_an_invalid_last_call_are_kept():
     llm = _anthropic_streaming(("text", "Booking it now."), INVALID_BOOK)
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
     assert seen.error is None and seen.said == "Booking it now."
+
+
+# Milestone 18: Pipecat's AWS Bedrock service drops a call whose arguments are not valid JSON (it only logs it).
+def _bedrock_streaming(*blocks, caching=False):
+    """A real Pipecat Bedrock service whose model streams these blocks: (id, name, [argument pieces]) for a call,
+    ("text", words), ("reasoning", words), or ("cut", id, name, [pieces]): a call the stream times out in."""
+    from botocore.exceptions import ReadTimeoutError
+    from pipecat.services.aws.llm import AWSBedrockLLMService
+
+    events = []
+    for index, block in enumerate(blocks):
+        if block[0] in ("text", "reasoning"):
+            body = {"text": block[1]} if block[0] == "text" else {"reasoningContent": {"text": block[1]}}
+            events.append({"contentBlockDelta": {"contentBlockIndex": index, "delta": body}})
+            events.append({"contentBlockStop": {"contentBlockIndex": index}})
+            continue
+        cut = block[0] == "cut"
+        call_id, name, pieces = block[1:] if cut else block
+        start = {"contentBlockIndex": index, "start": {"toolUse": {"toolUseId": call_id, "name": name}}}
+        events.append({"contentBlockStart": start})
+        events += [
+            {"contentBlockDelta": {"contentBlockIndex": index, "delta": {"toolUse": {"input": piece}}}}
+            for piece in pieces
+        ]
+        if cut:
+            events.append(ReadTimeoutError(endpoint_url="bedrock"))
+            break
+        events.append({"contentBlockStop": {"contentBlockIndex": index}})
+    else:
+        events.append({"messageStop": {"stopReason": "tool_use"}})
+
+    class Streaming(AWSBedrockLLMService):
+        requests: list = []
+
+        async def _create_converse_stream(self, client, request_params):
+            self.requests.append(request_params)
+
+            async def stream():
+                for event in events:
+                    if isinstance(event, Exception):
+                        raise event
+                    yield event
+
+            return {"stream": stream()}
+
+    settings = Streaming.Settings(model="fake", enable_prompt_caching=caching)
+    return Streaming(aws_access_key="none", aws_secret_key="none", aws_region="us-east-1", settings=settings)
+
+
+async def test_a_call_bedrock_dropped_for_its_arguments_is_seen_and_fails_tool_not_called():
+    from voiceregress.evaluation.checks import judge
+
+    llm = _bedrock_streaming(("t1", "book_appointment", ['{"day": ', '"Fri']), ("t2", "check_availability", ["{}"]))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None, seen.error
+    assert sorted(_calls(seen)) == [
+        ("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'}),
+        ("check_availability", {}),
+    ]  # before: only check_availability, and a pass
+    assert judge(CASE, seen)
+
+
+async def test_a_valid_bedrock_call_is_seen_once():
+    llm = _bedrock_streaming(("t1", "book_appointment", ['{"day": "Friday"}']))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None and _calls(seen) == [("book_appointment", {"day": "Friday"})]
+
+
+async def test_the_calls_of_a_reply_bedrock_ignores_are_not_seen():
+    # The conversation holds tool messages but the agent offers no tools: Pipecat sends its no_operation tool and
+    # ignores every call of the reply.
+    llm = _bedrock_streaming(("t1", "book_appointment", ['{"day": "Fri']), ("t2", "no_operation", ["{}"]))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm, tools=()))
+    names = [t.get("toolSpec", {}).get("name") for t in llm.requests[0].get("toolConfig", {}).get("tools", [])]
+    assert names == ["no_operation"] and seen.tool_calls == ()
+
+
+@pytest.mark.parametrize("caching", [False, True])
+async def test_the_calls_of_a_reply_bedrock_ignores_are_not_seen_also_with_prompt_caching(caching):
+    # With prompt caching Pipecat adds a cache point to the placeholder's tool list (the review).
+    llm = _bedrock_streaming(("t1", "book_appointment", ['{"day": "Friday"}']), caching=caching)
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm, tools=()))
+    assert seen.tool_calls == ()
+
+
+async def test_a_real_tool_named_no_operation_is_seen():
+    tool = FunctionSchema(name="no_operation", description="Nothing", properties={}, required=[])
+    llm = _bedrock_streaming(("t1", "no_operation", ['{"x": ']))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm, tools=(tool,)))
+    assert _calls(seen) == [("no_operation", {NOT_AN_OBJECT: '{"x": '})]
+
+
+async def test_a_bedrock_call_cut_off_by_a_timeout_is_not_seen():
+    # Pipecat swallows the timeout and takes a call only when its block ends (the review).
+    llm = _bedrock_streaming(("t1", "check_availability", ["{}"]), ("cut", "t2", "book_appointment", ['{"day": "Fri']))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert _calls(seen) == [("check_availability", {})]
+
+
+async def test_words_and_reasoning_around_bedrock_calls_change_nothing():
+    llm = _bedrock_streaming(
+        ("reasoning", "Friday."),
+        ("text", "Let me check."),
+        ("t1", "book_appointment", ['{"day": "Fri']),
+        ("t2", "check_availability", ["{}"]),
+    )
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.said == "Let me check."
+    assert sorted(_calls(seen)) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'}), ("check_availability", {})]

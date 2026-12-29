@@ -236,11 +236,11 @@ before you publish a test made from it.
 - Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
   reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;
   `draft` refuses those.
-- See, on Pipecat, a tool call AWS Bedrock dropped because its arguments were not valid JSON: Pipecat leaves it out.
-  On OpenAI-style services and Anthropic every call the model streamed is seen, also one Pipecat dropped: the model's
-  own stream is read, and a call whose arguments are not a JSON object keeps them, as written, under
-  `(arguments not a JSON object)`. OpenAI Responses, Perplexity and Google's interactions service replace invalid
-  arguments with `{}` (or the call's first arguments), so there the call is seen but not what its arguments were.
+- Keep, on Pipecat's OpenAI Responses, Perplexity and Google interactions services, a tool call's invalid arguments
+  as the model wrote them: Pipecat replaces them with `{}` (or the call's first arguments), so the call is seen but
+  not what its arguments were. On OpenAI-style services, Anthropic and AWS Bedrock every call the model streamed is
+  seen, also one Pipecat dropped: the model's own stream is read, and a call whose arguments are not a JSON object
+  keeps them, as written, under `(arguments not a JSON object)`.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 

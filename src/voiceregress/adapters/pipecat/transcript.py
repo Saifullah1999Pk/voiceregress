@@ -211,6 +211,37 @@ def _note_anthropic(event: Any, note: Callable[[int], Noted]) -> None:
         note(event.index)["arguments"] += event.delta.partial_json
 
 
+def _note_bedrock(event: Any, note: Callable[[int], Noted]) -> None:
+    """Pipecat's AWS Bedrock service drops a call whose arguments are not valid JSON; it only logs it (Milestone 18)."""
+    if not isinstance(event, dict):
+        return
+    if (stop := event.get("contentBlockStop")) is not None:
+        if "contentBlockIndex" in stop:
+            note(stop["contentBlockIndex"])["ended"] = "yes"  # Pipecat takes a call only here (the review)
+    elif start := (event.get("contentBlockStart") or {}).get("start", {}).get("toolUse"):
+        call = note(event["contentBlockStart"]["contentBlockIndex"])
+        call["id"], call["name"] = start.get("toolUseId", ""), start.get("name", "")
+    elif isinstance(
+        piece := (event.get("contentBlockDelta") or {}).get("delta", {}).get("toolUse", {}).get("input"), str
+    ):
+        note(event["contentBlockDelta"]["contentBlockIndex"])["arguments"] += piece
+
+
+def _conversing(
+    original: Callable[..., Any], streamed: dict[tuple[int, int], Noted], replies: Any, offers_tools: bool
+) -> Any:
+    """Bedrock's ``_create_converse_stream(client, request_params)``: its response's ``stream`` is noted. When the
+    agent offers no tools, Pipecat offers a placeholder and runs none of the reply's calls; nor are they seen."""
+
+    async def noted(client: Any, request_params: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        response = await original(client, request_params, *args, **kwargs)
+        reply = next(replies)
+        streamed[(reply, _REPLY)] = {"waits": "", "stop": "", "ignored": "" if offers_tools else "yes", "ends": "yes"}
+        return {**response, "stream": _Streamed(response["stream"], _note_bedrock, streamed, reply)}
+
+    return noted
+
+
 class _Streamed:
     """The model's stream as it reaches the agent's Pipecat service, with the tool calls in it noted by ``noter``."""
 
@@ -314,6 +345,10 @@ class TranscriptDriver:
             for method, noter, waits in wrapped:
                 if callable(original := getattr(agent.llm, method, None)):  # OpenAI-style services; Anthropic's
                     setattr(agent.llm, method, _noting(original, noter, streamed, replies, waits))
+            if callable(original := getattr(agent.llm, "_create_converse_stream", None)):  # AWS Bedrock
+                agent.llm._create_converse_stream = _conversing(
+                    original, streamed, replies, bool(_tools(agent.context))
+                )
             signed = _signatures(case) if _speaks_gemini(agent.llm) else []
             messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *signed]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
@@ -340,8 +375,9 @@ class TranscriptDriver:
         handed = {c.id for c in calls}
         for (reply_n, index), call in sorted(streamed.items()):  # asked for, but Pipecat dropped it
             notes = streamed.get((reply_n, _REPLY), {})
-            runs = not notes.get("waits") or notes.get("stop") == "tool_use"
-            if index != _REPLY and runs and call.get("name") and call["id"] not in handed:
+            runs = (not notes.get("waits") or notes.get("stop") == "tool_use") and not notes.get("ignored")
+            ended = not notes.get("ends") or call.get("ended")  # Bedrock: the call's block ended
+            if index != _REPLY and runs and ended and call.get("name") and call["id"] not in handed:
                 call_id = call["id"] or f"dropped-{reply_n}-{index}"
                 calls.append(ToolCall(id=call_id, name=call["name"], arguments=_parsed(call["arguments"])))
                 handed.add(call_id)
