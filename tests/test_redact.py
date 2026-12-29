@@ -697,6 +697,77 @@ def test_random_texts_in_random_scripts_lose_at_least_what_their_ascii_form_lose
         assert all(d in left for d in re.sub(r"\D", "", after)), (text, after, ascii_after)
 
 
+# Milestone 14: a home number written without its trunk prefix (the 0), when it is all of its run of digits.
+WITHOUT_THE_0 = [
+    ("IN", "98765 43210"),
+    ("IN", "9876543210"),
+    ("IN", "81234 56789"),
+    ("PK", "3001234567"),
+    ("GB", "7400 123456"),
+    ("NG", "802 123 4567"),
+    ("NG", "8021234567"),
+    ("TR", "501 234 56 78"),
+]
+
+
+@pytest.mark.parametrize(("region", "number"), WITHOUT_THE_0)
+def test_with_a_country_a_number_written_without_its_0_is_replaced(call_data, region, number):
+    assert text_after(call_data, f"My number is {number}, thanks.", region=region) == "My number is [phone-A], thanks."
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        ("My number is 9876543210. One more thing", "IN", "My number is [phone-A]. One more thing"),
+        ("Call 7400 123456. Two pizzas.", "GB", "Call [phone-A]. Two pizzas."),
+        ("Call 7400 123456 - two pizzas.", "GB", "Call [phone-A] - two pizzas."),
+        ("Call 98765 43210 o.k.", "IN", "Call [phone-A] o.k."),
+        ("Call 1 234 5678 please", "HU", "Call [phone-A] please"),  # eight digits: at the floor
+    ],
+)
+def test_a_number_without_its_0_next_to_words_is_replaced(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
+def test_a_number_without_its_0_has_the_label_of_its_other_writings(call_data):
+    text = "98765 43210 or 9876543210 or +91 98765 43210 or 098765 43210"
+    assert text_after(call_data, text, region="IN") == "[phone-A] or [phone-A] or [phone-A] or [phone-A]"
+
+
+def test_an_agent_reading_back_ten_digits_has_them_replaced(call_data):
+    text = "We'll call you back at 3001234567. Have a great day!"
+    assert text_after(call_data, text, region="PK") == "We'll call you back at [phone-A]. Have a great day!"
+
+
+@pytest.mark.parametrize(
+    ("text", "region"),
+    [
+        ("Totals 39714 61161 89684 51993", "IN"),  # a list: nothing is carved out of it
+        ("98765 43210 2 pizzas", "IN"),  # next to other digits: left, as before
+        ("987 654 3210", "IN"),  # not grouped as India groups it
+        ("My number is 9876543210", None),  # no country: as before
+        ("My number is 3001234567", None),
+        ("30498 rupees, 82 items", "DE"),  # a valid German number without its 0, but too short to be taken so
+        ("Room 8123456", "SE"),
+        # From the review: a number word after a sentence end joins the run; it neither skips the checks nor is eaten.
+        ("The total is 4803493. One more thing", "DE"),
+        ("Totals 43445 2571. One more thing", "IN"),
+        ("Room 8123456. One guest", "SE"),
+        # A decimal, a dotted amount and a date are no number without its 0.
+        ("Total 98765.43210 rupees", "IN"),
+        ("Total 54.827.836 lek", "AL"),
+        ("on 20241229 we", "DE"),
+        ("on 29122024 we", "DE"),
+        # In one block only from ten digits: an amount of eight or nine is as likely (19% of them were taken in 97
+        # countries; the review), and short numbers are written grouped.
+        ("Total 532491959 please", "AE"),
+        ("Total 612345678 please", "FR"),
+    ],
+)
+def test_a_number_without_its_0_is_left_where_it_cannot_be_told_from_other_digits(call_data, text, region):
+    assert text_after(call_data, text, region=region) == text
+
+
 def test_with_a_country_forty_thousand_digits_are_quick(call_data):
     import time
 
