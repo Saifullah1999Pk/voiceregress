@@ -7,5 +7,5 @@
 - [x] T002 `adapters/pipecat/transcript.py`: `_Errors.exceptions`; parse failures of an asked call judged; full
   suite, ruff, mypy
 - [x] T003 README (FR-004); `specs/README.md` row 17; `research.md`
-- [ ] T004 Independent review; fixes test-first
+- [x] T004 Independent review; fixes test-first
 - [ ] T005 PR, CI, merge; notes

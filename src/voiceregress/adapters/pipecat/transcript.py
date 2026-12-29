@@ -142,16 +142,17 @@ class _Errors(FrameProcessor):
 class _Reply(FrameProcessor):
     """After the model: its words, until the end of its reply."""
 
-    def __init__(self, done: asyncio.Event, errors: list[str]) -> None:
+    def __init__(self, done: asyncio.Event, errors: list[str], exceptions: list[BaseException | None]) -> None:
         super().__init__()
         self.words: list[str] = []
         self.done = done
-        self.errors = errors
+        self.errors, self.exceptions = errors, exceptions
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, ErrorFrame):  # no service sends errors downstream today; one that did is still an error
             self.errors.append(str(frame.error)[:300])
+            self.exceptions.append(None)  # whatever its cause, it stays an error
             self.done.set()
         elif isinstance(frame, LLMTextFrame):
             self.words.append(frame.text)
@@ -317,7 +318,7 @@ class TranscriptDriver:
             messages: list[Any] = [*agent.context.get_messages(), *_messages(case), *signed]
             context = LLMContext(messages=messages, tools=agent.context.tools, tool_choice=agent.context.tool_choice)
             errors = _Errors()
-            reply = _Reply(errors.done, errors.errors)
+            reply = _Reply(errors.done, errors.errors, errors.exceptions)
             task = PipelineTask(Pipeline([errors, agent.llm, reply]))
             runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
             try:
@@ -347,8 +348,17 @@ class TranscriptDriver:
         # Pipecat's Anthropic service raises on a reply's last call whose arguments are not valid JSON. The model asked
         # for that call, and it is in ``calls`` as written: judged, not "could not run", which would be retried until
         # the model asked well (Milestone 17).
-        asked_badly = any(NOT_AN_OBJECT in c.arguments for c in calls)
-        parse_failures = errors.exceptions and all(isinstance(e, json.JSONDecodeError) for e in errors.exceptions)
-        if errors.errors and not (asked_badly and parse_failures):
+        # Told exactly: the error's JSON text is the last call of an Anthropic reply that stopped for its tools, the
+        # very arguments Pipecat parsed. A stream broken mid-call (a proxy's error text) is an outage (the review).
+        parsed: set[str] = set()
+        for (reply_n, index), notes in streamed.items():
+            if index == _REPLY and notes.get("waits") and notes.get("stop") == "tool_use":
+                tools = [i for (r, i), c in streamed.items() if r == reply_n and i != _REPLY and c.get("name")]
+                if tools:
+                    parsed.add(streamed[(reply_n, max(tools))]["arguments"])
+        asked_badly = bool(errors.exceptions) and all(
+            isinstance(e, json.JSONDecodeError) and e.doc in parsed for e in errors.exceptions
+        )
+        if errors.errors and not asked_badly:
             return Observation(error="; ".join(errors.errors), model=model)
         return Observation(said="".join(reply.words).strip(), tool_calls=tuple(calls), model=model)

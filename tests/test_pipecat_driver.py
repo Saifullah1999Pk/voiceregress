@@ -646,3 +646,68 @@ async def test_a_call_asked_badly_with_another_error_is_still_an_error():
 
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(BadAndFailing()))
     assert seen.error is not None and "quota" in seen.error
+
+
+async def test_an_openai_stream_broken_mid_call_is_still_an_error():
+    # A proxy's error text in the stream makes the SDK raise a JSONDecodeError while a call is half streamed: that is
+    # an outage, not the model's answer (the review).
+    import json as json_
+
+    from pipecat.services.openai.llm import OpenAILLMService
+
+    class Broken(OpenAILLMService):
+        async def get_chat_completions(self, context):
+            class Stream:
+                def __aiter__(self):
+                    async def chunks():
+                        yield _chunk(role="assistant", tool_calls=[_call(0, "t1", "book_appointment", '{"day": "Fri')])
+                        raise json_.JSONDecodeError("Expecting value", "upstream proxy error", 0)
+
+                    return chunks()
+
+            return Stream()
+
+    seen = await TranscriptDriver(timeout=5).run(
+        CASE, lambda i, s: agent(Broken(api_key="none", settings=Broken.Settings(model="fake")))
+    )
+    assert seen.error is not None
+
+
+def _anthropic_then(after, *blocks):
+    """The real Anthropic service, its reply streamed, then ``after`` (an extra error) pushed."""
+    llm = _anthropic_streaming(*blocks)
+    process = llm._process_context
+
+    async def processing(context):
+        await process(context)
+        await after(llm)
+
+    llm._process_context = processing
+    return llm
+
+
+INVALID_BOOK = ("tool", "t1", "book_appointment", ['{"day": "Fri'])
+
+
+async def test_an_invalid_last_call_beside_another_error_is_still_an_error():
+    async def quota(llm):
+        await llm.push_error(error_msg="quota exceeded", exception=RuntimeError("quota exceeded"))
+
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_anthropic_then(quota, INVALID_BOOK)))
+    assert seen.error is not None and "quota" in seen.error
+
+
+async def test_an_invalid_last_call_beside_an_error_sent_downstream_is_still_an_error():
+    from pipecat.frames.frames import ErrorFrame
+
+    async def downstream(llm):
+        await llm.push_frame(ErrorFrame("bad request"))
+
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_anthropic_then(downstream, INVALID_BOOK)))
+    assert seen.error is not None
+
+
+async def test_the_words_before_an_invalid_last_call_are_kept():
+    llm = _anthropic_streaming(("text", "Booking it now."), INVALID_BOOK)
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None and seen.said == "Booking it now."

@@ -25,8 +25,9 @@ the retry, passes. This is the false pass Milestone 15's review found for the fi
 
 ## Requirements
 
-- **FR-001**: A replay whose only errors are Pipecat failing to parse tool-call arguments, of a reply that stopped
-  for its tools, is judged on the calls the model streamed (Milestone 15's marker for the invalid ones) and its words.
+- **FR-001**: A replay whose only errors are Pipecat failing to parse the last call of an Anthropic reply that stopped
+  for its tools (the error's text is those arguments) is judged on the calls the model streamed (Milestone 15's marker
+  for the invalid ones) and its words. A stream broken mid-call is not this (the review).
 - **FR-002**: Every other error stays "could not run".
 - **FR-003**: No change to the schema, the test files, evaluation or regression.
 - **FR-004**: The README's limit no longer lists it.
