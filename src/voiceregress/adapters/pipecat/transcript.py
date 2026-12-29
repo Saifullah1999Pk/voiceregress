@@ -187,6 +187,8 @@ def _note_openai(chunk: Any, note: Callable[[int], Noted]) -> None:
     """Pipecat's OpenAI-style services drop a call whose arguments are not valid JSON, and read only the first call of
     a chunk (Milestone 15)."""
     for choice in getattr(chunk, "choices", None) or []:
+        if finish := getattr(choice, "finish_reason", None):
+            note(_REPLY)["stop"] = finish
         for delta in getattr(choice.delta, "tool_calls", None) or []:
             call = note(delta.index)
             call["id"] = delta.id or call["id"]
@@ -212,7 +214,9 @@ def _note_bedrock(event: Any, note: Callable[[int], Noted]) -> None:
     """Pipecat's AWS Bedrock service drops a call whose arguments are not valid JSON; it only logs it (Milestone 18)."""
     if not isinstance(event, dict):
         return
-    if (stop := event.get("contentBlockStop")) is not None:
+    if (message_stop := event.get("messageStop")) is not None:
+        note(_REPLY)["stop"] = message_stop.get("stopReason") or ""
+    elif (stop := event.get("contentBlockStop")) is not None:
         if "contentBlockIndex" in stop:
             note(stop["contentBlockIndex"])["ended"] = "yes"  # Pipecat takes a call only here (the review)
     elif start := (event.get("contentBlockStart") or {}).get("start", {}).get("toolUse"):
@@ -257,6 +261,9 @@ class _Streamed:
             async for chunk in inner:
                 self._noter(chunk, self._note)
                 yield chunk
+        except Exception as exc:  # a stream that broke off, which Pipecat can swallow (Milestone 22's review)
+            self._note(_REPLY)["broke"] = type(exc).__name__
+            raise
         finally:
             if hasattr(inner, "aclose"):
                 await inner.aclose()
@@ -321,6 +328,48 @@ def _keeping_raw_arguments(llm: Any) -> None:
         llm._function_call = converted
 
 
+# Why a model's reply never finished, so it cannot be judged: what it was asking for is unknown (Milestone 22).
+# Gemini's stops that are judged: a normal one, and a reply withheld (the caller got nothing then too). Every other,
+# and any new one, never finished (the review: listing the unfinished ones let CONTINUATION and OTHER be judged).
+_JUDGED_GEMINI = {
+    "STOP",
+    "FINISH_REASON_UNSPECIFIED",
+    "SAFETY",
+    "RECITATION",
+    "BLOCKLIST",
+    "PROHIBITED_CONTENT",
+    "SPII",
+}
+_JUDGED_GEMINI |= {"LANGUAGE", "MODEL_ARMOR", "NO_IMAGE"}
+# A reply cut off at a limit, as the streams of OpenAI-style services, Anthropic and Bedrock say it (the review).
+_CUT_OFF = {"length", "max_tokens", "model_context_window_exceeded", "pause_turn"}
+_FINISHED_INTERACTION = {"completed", "requires_action"}
+
+
+def _noting_unfinished(llm: Any, unfinished: list[str]) -> None:
+    """Pipecat's Gemini service only logs a reply stopped for a malformed call or the token limit, and its interactions
+    service one whose interaction ended incomplete or failed; note them."""
+    if callable(finish := getattr(llm, "_handle_finish_reason", None)):  # Gemini
+
+        def finished(reason: Any, *args: Any, **kwargs: Any) -> Any:
+            name = getattr(reason, "name", str(reason))
+            if name not in _JUDGED_GEMINI and not name.startswith("IMAGE_"):
+                unfinished.append(f"the model stopped for {name}")
+            return finish(reason, *args, **kwargs)
+
+        llm._handle_finish_reason = finished
+    if callable(handle := getattr(llm, "_handle_event", None)):  # Google interactions
+
+        async def handled(event: Any, *args: Any, **kwargs: Any) -> Any:
+            if getattr(event, "event_type", None) == "interaction.completed":
+                status = getattr(getattr(event, "interaction", None), "status", None)
+                if status is not None and status not in _FINISHED_INTERACTION:
+                    unfinished.append(f"the interaction ended {status}")
+            return await handle(event, *args, **kwargs)
+
+        llm._handle_event = handled
+
+
 class TranscriptDriver:
     def __init__(self, timeout: float = 45.0) -> None:
         self._timeout = timeout
@@ -379,6 +428,8 @@ class TranscriptDriver:
                 if callable(original := getattr(agent.llm, method, None)):  # OpenAI-style services; Anthropic's
                     setattr(agent.llm, method, _noting(original, noter, streamed, replies, waits))
             _keeping_raw_arguments(agent.llm)
+            unfinished: list[str] = []
+            _noting_unfinished(agent.llm, unfinished)
             if callable(original := getattr(agent.llm, "_create_converse_stream", None)):  # AWS Bedrock
                 agent.llm._create_converse_stream = _conversing(
                     original, streamed, replies, bool(_tools(agent.context))
@@ -433,6 +484,14 @@ class TranscriptDriver:
         asked_badly = bool(errors.exceptions) and all(
             isinstance(e, json.JSONDecodeError) and e.doc in parsed for e in errors.exceptions
         )
+        cut = sorted({n["stop"] for (_, i), n in streamed.items() if i == _REPLY and n.get("stop") in _CUT_OFF})
+        unfinished += [f"the model stopped for {stop}" for stop in cut]
+        broke = sorted({n["broke"] for (_, i), n in streamed.items() if i == _REPLY and n.get("broke")})
+        unfinished += [f"the model's stream broke off ({name})" for name in broke]
+        if unfinished:  # what the model was asking for is unknown: a reply with no call would be judged (Milestone 22)
+            return Observation(
+                error=f"the model's reply did not finish ({'; '.join(unfinished)}), so it cannot be judged", model=model
+            )
         if errors.errors and not asked_badly:
             return Observation(error="; ".join(errors.errors), model=model)
         return Observation(said="".join(reply.words).strip(), tool_calls=tuple(calls), model=model)
