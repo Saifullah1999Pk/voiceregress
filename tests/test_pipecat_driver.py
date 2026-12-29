@@ -601,3 +601,48 @@ async def test_a_stream_cut_off_by_the_time_limit_is_closed():
     llm = Hanging(api_key="none", settings=Hanging.Settings(model="fake"))
     seen = await TranscriptDriver(timeout=0.5).run(CASE, lambda i, s: agent(llm))
     assert seen.error is not None and closed == [True]
+
+
+# Milestone 17: an Anthropic reply's last call with invalid arguments makes Pipecat raise; the replay judges the call
+# instead of "could not run", which was retried until the model asked well.
+async def test_an_invalid_last_anthropic_call_is_seen_and_judged():
+    from voiceregress.evaluation.checks import judge
+
+    llm = _anthropic_streaming(CHECK_CALL, ("tool", "t1", "book_appointment", ['{"day": "Fri']))
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None, seen.error  # before: "could not run", and retried
+    assert sorted(_calls(seen)) == [
+        ("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'}),
+        ("check_availability", {}),
+    ]
+    assert judge(CASE, seen)
+
+
+async def test_a_parse_failure_with_no_invalid_call_streamed_is_still_an_error():
+    class Raising(FakeLLM):
+        async def process_frame(self, frame, direction):
+            if isinstance(frame, LLMContextFrame):
+                import json as json_
+
+                try:
+                    json_.loads("{")
+                except json_.JSONDecodeError as exc:
+                    await self.push_error(error_msg=f"Unknown error occurred: {exc}", exception=exc)
+                return
+            await super().process_frame(frame, direction)
+
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(Raising()))
+    assert seen.error is not None
+
+
+async def test_a_call_asked_badly_with_another_error_is_still_an_error():
+    class BadAndFailing(FakeLLM):
+        async def process_frame(self, frame, direction):
+            if isinstance(frame, LLMContextFrame):
+                await self.run_function_calls([FunctionCallFromLLM("book_appointment", "t9", "x", frame.context)])
+                await self.push_error(error_msg="quota exceeded", exception=RuntimeError("quota exceeded"))
+                return
+            await super().process_frame(frame, direction)
+
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(BadAndFailing()))
+    assert seen.error is not None and "quota" in seen.error

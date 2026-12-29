@@ -127,12 +127,14 @@ class _Errors(FrameProcessor):
     def __init__(self) -> None:
         super().__init__()
         self.errors: list[str] = []
+        self.exceptions: list[BaseException | None] = []  # what Pipecat says caused each error, if it says
         self.done = asyncio.Event()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, ErrorFrame) and direction == FrameDirection.UPSTREAM:
             self.errors.append(str(frame.error)[:300])
+            self.exceptions.append(getattr(frame, "exception", None))
             self.done.set()
         await self.push_frame(frame, direction)
 
@@ -332,8 +334,6 @@ class TranscriptDriver:
         except Exception as exc:
             return Observation(error=_reason(exc))
         model = getattr(getattr(agent.llm, "_settings", None), "model", None)
-        if errors.errors:
-            return Observation(error="; ".join(errors.errors), model=model)
         unique = {c.tool_call_id: c for c in asked}.values()  # a call may be recorded at two of its steps
         calls = [ToolCall(id=c.tool_call_id, name=c.function_name, arguments=_arguments(c.arguments)) for c in unique]
         handed = {c.id for c in calls}
@@ -344,4 +344,11 @@ class TranscriptDriver:
                 call_id = call["id"] or f"dropped-{reply_n}-{index}"
                 calls.append(ToolCall(id=call_id, name=call["name"], arguments=_parsed(call["arguments"])))
                 handed.add(call_id)
+        # Pipecat's Anthropic service raises on a reply's last call whose arguments are not valid JSON. The model asked
+        # for that call, and it is in ``calls`` as written: judged, not "could not run", which would be retried until
+        # the model asked well (Milestone 17).
+        asked_badly = any(NOT_AN_OBJECT in c.arguments for c in calls)
+        parse_failures = errors.exceptions and all(isinstance(e, json.JSONDecodeError) for e in errors.exceptions)
+        if errors.errors and not (asked_badly and parse_failures):
+            return Observation(error="; ".join(errors.errors), model=model)
         return Observation(said="".join(reply.words).strip(), tool_calls=tuple(calls), model=model)
