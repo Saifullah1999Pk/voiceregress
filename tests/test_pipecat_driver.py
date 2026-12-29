@@ -340,3 +340,85 @@ def test_a_result_stays_after_what_the_agent_said_between_it_and_its_call():
     case = parse(TestCase, {**CASE.model_dump(mode="json", exclude_none=True), "already_done": done})
     assert [m["role"] for m in _messages(case)][-3:] == ["assistant", "assistant", "tool"]
     assert _messages(case)[-2]["content"] == "One moment."
+
+
+# Milestone 15: a tool call Pipecat dropped because its arguments were not valid JSON is "could not run", not a pass.
+def _chunk(**delta):
+    from openai.types.chat import ChatCompletionChunk
+
+    choice = {"index": 0, "delta": delta, "finish_reason": None}
+    return ChatCompletionChunk.model_validate(
+        {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "fake", "choices": [choice]}
+    )
+
+
+def _openai_asking(arguments):
+    """A real Pipecat OpenAI service whose stream asks for book_appointment with these arguments."""
+    from pipecat.services.openai.llm import OpenAILLMService
+
+    class Asking(OpenAILLMService):
+        async def get_chat_completions(self, context):
+            async def stream():
+                call = {"index": 0, "id": "t1", "type": "function", "function": {"name": "book_appointment"}}
+                yield _chunk(role="assistant", tool_calls=[{**call, "function": {**call["function"], "arguments": ""}}])
+                yield _chunk(tool_calls=[{"index": 0, "function": {"arguments": arguments}}])
+
+            return stream()
+
+    return Asking(api_key="none", settings=Asking.Settings(model="fake"))
+
+
+async def test_a_tool_call_pipecat_dropped_for_its_arguments_could_not_run():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_openai_asking('{"day": "Fri')))
+    assert seen.error is not None, seen  # before Milestone 15: no error, no call, and tool_not_called passed
+    assert "not valid JSON" in seen.error and '{"day": "Fri' in seen.error
+
+
+async def test_a_tool_call_with_valid_arguments_from_the_same_service_is_seen():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_openai_asking('{"day": "Friday"}')))
+    assert seen.error is None
+    assert [(c.name, c.arguments) for c in seen.tool_calls] == [("book_appointment", {"day": "Friday"})]
+
+
+async def test_only_the_replay_whose_call_was_dropped_could_not_run():
+    driver = TranscriptDriver(timeout=5)
+    bad, good = await asyncio.gather(
+        driver.run(CASE, lambda i, s: agent(_openai_asking('{"day": "Fri'))),
+        driver.run(CASE, lambda i, s: agent(_openai_asking('{"day": "Friday"}'))),
+    )
+    assert bad.error is not None and good.error is None and len(good.tool_calls) == 1
+
+
+class _BedrockDropping(FakeLLM):
+    """Logs as Pipecat's AWS Bedrock service does when it drops a call (pipecat/services/aws/llm.py)."""
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, LLMContextFrame):
+            from loguru import logger
+
+            logger.patch(lambda r: r.update(name="pipecat.services.aws.llm")).error(
+                'Failed to parse tool arguments: {"day": '
+            )
+        await super().process_frame(frame, direction)
+
+
+def test_aws_bedrocks_message_is_the_one_pipecat_logs():
+    import importlib.util
+    from pathlib import Path
+
+    source = Path(importlib.util.find_spec("pipecat.services.aws.llm").origin).read_text(encoding="utf-8")
+    assert 'logger.error(f"Failed to parse tool arguments: {json_accumulator}")' in source
+
+
+async def test_a_tool_call_aws_bedrock_dropped_could_not_run():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_BedrockDropping("text")))
+    assert seen.error is not None and "not valid JSON" in seen.error
+
+
+async def test_no_log_sink_is_left_after_a_replay():
+    from loguru import logger
+
+    before = len(logger._core.handlers)
+    await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_openai_asking('{"day": "Fri')))
+    await TranscriptDriver(timeout=0.5).run(CASE, lambda i, s: agent(FakeLLM("hang")))
+    assert len(logger._core.handlers) == before

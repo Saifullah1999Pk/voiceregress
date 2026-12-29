@@ -12,10 +12,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from loguru import logger
 from pipecat.frames.frames import (
     ErrorFrame,
     Frame,
@@ -158,6 +161,12 @@ class _Reply(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+# How Pipecat says it dropped a tool call whose arguments were not valid JSON: its OpenAI base (24 services) and its AWS
+# Bedrock service only log it, so a replay would see no call, and a tool_not_called test would pass (Milestone 15).
+_DROPPED = re.compile(r"Failed to parse (?:function call|tool) arguments: (?P<arguments>.*)", re.DOTALL)
+_SHOWN = 80  # characters of the dropped arguments shown in the reason
+
+
 class TranscriptDriver:
     def __init__(self, timeout: float = 45.0) -> None:
         self._timeout = timeout
@@ -194,6 +203,34 @@ class TranscriptDriver:
         return found
 
     async def run(self, case: TestCase, target: Target) -> Observation:
+        """The replay, with what Pipecat logged about it: each task the replay starts carries its id (a context
+        variable), so a replay running at the same time logs under another."""
+        replay, dropped = uuid.uuid4().hex, []
+
+        def ours(record: Any) -> bool:
+            return bool(
+                record["extra"].get("voiceregress_replay") == replay
+                and record["name"].startswith("pipecat.services")
+                and _DROPPED.search(record["message"])
+            )
+
+        sink = logger.add(lambda message: dropped.append(message.record["message"]), level="WARNING", filter=ours)
+        try:
+            with logger.contextualize(voiceregress_replay=replay):
+                seen = await self._replay(case, target)
+        finally:
+            logger.remove(sink)
+        if not dropped:
+            return seen
+        match = _DROPPED.search(dropped[0])
+        shown = match["arguments"] if match else ""
+        shown = shown if len(shown) <= _SHOWN else shown[:_SHOWN] + "..."
+        return Observation(
+            error=f"the model asked for a tool call whose arguments were not valid JSON ({shown}); Pipecat dropped it",
+            model=seen.model,
+        )
+
+    async def _replay(self, case: TestCase, target: Target) -> Observation:
         try:
             agent = target(case.agent_inputs, case.started_at)
             asked: list[FunctionCallFromLLM] = []
