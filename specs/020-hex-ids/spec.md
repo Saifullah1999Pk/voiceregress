@@ -24,8 +24,9 @@ Part of such an id is then replaced in a stored call, so a replay sends a broken
 
 ## Requirements
 
-- **FR-001**: A match of 0.2.0's patterns that starts right after a hexadecimal letter (a-f) inside a run of
-  hexadecimal characters and dashes holding at least 16 hexadecimal characters is not replaced.
+- **FR-001**: Digits of a match of 0.2.0's patterns that lie inside an id of a UUID's shape (8-4-4-4-12 hexadecimal
+  digits, standing alone) are not replaced. What the match takes outside the id stays replaced, but a date there
+  (changed after two reviews: a looser id let phone numbers go).
 - **FR-002**: Nothing else 0.10.0 replaced is left.
 - **FR-003**: No change to the schema, the test files, evaluation or regression.
 - **FR-004**: The README says that digits inside a long hexadecimal id are kept.
@@ -33,10 +34,11 @@ Part of such an id is then replaced in a stored call, so a replay sends a broken
 ## Success Criteria
 
 - **SC-001**: The call id above gives no warning, and the id in a text stays whole.
-- **SC-002**: Random texts of numbers, words, amounts and hex ids under 10 settings: every digit given back, compared
-  with 0.10.0, lies inside a hex run of 16 or more hexadecimal characters; no phone number written in the text, with
-  a letter or not before it, is left.
-- **SC-003**: order-agent's saved texts: only the 13 texts above change, and each change keeps an id.
+- **SC-002**: Random texts of numbers, words, amounts and hex ids under 10 settings, and the review's sweeps of numbers
+  joined to ids by every separator: every digit given back, compared with 0.10.0, lies inside a UUID or is a date
+  right after one; no phone number written in the text is left.
+- **SC-003**: order-agent's saved texts: unchanged (their ids are 32 digits with no dashes, which stay as 0.10.0 left
+  them).
 - **SC-004**: `git diff` of schema, evaluation and regression over this milestone is empty.
 
 ## Assumptions

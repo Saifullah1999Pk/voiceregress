@@ -14,33 +14,53 @@ One import warned that its call id `call-729e9f94-099b-4703-8ca7-7bc37f49b098-20
 number. Every version since 0.2.0 does this. In ai-receptionist's 14,530 saved texts with a digit, 13 had part of a
 hex id replaced.
 
-## Design
+## Design, and two reviews
 
-A match of 0.2.0's patterns that starts right after a letter a-f, inside a run of hexadecimal characters and dashes
-holding at least 16 of them, loses its part inside that run. The search goes on from the run's end.
+The first build took an id to be a run of hexadecimal characters and dashes holding 16 or more of them, and dropped
+a match that began after a letter a-f inside one. Its own sweep found that this left numbers written right after an
+id ("…3fc3c2f073 (11) 2345-6786"), so the part of a match after the id was kept. The independent review then found two
+critical leaks and one important one:
 
-The first build dropped the whole match. Its sweep found that this left real numbers. A number written right after an
-id ("…3fc3c2f073 (11) 2345-6786", "…dbed91a07 0121 234 5679") was taken by 0.10.0 because the match began in the id
-and ran on into it. So the part of the match after the id stays taken, and only the digits inside the id are given
-back. This is the second stated exception to "only ever adds".
+- **Critical**: a number joined to an id by "-" or "/" counted as part of the "id", so it was given back, often whole
+  ("`<uuid>-923001234567`", "`/calls/7bc37f49b098/03001234567`"). A call id holding a number no longer warned.
+- **Critical**: after an id the search jumped to the run's end, so a later match was dropped whole, also its digits
+  outside the run ("`498f75488524702309d418c72f0412 345 678`").
+- **Important**: the 16 characters counted the number's own digits, so five letters glued to a number made an "id"
+  ("`decaf03001234567`").
 
-## Sweeps
+The rule was rewritten around one exact shape: a UUID, 8-4-4-4-12 hexadecimal digits, with no hexadecimal digit (or
+hexadecimal digit and dash) before it and none after it. Only digits inside it are given back. What a match takes
+outside it stays taken, but a part that is only a date ("-20261223" after a call's UUID). The search goes on after
+the match. The reviewer's sweeps of the rewrite found one more case: 32 hexadecimal digits with no dashes can be a
+number glued to 22 of them ("061234567801f55af349ce644f720089"). Such blocks are therefore no id, and stay as 0.10.0
+left them.
 
-- Random texts: numbers of 9 countries (at home, with `+`, E.164; some glued to "tel:", "No.", "x", "Bed", "ab"),
-  UUIDs with and without dashes, call ids, ids with a date, numbers and words. 6,000 texts under 10 settings, two
-  seeds, 60,000 runs; 3,380 changed. Every digit given back lies inside a run of 16 or more hexadecimal characters,
-  and no phone number written in the text is left. The first build left 96.
-- order-agent's 14,530 saved texts with a digit: 13 change, with no country, PK and US. Each change only keeps an id
-  whole.
+## Sweeps, after the rewrite
+
+- My sweep: numbers of 9 countries (some glued to "tel:", "No.", "x", "Bed", "ab"), UUIDs with and without dashes,
+  call ids, ids with a date, numbers and words. 6,000 texts under 10 settings, two seeds, 60,000 runs; 3,079 changed.
+  No phone number written in the text is left.
+- The reviewer's three sweeps, rerun:
+  - numbers joined to ids by `: `, `_`, `/`, ` (`, ` `, `, ` and `-` (about 20,000 texts): no leak;
+  - mixed texts: no phone left;
+  - 30,000 texts: 2 give back digits outside an id, and both are dates right after a UUID ("…a8f0 (2026-12-29",
+    "…7d08.2026-12-29").
+- order-agent's 14,530 saved texts with a digit: unchanged with no country, PK and US. Its 17 hex ids are 32 digits
+  with no dashes, which stay as 0.10.0 left them: over-redacted, not leaked.
+- The call id that started this, `call-729e9f94-…-7bc37f49b098-20261223-174135`, no longer warns.
 - No change to schema, evaluation or regression.
 
 ## Tests
 
-15 new tests in `tests/test_redact.py`:
-- ids kept, in a text (with and without a country) and as a call id;
-- numbers after letters that are no long id still replaced: "tel:", "No.", "Bed", a short hex word, after a dash, a
+New tests in `tests/test_redact.py`:
+- a UUID kept in a text (with and without a country), and in the call id;
+- a call id holding a number after a UUID: still warned about;
+- numbers after letters that are no id, still replaced: "tel:", "No.", "Bed", a short hex word, after a dash, a
   non-hexadecimal letter;
-- a number right after an id still replaced (three cases from the sweep).
+- a number right after a UUID, still replaced;
+- each of the review's leaks, as 0.10.0 gave it or with only the UUID's digits back;
+- 32 digits with no dashes, and a UUID with more hexadecimal digits glued to it, or at the end of a longer chain: as
+  0.10.0.
 
-Mutations caught: never in an id, short ids, no letter check, any letter, the part after the id dropped, the bracket
-of the part after the id left out.
+Mutations caught: no ids, the part outside the id dropped, dates kept replaced, no bracket, no call-id mask, a looser
+block of 16, no letter, dash or end boundary.

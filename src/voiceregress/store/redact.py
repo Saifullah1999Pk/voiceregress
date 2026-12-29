@@ -332,7 +332,8 @@ class Redaction(Model):
 def has_phone(text: str, region: str | None = None) -> bool:
     """Would redaction with this country replace a phone number in ``text``, an id: underscores, and a dash after a
     letter ("call-415..."), read as spaces."""
-    plain = re.sub(r"_|(?<=[^\W\d_])-", " ", text)
+    masked = _HEX_ID.sub(lambda m: "x" * len(m[0]), text)  # a UUID in the id is no number (Milestone 20)
+    plain = re.sub(r"_|(?<=[^\W\d_])-", " ", masked)
     return _Labels(Redaction(region=region))._phones_out(plain) != plain
 
 
@@ -413,8 +414,13 @@ class _Labels:
 Stretch = tuple[int, int, list[tuple[int, int]]]  # start, end, and the parts that get a label each
 
 
-_HEX_RUN = re.compile(r"[0-9A-Fa-f-]+")
-_HEX_ID_SHORTEST = 16  # hexadecimal characters in the shortest id taken for one ("7bc37f49b098-20261223" has 20)
+# An id of a UUID's shape (8-4-4-4-12 hexadecimal digits), standing alone: 0.2.0's pattern found "numbers" in such ids
+# (Milestone 20). Only a shape this exact is an id. A looser one took phone numbers joined to an id by a dash or a
+# slash, or glued to a few letters, for part of it (the review); 32 digits with no dashes can be a number glued to 22
+# hexadecimal digits (the second review), so they stay as 0.10.0 left them.
+_HEX_ID = re.compile(
+    r"(?<![0-9A-Fa-f])(?<![0-9A-Fa-f]-)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])"
+)
 
 
 class _Matched(Protocol):
@@ -441,36 +447,33 @@ class _Part:
 
 
 def _outside_hex_ids(plain: str) -> list[_Matched]:
-    """0.2.0's matches, but not their part inside a long hexadecimal id (Milestone 20). What a match takes past the id
-    stays taken ("...f073 (11) 2345-6786": only "(11) 2345-6786", the sweep), and the search goes on after the id."""
+    """0.2.0's matches without their digits inside an id of a UUID's shape. What a match takes outside the id stays
+    taken ("...f073 (11) 2345-6786": "(11) 2345-6786", the sweep), but a date ("-20261223" after a call's UUID)."""
+    ids = [m.span() for m in _HEX_ID.finditer(plain)]
     found: list[_Matched] = []
-    at = 0
-    while match := _PHONE.search(plain, at):
-        if (end := _hex_id_end(plain, match.start())) is None:
+    for match in _PHONE.finditer(plain):
+        inside = [(a, b) for a, b in ids if a < match.end() and match.start() < b]
+        if not inside:
             found.append(match)
-            at = match.end()
-        elif match.end() > end and (digit := re.search(r"\d", plain[end : match.end()])):
-            found.append(
-                _Part(end + digit.start() - (plain[end + digit.start() - 1 : end + digit.start()] == "("), match.end())
-            )
-            at = match.end()
-        else:
-            at = end
+            continue
+        at = match.start()
+        for a, b in [*inside, (match.end(), match.end())]:
+            if at < a and (part := _outside_part(plain, at, min(a, match.end()))) is not None:
+                found.append(part)
+            at = max(at, b)
     return found
 
 
-def _hex_id_end(plain: str, start: int) -> int | None:
-    """Where the id ends when a match starting at ``start`` follows a letter a-f inside a run of hexadecimal characters
-    and dashes holding at least 16 of them (a UUID or another id, which no phone number is glued to); else None."""
-    if start == 0 or plain[start - 1] not in "abcdefABCDEF":
+def _outside_part(plain: str, start: int, end: int) -> _Part | None:
+    """The part of a match outside an id, from its first digit (with a bracket before it) to its last; none when it
+    holds no digit or is only a date."""
+    digits = [m.span() for m in re.finditer(r"\d+", plain[start:end])]
+    if not digits:
         return None
-    left = start
-    while left > 0 and (
-        plain[left - 1].isascii() and (plain[left - 1].isdigit() or plain[left - 1] in "abcdefABCDEF-")
-    ):
-        left -= 1
-    run = _HEX_RUN.match(plain, left)
-    return run.end() if run is not None and len(run[0].replace("-", "")) >= _HEX_ID_SHORTEST else None
+    first, last = start + digits[0][0], start + digits[-1][1]
+    if _a_date(re.sub(r"\D", "", plain[first:last])):
+        return None
+    return _Part(first - (plain[first - 1 : first] == "("), last)
 
 
 def _stretches(plain: str, region: str | None) -> list[Stretch]:

@@ -1,7 +1,9 @@
 # Implementation Plan: Digits inside a hexadecimal id are no phone number
 
-**Architecture:** in `store/redact.py`, `_stretches`: 0.2.0's matches (`before`) leave out a match that starts right
-after `[a-fA-F]` and lies in a run of `[0-9a-fA-F-]` holding at least 16 hexadecimal characters (`_in_hex_id`).
+**Architecture:** in `store/redact.py`, `_stretches`: 0.2.0's matches (`before`) come from `_outside_hex_ids`. A match
+overlapping a UUID (`_HEX_ID`, exactly 8-4-4-4-12 hexadecimal digits standing alone) loses its digits inside it; its
+parts outside stay (`_Part`, `_outside_part`), but a part that is only a date. `has_phone` masks UUIDs in a call id
+first (the review rewrote the first design, a run of 16 hexadecimal characters, which let numbers go).
 Everything after (region parts, labels, the call-id warning, both readings of Milestone 13) follows. **Spec:**
 `specs/020-hex-ids/spec.md`. **Constitution check:** passes. Store only (II); privacy (VII): a second narrow,
 stated exception to "only ever adds", measured; test-first (VI).
