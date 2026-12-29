@@ -820,3 +820,156 @@ async def test_words_and_reasoning_around_bedrock_calls_change_nothing():
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
     assert seen.said == "Let me check."
     assert sorted(_calls(seen)) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'}), ("check_availability", {})]
+
+
+# Milestone 21: OpenAI Responses and Google interactions replace invalid arguments with {} (or the first arguments).
+def _responses_asking(arguments):
+    """A real Pipecat OpenAI Responses (HTTP) service whose stream asks for book_appointment with these arguments."""
+    from openai.types.responses import ResponseOutputItemAddedEvent, ResponseOutputItemDoneEvent
+    from pipecat.services.openai.responses.llm import OpenAIResponsesHttpLLMService
+
+    item = {"type": "function_call", "id": "fc1", "call_id": "t1", "name": "book_appointment", "status": "in_progress"}
+    events = [
+        ResponseOutputItemAddedEvent.model_validate(
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "sequence_number": 1,
+                "item": {**item, "arguments": ""},
+            }
+        ),
+        ResponseOutputItemDoneEvent.model_validate(
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "sequence_number": 2,
+                "item": {**item, "arguments": arguments, "status": "completed"},
+            }
+        ),
+    ]
+
+    class Asking(OpenAIResponsesHttpLLMService):
+        async def _create_stream(self, params):
+            async def stream():
+                for event in events:
+                    yield event
+
+            return stream()
+
+    return Asking(api_key="none", settings=Asking.Settings(model="fake"))
+
+
+async def test_a_responses_call_with_invalid_arguments_keeps_them_as_written():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_responses_asking('{"day": "Fri')))
+    assert seen.error is None
+    assert _calls(seen) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'})]  # before: {}
+
+
+async def test_a_responses_call_with_valid_arguments_is_unchanged():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_responses_asking('{"day": "Friday"}')))
+    assert _calls(seen) == [("book_appointment", {"day": "Friday"})]
+
+
+def _interactions(*events):
+    """A real Pipecat Google interactions service whose stream gives these events (its own handling of them)."""
+    from pipecat.services.google.interactions.llm import GoogleInteractionsLLMService
+
+    class Streaming(GoogleInteractionsLLMService):
+        async def _stream_events(self, request):
+            for event in events:
+                yield event
+
+    return Streaming(api_key="none", settings=Streaming.Settings(model="fake"))
+
+
+def _step(index, call_id, name, arguments, initial=None):
+    from types import SimpleNamespace as NS
+
+    return [
+        NS(
+            event_type="step.start",
+            index=index,
+            step=NS(type="function_call", id=call_id, name=name, arguments=initial),
+        ),
+        NS(event_type="step.delta", index=index, delta=NS(type="arguments_delta", arguments=arguments)),
+        NS(event_type="step.stop", index=index),
+    ]
+
+
+def _completed(status="requires_action"):
+    from types import SimpleNamespace as NS
+
+    return NS(event_type="interaction.completed", interaction=NS(model="fake", status=status, usage=None))
+
+
+@pytest.mark.parametrize(
+    ("arguments", "initial", "kept"),
+    [
+        ('{"day": "Fri', None, {NOT_AN_OBJECT: '{"day": "Fri'}),  # before: the first arguments
+        ('{"day": "Fri', {"day": "Mon"}, {NOT_AN_OBJECT: '{"day": "Fri'}),
+        ('{"day": "Friday"}', None, {"day": "Friday"}),
+        ("null", None, {NOT_AN_OBJECT: "null"}),  # the review: null was read as no arguments
+    ],
+)
+async def test_a_google_interactions_call_keeps_its_arguments_as_written(arguments, initial, kept):
+    llm = _interactions(*_step(0, "t1", "book_appointment", arguments, initial), _completed())
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
+    assert seen.error is None and _calls(seen) == [("book_appointment", kept)]
+
+
+@pytest.mark.parametrize(("arguments", "kept"), [("null", {NOT_AN_OBJECT: "null"}), ("   ", {})])
+async def test_a_responses_call_with_null_or_blank_arguments(arguments, kept):
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_responses_asking(arguments)))
+    assert _calls(seen) == [("book_appointment", kept)]
+
+
+async def test_two_responses_calls_keep_their_own_arguments():
+    from openai.types.responses import ResponseOutputItemAddedEvent, ResponseOutputItemDoneEvent
+    from pipecat.services.openai.responses.llm import OpenAIResponsesHttpLLMService
+
+    def item(n, name, arguments):
+        return {
+            "type": "function_call",
+            "id": f"fc{n}",
+            "call_id": f"t{n}",
+            "name": name,
+            "arguments": arguments,
+            "status": "completed",
+        }
+
+    calls = [item(1, "check_availability", "{}"), item(2, "book_appointment", '{"day": "Fri')]
+    events = []
+    for n, done in enumerate(calls):
+        events.append(
+            ResponseOutputItemAddedEvent.model_validate(
+                {
+                    "type": "response.output_item.added",
+                    "output_index": n,
+                    "sequence_number": 2 * n,
+                    "item": {**done, "arguments": "", "status": "in_progress"},
+                }
+            )
+        )
+        events.append(
+            ResponseOutputItemDoneEvent.model_validate(
+                {"type": "response.output_item.done", "output_index": n, "sequence_number": 2 * n + 1, "item": done}
+            )
+        )
+
+    class Asking(OpenAIResponsesHttpLLMService):
+        async def _create_stream(self, params):
+            async def stream():
+                for event in events:
+                    yield event
+
+            return stream()
+
+    seen = await TranscriptDriver(timeout=5).run(
+        CASE, lambda i, s: agent(Asking(api_key="none", settings=Asking.Settings(model="fake")))
+    )
+    assert sorted(_calls(seen)) == [("book_appointment", {NOT_AN_OBJECT: '{"day": "Fri'}), ("check_availability", {})]
+
+
+async def test_an_openai_style_call_with_null_arguments_keeps_them_as_written():
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_asking("null")))
+    assert _calls(seen) == [("book_appointment", {NOT_AN_OBJECT: "null"})]  # before: {}, no arguments

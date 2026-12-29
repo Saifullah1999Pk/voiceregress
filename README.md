@@ -38,7 +38,10 @@ voiceregress run --repeat 20 --interval 5
 ```
 
 `run` exits with 0 when everything passed, 1 when a test failed, and 2 when a test could not run (provider down, not
-approved, agent could not be built). CI can tell a regression from an outage.
+approved, agent could not be built). CI can tell a regression from an outage. On Pipecat a tool call the model asked
+for is judged also when Pipecat dropped it or could not read it, on its OpenAI-style, OpenAI Responses, Anthropic,
+AWS Bedrock and Google interactions services: its arguments, when they are no JSON object, are kept as written under
+`(arguments not a JSON object)`.
 
 ## Setting it up
 
@@ -240,11 +243,9 @@ before you publish a test made from it.
 - Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
   reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;
   `draft` refuses those.
-- Keep, on Pipecat's OpenAI Responses, Perplexity and Google interactions services, a tool call's invalid arguments
-  as the model wrote them: Pipecat replaces them with `{}` (or the call's first arguments), so the call is seen but
-  not what its arguments were. On OpenAI-style services, Anthropic and AWS Bedrock every call the model streamed is
-  seen, also one Pipecat dropped: the model's own stream is read, and a call whose arguments are not a JSON object
-  keeps them, as written, under `(arguments not a JSON object)`.
+- See, on Pipecat, a tool call the model never finished: a Google interactions step left open when the interaction
+  ends incomplete or failed, or a Gemini call Google reports as malformed or cut off by the token limit. Pipecat only
+  logs these, so the replay is judged as a reply with no call.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 
