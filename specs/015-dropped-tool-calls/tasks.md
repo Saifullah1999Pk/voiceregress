@@ -10,4 +10,4 @@
   ruff, mypy
 - [x] T003 README (FR-005); `specs/README.md` row 15; `research.md`
 - [x] T004 Independent review; fixes test-first
-- [ ] T005 PR, CI, merge; notes
+- [x] T005 PR, CI, merge; notes
