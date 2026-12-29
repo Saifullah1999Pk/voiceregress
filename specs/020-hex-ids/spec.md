@@ -24,9 +24,10 @@ Part of such an id is then replaced in a stored call, so a replay sends a broken
 
 ## Requirements
 
-- **FR-001**: Digits of a match of 0.2.0's patterns that lie inside an id of a UUID's shape (8-4-4-4-12 hexadecimal
-  digits, standing alone) are not replaced. What the match takes outside the id stays replaced, but a date there
-  (changed after two reviews: a looser id let phone numbers go).
+- **FR-001**: Digits of a match of 0.2.0's patterns that lie inside a UUID (8-4-4-4-12 hexadecimal digits, standing
+  alone, a letter in the last group) are not replaced. What the match takes outside the UUID stays replaced, but a
+  call id's date stamp ("-yyyymmdd-hhmmss") that is no valid number of the region (changed after three reviews:
+  looser rules let phone numbers go).
 - **FR-002**: Nothing else 0.10.0 replaced is left.
 - **FR-003**: No change to the schema, the test files, evaluation or regression.
 - **FR-004**: The README says that digits inside a long hexadecimal id are kept.

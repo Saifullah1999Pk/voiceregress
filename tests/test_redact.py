@@ -1291,3 +1291,54 @@ def test_a_uuid_at_the_end_of_a_longer_chain_of_hexadecimal_groups_is_no_id(call
 )
 def test_a_uuid_with_more_hexadecimal_digits_glued_to_it_is_no_id(call_data, text, after):
     assert text_after(call_data, text) == after  # as 0.10.0
+
+
+@pytest.mark.parametrize(
+    ("text", "region", "after"),
+    [
+        # The second review: the date exception took any eight digits that read as a date, also a valid number.
+        (f"Ref {UUID}-20120512 ok", "DK", f"Ref {UUID}-[phone-A] ok"),  # a Danish mobile number
+        (f"Ref {UUID}-2012 0512 ok", None, f"Ref {UUID}-[phone-A] ok"),  # not one unbroken block
+        (f"x {UUID}-202612231234 ok", None, f"x {UUID}-[phone-A] ok"),  # longer than a date
+        # A number that completes a UUID's shape: its last group needs a letter (as 0.10.0).
+        ("deadbeef-cafe-babe-f00d-923001234567", "PK", "deadbeef-cafe-babe-f00d-[phone-A]"),
+        ("x 729e9f94-099b-4703-8ca7-ab03001234 567", None, "x 729e9f94-099b-4703-8ca7-ab[phone-A]"),  # 10, no UUID
+        # Upper case is a UUID too.
+        (f"Order {UUID.upper()}-20261223-174135 is ready.", None, f"Order {UUID.upper()}-20261223-174135 is ready."),
+    ],
+)
+def test_only_a_uuid_and_a_call_ids_date_after_it_are_given_back(call_data, text, region, after):
+    assert text_after(call_data, text, region=region) == after
+
+
+@pytest.mark.parametrize(
+    "call_id", [f"call-{UUID}-11-2345-6786", f"call-{UUID}/4155550132", f"call_{UUID}_(11)_2345-6786"]
+)
+def test_a_call_id_with_a_number_after_its_uuid_is_warned_about(call_id):
+    # The second review: masking the UUID hid the digits a match starts from.
+    assert has_phone(call_id)
+
+
+@pytest.mark.parametrize(
+    "call_id",
+    [f"call-{UUID}-0300-1234567", f"call_{UUID}-11-2345-6786-20261223-174135"],
+)
+def test_a_call_id_with_a_number_joined_to_its_uuid_is_warned_about(call_id):
+    # The third review: 0.2.0's pattern does not start a number right after "7-", so only what follows the UUID, read
+    # on its own, shows it.
+    assert has_phone(call_id, "PK")
+
+
+def test_a_date_after_a_uuid_is_given_back_only_as_a_call_ids_date_and_time(call_data):
+    # The third review: "(20120512" after a UUID is a Danish number; only "-yyyymmdd-hhmmss" is a call id's stamp.
+    text = f"{UUID.upper()}(20120512"
+    assert text_after(call_data, text, region="AU") == f"{UUID.upper()}[phone-A]"  # the bracket in the label
+
+
+def test_a_number_after_a_uuid_not_ending_in_0_is_warned_about_without_a_country():
+    # Only the call id read without its UUID shows "0300-1234567": no match starts inside "...b0c3".
+    assert has_phone("call-729e9f94-099b-4703-8ca7-7bc37f49b0c3-0300-1234567")
+
+
+def test_a_date_after_a_uuid_with_no_time_after_it_stays_replaced(call_data):
+    assert text_after(call_data, f"x {UUID}-20120512 ok") == f"x {UUID}-[phone-A] ok"

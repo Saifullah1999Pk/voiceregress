@@ -35,6 +35,27 @@ the match. The reviewer's sweeps of the rewrite found one more case: 32 hexadeci
 number glued to 22 of them ("061234567801f55af349ce644f720089"). Such blocks are therefore no id, and stay as 0.10.0
 left them.
 
+## A second review of the rewrite
+
+It found no critical leak, and:
+- **Important: the date exception gave back real numbers.** Any eight digits reading as a date counted, in any
+  grouping, also a valid number of the region. "`<uuid>-20120512`" in `DK` left a Danish mobile number. Now only a
+  call id's stamp counts: "-yyyymmdd" right after the UUID and before "-hhmmss", and not a valid number of the region.
+- **Important: some call ids no longer warned.** Masking the UUID hid the digit a match starts from. The call id is now
+  read with its UUIDs intact, as redaction sees them, and also with them taken out, so a number right after one is
+  read on its own ("`call-<uuid>-0300-1234567`").
+- **Minor: a number could fill a UUID's last group** ("`deadbeef-cafe-babe-f00d-923001234567`"). The last group now needs
+  a letter a-f. The 0.4% of real UUIDs without one stay as 0.10.0 left them.
+- **Minor: test gaps.** Upper-case UUIDs, a last group of 10, and a date in a longer part are now tested.
+
+Its sweeps, rerun on the fix:
+- 20,000 texts: no phone digit left; 24 dates given back, all call-id stamps; 6 texts replaced more than 0.10.0.
+- 6,000 call ids:
+  - 712 now warn where 0.10.0 did not;
+  - 18 that 0.10.0 warned about no longer do. In each, what remains around the UUID is no number that redaction would
+    replace in a text on its own (a Brazilian number under `PK`, "20120512" under `IN`). 0.10.0's warning came from
+    breaking the UUID apart.
+
 ## Sweeps, after the rewrite
 
 - My sweep: numbers of 9 countries (some glued to "tel:", "No.", "x", "Bed", "ab"), UUIDs with and without dashes,
@@ -62,5 +83,7 @@ New tests in `tests/test_redact.py`:
 - 32 digits with no dashes, and a UUID with more hexadecimal digits glued to it, or at the end of a longer chain: as
   0.10.0.
 
-Mutations caught: no ids, the part outside the id dropped, dates kept replaced, no bracket, no call-id mask, a looser
-block of 16, no letter, dash or end boundary.
+Mutations caught: no ids, the part outside the id dropped, dates kept replaced, no bracket, a looser block of 16, no
+letter, dash or end boundary, lower case only, a last group of 10 to 12, no letter in it, a date matched at a part's
+start, the region not asked, the stamp or its time not required, the UUID broken in a call id, the call id not read
+without its UUIDs.
