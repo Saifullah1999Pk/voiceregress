@@ -18,11 +18,29 @@ The replay wraps those two methods on the agent's own service. Each call they re
 keeps them under Milestone 15's marker. Valid arguments are untouched. Only Google's interactions service has
 `_function_call` in Pipecat 1.19.
 
+## Review
+
+The independent review found nothing critical:
+- **Important, the README claimed too much.** It said every call on Pipecat is judged. A Google interactions step left
+  open when the interaction ends incomplete or failed, and a Gemini call reported as malformed or cut off by the token
+  limit, vanish with only a log line; this predates the milestone. The claim now names the services it covers, and
+  these cases are listed as a limit.
+- **Minor, "null" was read as no arguments** (`{}`), on every service, against "kept as written". It is now kept, also
+  on calls Pipecat handed on, from the model's stream.
+- **Minor, calls were paired with their arguments by position.** A subclass that filters calls would shift them. They
+  are now paired by the call's id.
+- **Minor, test gaps.** Two calls, Google with valid arguments, blank arguments, and a Google test through its own
+  event handling are now tested.
+
 ## Tests
 
-3 new tests in `tests/test_pipecat_driver.py`:
-- Pipecat's real Responses HTTP service fed SDK events, with invalid arguments (kept) and with valid ones (unchanged);
-- the real Google interactions service's own conversion (kept).
+New tests in `tests/test_pipecat_driver.py`:
+- Pipecat's real Responses HTTP service fed SDK events: invalid arguments kept; valid unchanged; "null" kept; blank
+  arguments give `{}`; two calls keep their own;
+- the real Google interactions service fed events through its own handling: invalid arguments kept (also after
+  first arguments); valid unchanged; "null" kept;
+- an OpenAI-style call with "null" arguments: kept.
 
-Both failing tests failed against `main` with `{}`. Mutations caught: either wrap not keeping the arguments, never
-wrapped, valid arguments marked too. With this, the README lists no tool-call limit on Pipecat.
+The failing tests failed against `main` with `{}` or the first arguments. Mutations caught: either wrap not keeping
+the arguments, never wrapped, valid arguments marked too, pairing by position, no blank guard, "null" as no
+arguments, the stream's raw text not used for handed-on calls.

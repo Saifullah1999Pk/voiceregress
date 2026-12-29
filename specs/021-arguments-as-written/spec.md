@@ -25,7 +25,7 @@ arguments could not be read.
   are not valid JSON keeps them as written under `(arguments not a JSON object)`.
 - **FR-002**: Valid arguments, and other services, are unchanged.
 - **FR-003**: No change to the schema, the test files, evaluation or regression.
-- **FR-004**: The README no longer lists the limit.
+- **FR-004**: The README no longer lists the limit, and names the calls that still vanish (the review).
 
 ## Success Criteria
 

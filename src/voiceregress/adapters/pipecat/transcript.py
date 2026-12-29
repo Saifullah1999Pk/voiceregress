@@ -175,10 +175,7 @@ def _arguments(value: Any) -> dict[str, Any]:
 def _parsed(raw: str) -> dict[str, Any]:
     if not raw.strip():
         return {}  # Pipecat reads no arguments as {}
-    try:
-        return _arguments(json.loads(raw))
-    except json.JSONDecodeError:
-        return {NOT_AN_OBJECT: raw}
+    return _raw_arguments(raw) or json.loads(raw)
 
 
 Noted = dict[str, str]  # a streamed tool call: id, name, arguments as written
@@ -289,14 +286,14 @@ def _noting(
 
 
 def _raw_arguments(raw: Any) -> dict[str, Any] | None:
-    """The arguments as written, when they are not valid JSON; else None."""
+    """The arguments as written, when they are no JSON object ("null", a list, or not JSON at all; the review: "null"
+    was read as no arguments); None when they are one, or blank."""
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
-        json.loads(raw)
+        return None if isinstance(json.loads(raw), dict) else {NOT_AN_OBJECT: raw}
     except json.JSONDecodeError:
         return {NOT_AN_OBJECT: raw}
-    return None
 
 
 def _keeping_raw_arguments(llm: Any) -> None:
@@ -306,8 +303,9 @@ def _keeping_raw_arguments(llm: Any) -> None:
 
         def processed(context: Any, function_calls: dict[str, dict[str, str]]) -> Any:
             calls = process(context, function_calls)
-            for call, raw in zip(calls, function_calls.values(), strict=False):
-                if (kept := _raw_arguments(raw.get("arguments"))) is not None:
+            raw = {fc.get("call_id"): fc.get("arguments") for fc in function_calls.values()}  # by id (the review)
+            for call in calls:
+                if (kept := _raw_arguments(raw.get(call.tool_call_id))) is not None:
                     call.arguments = kept
             return calls
 
@@ -408,6 +406,10 @@ class TranscriptDriver:
         model = getattr(getattr(agent.llm, "_settings", None), "model", None)
         unique = {c.tool_call_id: c for c in asked}.values()  # a call may be recorded at two of its steps
         calls = [ToolCall(id=c.tool_call_id, name=c.function_name, arguments=_arguments(c.arguments)) for c in unique]
+        streamed_raw = {c["id"]: c["arguments"] for (_, i), c in streamed.items() if i != _REPLY and c.get("id")}
+        for n, c in enumerate(calls):  # a call Pipecat handed on reads "null" as no arguments: keep what was written
+            if (kept := _raw_arguments(streamed_raw.get(c.id))) is not None:
+                calls[n] = ToolCall(id=c.id, name=c.name, arguments=kept)
         handed = {c.id for c in calls}
         for (reply_n, index), call in sorted(streamed.items()):  # asked for, but Pipecat dropped it
             notes = streamed.get((reply_n, _REPLY), {})
