@@ -610,18 +610,19 @@
       "description": "A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
       "title": "Agent Speech"
     },
-    "agent_spoke_before": {
+    "agent_spoke_before_ms": {
       "anyOf": [
         {
-          "type": "boolean"
+          "minimum": 0,
+          "type": "integer"
         },
         {
           "type": "null"
         }
       ],
       "default": null,
-      "description": "A barge_in test's: the agent had spoken earlier in the call, so LiveKit's echo-cancellation warm-up (the caller's audio dropped during the agent's first seconds of speech) was over",
-      "title": "Agent Spoke Before"
+      "description": "A barge_in test's: how long the agent had spoken earlier in the call, which used up as much of LiveKit's echo-cancellation warm-up (the caller's audio dropped during the agent's first seconds of speech)",
+      "title": "Agent Spoke Before Ms"
     },
     "already_done": {
       "anyOf": [

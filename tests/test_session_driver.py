@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("livekit.agents")
 from livekit import rtc
-from livekit.agents import AgentSession, APIConnectionError, APIConnectOptions, llm, stt
+from livekit.agents import AgentSession, APIConnectionError, APIConnectOptions, llm, stt, vad
 from livekit.agents.voice.agent_session import SessionConnectOptions
 
 from voiceregress.adapters.livekit.session import SessionDriver
@@ -228,7 +228,7 @@ async def test_after_the_agent_had_spoken_its_warm_up_is_over_and_the_words_are_
     case = a_test(tmp_path, spans=OVER_TONE)
     warm = session_of(ToneSTT(), aec_warmup_duration=1.0)  # longer than the tone: all of it dropped without
     assert (await SessionDriver({"b": tmp_path}, timeout=3).run(case, warm)).heard == ""
-    before = case.model_copy(update={"agent_spoke_before": True})
+    before = case.model_copy(update={"agent_spoke_before_ms": 60000})
     seen = await SessionDriver({"b": tmp_path}, timeout=3).run(before, session_of(ToneSTT(), aec_warmup_duration=1.0))
     assert (seen.heard, seen.error) == ("chicken tikka", None)
 
@@ -240,16 +240,19 @@ async def test_a_recogniser_with_no_interim_words_is_waited_for(tmp_path):
     assert (seen.heard, seen.error) == ("late words", None)
 
 
-async def test_speech_that_never_gets_a_final_transcript_could_not_run(tmp_path):
-    seen = await SessionDriver({"b": tmp_path}, timeout=2).run(
+async def test_speech_that_never_gets_a_final_transcript_is_heard_as_nothing(tmp_path):
+    """Changed test (reason): the re-review found that words dropped entirely under the agent (the mode's main case)
+    give a session no transcript at all, as a recogniser that sends no final does; both are judged as heard nothing,
+    a failure, not could-not-run. Interim words that never become final still could not run."""
+    seen = await SessionDriver({"b": tmp_path}, timeout=6).run(
         a_test(tmp_path), session_of(LateSTT(final=False), turn_handling=STT_TURNS)
     )
-    assert seen.error is not None and "no final transcript" in seen.error
+    assert (seen.heard, seen.error) == ("", None)
 
 
 async def test_the_session_can_cut_the_agents_silence(tmp_path):
     states = []
-    case = a_test(tmp_path, spans=((0, 950),)).model_copy(update={"agent_spoke_before": True})
+    case = a_test(tmp_path, spans=((0, 950),)).model_copy(update={"agent_spoke_before_ms": 60000})
     await SessionDriver({"b": tmp_path}, timeout=3).run(case, session_of(ToneSTT(), states, aec_warmup_duration=0.3))
     speaking = [t for t, s in states if s == "speaking"]
     stopped = [t for t, s in states if s == "listening" and speaking and t > speaking[-1]]
@@ -306,7 +309,7 @@ def test_the_listener_has_no_model_voice_or_tools_of_its_own():
     """A session's realtime model would otherwise be opened and sent the caller's clip."""
     from voiceregress.adapters.livekit.session import _Listener
 
-    listener = _Listener(lambda: None)
+    listener = _Listener()
     assert (listener.llm, listener.tts, listener.tools) == (None, None, [])
 
 
@@ -383,3 +386,138 @@ class EmptyInterimSTT(ToneSTT):
 async def test_an_empty_interim_is_not_words_still_to_come(tmp_path):
     seen = await SessionDriver({"b": tmp_path}, timeout=2).run(a_test(tmp_path), session_of(EmptyInterimSTT()))
     assert (seen.heard, seen.error) == ("", None)  # heard nothing: a failure, not words never final
+
+
+# Re-review of Milestone 26: with voice detection, as with Silero.
+class LoudVAD(vad.VAD):
+    """Speech where the clip is loud; it ends after 0.3 s of quiet."""
+
+    def __init__(self):
+        super().__init__(capabilities=vad.VADCapabilities(update_interval=0.02))
+
+    def stream(self):
+        return LoudVADStream(self)
+
+
+class LoudVADStream(vad.VADStream):
+    async def _main_task(self):
+        speaking, quiet, speech, n = False, 0.0, 0.0, 0
+        async for item in self._input_ch:
+            if not isinstance(item, rtc.AudioFrame):
+                continue
+            n += item.samples_per_channel
+            loud = any(array("h", bytes(item.data)))
+            common = {"samples_index": n, "timestamp": time.time(), "frames": [item]}
+            if loud:
+                quiet, speech = 0.0, speech + item.duration
+                if not speaking:
+                    speaking = True
+                    self._event_ch.send_nowait(
+                        vad.VADEvent(
+                            type=vad.VADEventType.START_OF_SPEECH,
+                            speech_duration=speech,
+                            silence_duration=0.0,
+                            speaking=True,
+                            **common,
+                        )
+                    )
+            elif speaking:
+                quiet += item.duration
+                if quiet >= 0.3:
+                    speaking = False
+                    self._event_ch.send_nowait(
+                        vad.VADEvent(
+                            type=vad.VADEventType.END_OF_SPEECH,
+                            speech_duration=speech,
+                            silence_duration=quiet,
+                            speaking=False,
+                            **common,
+                        )
+                    )
+                    speech = 0.0
+            self._event_ch.send_nowait(
+                vad.VADEvent(
+                    type=vad.VADEventType.INFERENCE_DONE,
+                    speech_duration=speech,
+                    silence_duration=quiet,
+                    probability=1.0 if loud else 0.0,
+                    speaking=speaking,
+                    **common,
+                )
+            )
+
+
+async def timed_run(tmp_path, case, timeout=8, **options):
+    start = time.monotonic()
+    seen = await SessionDriver({"b": tmp_path}, timeout=timeout).run(
+        case, session_of(ToneSTT(), vad=LoudVAD(), **options)
+    )
+    return seen, time.monotonic() - start
+
+
+async def test_words_dropped_entirely_under_the_warm_up_are_a_failure_found_soon(tmp_path):
+    seen, took = await timed_run(tmp_path, a_test(tmp_path, spans=((0, 900),), tail=1.0), aec_warmup_duration=2.0)
+    assert (seen.heard, seen.error) == ("", None)
+    assert took < 7, took  # not the whole time limit
+
+
+async def test_words_dropped_under_uninterruptible_speech_are_a_failure(tmp_path):
+    case = a_test(tmp_path, spans=((0, 1500),), tail=1.0).model_copy(update={"agent_spoke_before_ms": 60000})
+    seen, _ = await timed_run(
+        tmp_path, case, aec_warmup_duration=0.3, turn_handling={"interruption": {"enabled": False}}
+    )
+    assert (seen.heard, seen.error) == ("", None)
+
+
+async def test_finals_the_session_never_commits_are_still_heard(tmp_path):
+    case = a_test(tmp_path, spans=((0, 1500),), tail=1.0).model_copy(update={"agent_spoke_before_ms": 60000})
+    seen, _ = await timed_run(tmp_path, case, aec_warmup_duration=0.3, turn_handling={"interruption": {"min_words": 5}})
+    assert (seen.heard, seen.error) == ("chicken tikka", None)
+
+
+async def first_speech(tmp_path, spoke_before_ms, warm):
+    states = []
+    case = a_test(tmp_path, spans=((900, 950),), tail=0.5).model_copy(update={"agent_spoke_before_ms": spoke_before_ms})
+    await SessionDriver({"b": tmp_path}, timeout=5).run(case, session_of(ToneSTT(), states, aec_warmup_duration=warm))
+    speaking = next(t for t, s in states if s == "speaking")
+    return next(t for t, s in states if s == "listening" and t > speaking) - speaking
+
+
+async def test_the_warm_up_is_used_up_by_as_much_as_the_agent_had_spoken(tmp_path):
+    assert await first_speech(tmp_path, 400, 2.0) < 0.8  # 0.4 s of it, the rest still to come, as on the call
+    assert await first_speech(tmp_path, 5000, 1.0) >= 1.0  # all of it
+
+
+async def test_a_warm_up_cut_short_could_not_run(tmp_path):
+    def build(i, s):
+        session = session_of(ToneSTT(), aec_warmup_duration=1.0)(i, s)
+        cut = []
+
+        def interrupt(ev):
+            if ev.new_state == "speaking" and not cut:
+                cut.append(1)
+                session.interrupt()
+
+        session.on("agent_state_changed", interrupt)
+        return session
+
+    case = a_test(tmp_path).model_copy(update={"agent_spoke_before_ms": 60000})
+    seen = await SessionDriver({"b": tmp_path}, timeout=3).run(case, build)
+    assert seen.error is not None and "warm-up" in seen.error
+
+
+async def test_an_error_from_elsewhere_names_the_session(tmp_path):
+    from livekit.agents.voice.events import ErrorEvent
+
+    class Broken(Exception):
+        recoverable = False
+
+    def build(i, s):
+        session = session_of(ToneSTT())(i, s)
+        asyncio.get_running_loop().call_later(
+            0.3, lambda: session.emit("error", ErrorEvent(error=Broken("down"), source=None))
+        )
+        return session
+
+    seen = await SessionDriver({"b": tmp_path}, timeout=3).run(a_test(tmp_path), build)
+    assert seen.error is not None and seen.error.startswith("the session:")

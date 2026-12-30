@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import hashlib
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -26,20 +26,20 @@ from voiceregress.schema.contracts import Observation, Target
 from voiceregress.store.audio import Audio, AudioError, read_wav
 
 SETTLE_SECS = 0.8  # after the clip, for the session's last turn to end
+QUIET_SECS = 0.5  # with nothing heard for this long and the caller silent, nothing more is coming
+FINAL_WAIT_SECS = 3.0  # after the caller stopped with no final transcript since: a slow recogniser's final
 AGENT_RATE = 24000  # the agent's silence; any rate does
 WARM_MARGIN_SECS = 0.3  # more agent speech than the warm-up, so it is surely over
 
 
 class _Listener(Agent):
     """Hears the caller and never answers: no model of its own (a session's realtime model is never opened), no
-    voice, no tools; each finished turn is reported, and stopped."""
+    voice, no tools or servers; each finished turn is stopped."""
 
-    def __init__(self, on_turn: Callable[[], None]) -> None:
-        super().__init__(instructions="Listen.", llm=None, tts=None, tools=[])
-        self._on_turn = on_turn
+    def __init__(self) -> None:
+        super().__init__(instructions="Listen.", llm=None, tts=None, tools=[], mcp_servers=None)
 
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
-        self._on_turn()
         raise StopResponse()
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> AsyncIterator[str]:
@@ -186,11 +186,14 @@ class SessionDriver:
         finals: list[str] = []
         pending: list[str] = []  # words heard but not yet final
         errors: list[str] = []
-        state = {"speaking": False, "uncommitted": False}  # the caller is speaking; has spoken since the last turn
+        # the caller is speaking; when it last stopped with no final since; when anything was last heard of it
+        state: dict[str, Any] = {"speaking": False, "stopped": None, "last": time.monotonic()}
 
         def transcribed(ev: Any) -> None:
+            state["last"] = time.monotonic()
             if ev.is_final:
                 pending.clear()
+                state["stopped"] = None
                 if ev.transcript.strip():
                     finals.append(ev.transcript.strip())
             elif ev.transcript.strip():
@@ -202,12 +205,10 @@ class SessionDriver:
                 errors.append(f"{who}: {_reason(getattr(ev.error, 'error', None) or ev.error)}")
 
         def caller(ev: Any) -> None:
-            state["speaking"] = ev.new_state == "speaking"
-            if state["speaking"]:
-                state["uncommitted"] = True
-
-        def committed() -> None:
-            state["uncommitted"] = False
+            state["last"] = time.monotonic()
+            was, state["speaking"] = state["speaking"], ev.new_state == "speaking"
+            if was and not state["speaking"]:
+                state["stopped"] = time.monotonic()
 
         session.on("user_input_transcribed", transcribed)
         session.on("error", failed)
@@ -215,14 +216,19 @@ class SessionDriver:
         clip = _Clip(read_wav(self._clip(case)))
         session.input.audio = clip
         session.output.audio = _Silent()
-        await session.start(_Listener(committed))
+        await session.start(_Listener())
         await clip.reading.wait()
-        if case.agent_spoke_before and (warm := getattr(session.options, "aec_warmup_duration", None)):
-            # the call's agent had spoken before the clip: its echo-cancellation warm-up was over
-            handle = session.say(
-                "(earlier in the call)", audio=_silence(warm + WARM_MARGIN_SECS), add_to_chat_ctx=False
-            )
+        warm = getattr(session.options, "aec_warmup_duration", None)
+        spoke = (case.agent_spoke_before_ms or 0) / 1000
+        if spoke and warm:  # the agent's speech earlier in the call had used up as much of the warm-up
+            seconds = min(spoke, warm) + (WARM_MARGIN_SECS if spoke >= warm else 0.0)
+            handle = session.say("(earlier in the call)", audio=_silence(seconds), add_to_chat_ctx=False)
             await handle.wait_for_playout()
+            if handle.interrupted:
+                return Observation(
+                    error="the session: the agent's earlier speech (for the echo-cancellation warm-up) was cut short",
+                    model=_model(session),
+                )
         clip.begin()
 
         async def speak(begin: float, seconds: float) -> None:
@@ -240,15 +246,22 @@ class SessionDriver:
             while time.monotonic() < deadline:
                 if errors:
                     return Observation(error=errors[0], model=_model(session))
-                done = not pending and not state["speaking"] and not state["uncommitted"]
-                if time.monotonic() >= settled and done:
-                    return Observation(heard=" ".join(finals), model=_model(session))
+                now = time.monotonic()
+                waiting = state["stopped"] is not None and now - state["stopped"] < FINAL_WAIT_SECS
+                quiet = now - state["last"] >= QUIET_SECS
+                if now >= settled and quiet and not pending and not state["speaking"] and not waiting:
+                    return Observation(heard=" ".join(finals), model=_model(session))  # nothing more is coming
                 await asyncio.sleep(0.05)
             if errors:
                 return Observation(error=errors[0], model=_model(session))
-            words = f" (heard so far: {pending[0]!r})" if pending else ""
+            if pending:
+                return Observation(
+                    error=f"no final transcript within {self._timeout:g} s after the clip "
+                    f"(heard so far: {pending[0]!r})",
+                    model=_model(session),
+                )
             return Observation(
-                error=f"no final transcript within {self._timeout:g} s after the clip{words}", model=_model(session)
+                error=f"the caller was still speaking {self._timeout:g} s after the clip", model=_model(session)
             )
         finally:
             for task in spoken:

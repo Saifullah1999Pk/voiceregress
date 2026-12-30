@@ -201,12 +201,14 @@ def test_spans_must_be_in_order_and_apart():
     assert len(barge(agent_speech=[{"from_ms": 0, "to_ms": 400}, {"from_ms": 400, "to_ms": 600}]).agent_speech) == 2
 
 
-def test_whether_the_agent_had_spoken_before_is_kept_and_only_in_a_barge_in_test():
-    assert barge(agent_spoke_before=True).agent_spoke_before is True
-    with pytest.raises(SchemaError, match="agent_spoke_before"):
+def test_how_long_the_agent_had_spoken_before_is_kept_and_only_in_a_barge_in_test():
+    assert barge(agent_spoke_before_ms=1200).agent_spoke_before_ms == 1200
+    with pytest.raises(SchemaError, match="agent_spoke_before_ms"):
+        barge(agent_spoke_before_ms=-1)
+    with pytest.raises(SchemaError, match="agent_spoke_before_ms"):
         parse(
             TestCase,
-            {k: v for k, v in {**BARGE, "mode": "audio", "agent_spoke_before": True}.items() if k != "agent_speech"},
+            {k: v for k, v in {**BARGE, "mode": "audio", "agent_spoke_before_ms": 5}.items() if k != "agent_speech"},
         )
 
 
@@ -233,7 +235,7 @@ def test_the_window_holds_the_agents_speech_in_its_lead_and_tail(call_data):
     )  # after the line, inside the tail
     call = timed(call_data, {1: (100, 1100), 5: (1000, 1500)})
     start, end, spans, before = barge_in_window(call, 5)
-    assert (start, end, before) == (0, 2000, False)
+    assert (start, end, before) == (0, 2000, 0)
     assert [(s.from_ms, s.to_ms) for s in spans] == [(100, 1100), (1700, 1800)]
 
 
@@ -264,7 +266,7 @@ def test_a_window_after_the_agents_earlier_turns_says_it_spoke_before(call_data)
     )
     call = timed(call_data, {1: (0, 1000)})
     start, end, spans, before = barge_in_window(call, 11)
-    assert (start, end, before) == (2700, 4900, True)
+    assert (start, end, before) == (2700, 4900, 1000)  # the agent's 1 s at the call's start
     assert [(s.from_ms, s.to_ms) for s in spans] == [(300, 1300)]
 
 
@@ -282,4 +284,55 @@ def test_a_draft_says_whether_the_agent_spoke_before(call_data):
     call = timed(call_data, {1: (0, 1000), 5: (800, 1500)})
     clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=0, to_ms=2000)
     case = draft_audio(call, 5, said="It's 1,450 rupees.", heard=None, number=1450, clip=clip, over_agent=True)
-    assert case.agent_spoke_before is None  # the call's first agent speech: LiveKit's warm-up applied on the call
+    assert case.agent_spoke_before_ms is None  # the call's first agent speech: LiveKit's warm-up applied on the call
+
+
+def test_an_earlier_agent_turn_without_times_counts_as_long_enough_to_end_the_warm_up(call_data):
+    from voiceregress.regression.draft import UNTIMED_SPEECH_MS, barge_in_window
+
+    call_data["events"].append(
+        {
+            "type": "turn",
+            "seq": 10,
+            "offset_ms": 3000,
+            "speaker": "agent",
+            "text": "Total?",
+            "spoke_from_ms": 3000,
+            "spoke_to_ms": 4000,
+        }
+    )
+    call_data["events"].append(
+        {
+            "type": "turn",
+            "seq": 11,
+            "offset_ms": 4500,
+            "speaker": "caller",
+            "text": "It is 1,450.",
+            "spoke_from_ms": 3500,
+            "spoke_to_ms": 4400,
+        }
+    )
+    _, _, _, before = barge_in_window(parse(CallRecord, call_data), 11)  # the agent's first turn has no times
+    assert before == UNTIMED_SPEECH_MS
+
+
+def test_overlapping_recorded_agent_turns_become_one_span(call_data):
+    from voiceregress.regression.draft import barge_in_window
+
+    call_data["events"].insert(
+        1,
+        {
+            "type": "turn",
+            "seq": 0,
+            "offset_ms": 0,
+            "speaker": "agent",
+            "text": "Also.",
+            "spoke_from_ms": 600,
+            "spoke_to_ms": 1200,
+        },
+    )
+    for i, e in enumerate(call_data["events"]):
+        e["seq"] = i + 1
+    call = timed(call_data, {1: (0, 1000), 6: (800, 1500)})  # line 5 is now event 6
+    _, _, spans, _ = barge_in_window(call, 6)
+    assert [(s.from_ms, s.to_ms) for s in spans] == [(0, 1200)]

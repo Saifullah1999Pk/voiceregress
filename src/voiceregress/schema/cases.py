@@ -183,10 +183,11 @@ class TestCase(Model):
         default=None,
         description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
     )
-    agent_spoke_before: bool | None = Field(
+    agent_spoke_before_ms: int | None = Field(
         default=None,
-        description="A barge_in test's: the agent had spoken earlier in the call, so LiveKit's echo-cancellation "
-        "warm-up (the caller's audio dropped during the agent's first seconds of speech) was over",
+        ge=0,
+        description="A barge_in test's: how long the agent had spoken earlier in the call, which used up as much of "
+        "LiveKit's echo-cancellation warm-up (the caller's audio dropped during the agent's first seconds of speech)",
     )
     already_done: list[Step] | None = Field(
         default=None,
@@ -212,7 +213,7 @@ class TestCase(Model):
                 if after.from_ms < before.to_ms:
                     raise ValueError("agent_speech: the spans overlap or are out of order")
         else:
-            for name in ("agent_speech", "agent_spoke_before"):
+            for name in ("agent_speech", "agent_spoke_before_ms"):
                 if getattr(self, name) is not None:
                     raise ValueError(f"only a barge_in test takes {name}")
         if self.mode == "audio_then_agent":

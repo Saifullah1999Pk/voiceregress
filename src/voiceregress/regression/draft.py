@@ -215,6 +215,7 @@ def audio_test_id(call: CallRecord, event_seq: int, then: bool = False, over_age
 
 
 LEAD_MS, TAIL_MS = 300, 500  # before the first speech, so the session is listening; after the line, to end the turn
+UNTIMED_SPEECH_MS = 60_000  # an earlier agent turn with no times: taken as long enough to end any warm-up
 
 
 def _spoken(event: Event) -> tuple[int, int] | None:
@@ -226,7 +227,7 @@ def _spoken(event: Event) -> tuple[int, int] | None:
     return event.spoke_from_ms, event.spoke_to_ms
 
 
-def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span], bool]:
+def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span], int]:
     """Where a barge-in test's clip runs in the call, when the agent spoke in it (ms from the clip's start), and
     whether the agent had spoken before it: the clip runs from just before the agent's turns that overlap the line, or
     the line, to just after the line (ADR-12)."""
@@ -245,13 +246,21 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
     start = max(0, min(line.spoke_from_ms, *(t[0] for t in over)) - LEAD_MS)
     end = line.spoke_to_ms + TAIL_MS
     inside = [(n, t) for n, t in timed if t[0] < end and t[1] > start]  # also the agent's speech in the lead and tail
-    spans = [
-        Span(from_ms=max(0, a - start), to_ms=min(end, b) - start) for _, (a, b) in sorted(inside, key=lambda x: x[1])
-    ]
+    merged: list[list[int]] = []  # recorded turns that overlap are one span
+    for a, b in sorted((max(0, a - start), min(end, b) - start) for _, (a, b) in inside):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    spans = [Span(from_ms=a, to_ms=b) for a, b in merged]
     shown = {n for n, _ in inside}
-    before = any(
-        isinstance(e, TurnEvent) and e.speaker == "agent" and n not in shown for n, e in enumerate(call.events[:at])
-    )
+    before = 0  # how long the agent had spoken before the clip: as much of the warm-up was used up
+    for n, e in enumerate(call.events[:at]):
+        if isinstance(e, TurnEvent) and e.speaker == "agent" and n not in shown:
+            if e.spoke_from_ms is None or e.spoke_to_ms is None:
+                before += UNTIMED_SPEECH_MS
+            else:
+                before += max(0, min(e.spoke_to_ms, start) - e.spoke_from_ms)
     return start, end, spans, before
 
 
@@ -328,7 +337,7 @@ def draft_audio(
             expect=expect,
             clip=clip,
             agent_speech=spans,
-            agent_spoke_before=True if before else None,
+            agent_spoke_before_ms=before or None,
         )
     return TestCase(
         schema_version=1,
