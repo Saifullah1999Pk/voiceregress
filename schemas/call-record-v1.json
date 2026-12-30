@@ -191,6 +191,20 @@
           "title": "Arguments",
           "type": "object"
         },
+        "response": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which of the model's responses in the call it came from, counted from 1",
+          "title": "Response"
+        },
         "signature": {
           "anyOf": [
             {
@@ -341,6 +355,20 @@
           "default": null,
           "description": "The model's opaque state for this step (Gemini's thought signature), base64",
           "title": "Signature"
+        },
+        "response": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which of the model's responses in the call it came from, counted from 1",
+          "title": "Response"
         },
         "spoke_from_ms": {
           "anyOf": [

@@ -34,6 +34,9 @@ class TurnEvent(CallEvent):
     signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
+    response: int | None = Field(
+        default=None, ge=1, description="Which of the model's responses in the call it came from, counted from 1"
+    )
     spoke_from_ms: int | None = Field(
         default=None, ge=0, description="When the speaker began speaking, in ms from the start of the call"
     )
@@ -53,6 +56,9 @@ class ToolCallEvent(CallEvent):
     id: str
     name: str
     arguments: dict[str, Any]
+    response: int | None = Field(
+        default=None, ge=1, description="Which of the model's responses in the call it came from, counted from 1"
+    )
     signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
