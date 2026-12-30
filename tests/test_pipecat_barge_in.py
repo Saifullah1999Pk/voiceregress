@@ -347,3 +347,33 @@ async def test_touching_spans_never_say_the_agent_stopped_between_them(tmp_path)
     await run(tmp_path, a_test(tmp_path, spans=((300, 800), (800, 1300))), session_of(seen=seen))
     kinds = [s[1] for s in seen if s != "loud"]
     assert kinds.count("BotStartedSpeakingFrame") == kinds.count("BotStoppedSpeakingFrame") == 1, seen
+
+
+# Milestone 31: the mute during tool calls.
+def with_runs(case, runs):
+    return parse(
+        TestCase,
+        {**case.model_dump(mode="json", exclude_none=True), "tool_runs": [{"from_ms": a, "to_ms": b} for a, b in runs]},
+    )
+
+
+async def test_a_mute_during_tool_calls_loses_the_words_said_while_a_tool_ran(tmp_path):
+    from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
+
+    case = with_runs(a_test(tmp_path, spans=((0, 200),)), [(0, 1200)])
+    muted = await run(tmp_path, case, session_of(mutes=[FunctionCallUserMuteStrategy]))
+    assert muted.error is None and not {"one", "two", "three"} & set(muted.heard.split()), muted.heard
+    assert muted.heard.split()[-3:] == ["eight", "nine", "ten"], muted.heard
+    heard = await run(tmp_path, case, session_of())
+    assert (heard.heard, heard.error) == (" ".join(WORDS), None)
+
+
+async def test_a_tool_run_in_the_middle_of_the_line_mutes_only_its_words(tmp_path):
+    """Words at 0.5, 0.7 ... 2.3 s; the run from 1.0 to 1.6 s: "four", "five" and "six" (1.1, 1.3, 1.5 s) are lost."""
+    from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
+
+    case = with_runs(a_test(tmp_path, spans=((2600, 2700),)), [(1000, 1600)])
+    seen = await run(tmp_path, case, session_of(mutes=[FunctionCallUserMuteStrategy]))
+    words = seen.heard.split()
+    assert seen.error is None and not {"four", "five", "six"} & set(words), seen.heard
+    assert {"one", "two", "three", "eight", "nine", "ten"} <= set(words), seen.heard

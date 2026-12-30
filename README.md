@@ -246,8 +246,11 @@ The replay plays the clip through them while the agent sends back the speaking f
 a 3.9 s spoken line with Whisper, a mute while the agent spoke over its first 1.5 s left "like to book a cleaning on
 Friday morning.", a mute until the agent's first speech ended lost the whole line when that speech was in the clip and
 nothing when it came before, and the recogniser alone heard the whole line every time
-([research](specs/029-pipecat-barge-in/research.md)). Mutes during tool calls are not replayed, and the Pipecat
-recorder keeps one stretch of speech per agent turn, so a pause inside a turn is replayed as speech: a mute while the
+([research](specs/029-pipecat-barge-in/research.md)). The agent's tool calls are replayed too, when they ran on the
+call, so a mute during them (`FunctionCallUserMuteStrategy`) drops the caller's words as it did: the Pipecat recorder
+notes when each tool ran from 0.22 (a tool still running when the call ended is not replayed; a cancel is, as it
+happened, also one the caller's own words caused). The Pipecat recorder keeps one
+stretch of speech per agent turn, so a pause inside a turn is replayed as speech: a mute while the
 agent speaks holds through it, and the agent's first speech ends only at its turn's end.
 
 ## Following a mishearing into the agent's decision
@@ -367,8 +370,6 @@ before you publish a test made from it.
 
 ## What it does not do yet
 
-- Replay a mute during the agent's tool calls in a Pipecat barge-in test (`FunctionCallUserMuteStrategy`): the tool
-  calls are not replayed, so that mute never starts.
 - Time agent speech that never enters the model's context on Pipecat (a filler said with `append_to_context=False`):
   it is counted as part of the next reply.
 - Replay a whole call's timing. A barge-in test replays one caller line into the session while the agent speaks; how

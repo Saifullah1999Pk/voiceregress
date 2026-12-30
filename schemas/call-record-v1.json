@@ -231,6 +231,34 @@
           "default": null,
           "description": "The model's opaque state for this step (Gemini's thought signature), base64",
           "title": "Signature"
+        },
+        "ran_from_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When the model's service announced the call (its run began), in ms from the start of the call",
+          "title": "Ran From Ms"
+        },
+        "ran_to_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When its first result came (an async tool's first update), or its cancel, in ms from the start of the call",
+          "title": "Ran To Ms"
         }
       },
       "required": [

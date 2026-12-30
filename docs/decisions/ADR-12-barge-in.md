@@ -38,8 +38,13 @@ first when it had spoken before the clip: Pipecat's strategies keep a state (the
 `agent_first_spoke_before_ms` only says whether. What was heard is the caller's messages the aggregator wrote during
 the run, read before the pipeline is cancelled (a cancel writes a turn left open). Spans are spoken in order from
 one clock, touching ones as one stretch, and keep their recorded length past the clip's end (on both frameworks): a
-mute while the agent speaks holds until it stops, also for words a recogniser gives late. Tool calls are not
-replayed, so a mute during them never starts; a pause inside one recorded agent turn is replayed as speech. Why a
+mute while the agent speaks holds until it stops, also for words a recogniser gives late. A pause inside
+one recorded agent turn is replayed as speech. From Milestone 31 the tools' runs are replayed too (`tool_runs`, from
+when the Pipecat recorder saw each call announced to its result or cancel): the replay announces a call at each run's
+start and gives its result at its end, upstream as the model's service sends them, so a mute during tool calls is as
+it was; the LiveKit replay leaves them, LiveKit having no such mute. A run ends where the call's did, also when the
+caller's own interruption cancelled it: a test of a mute added since replays that cancel, though with the mute it
+could not have come. A tool still running at the call's end has no result and is not replayed. Why a
 pipeline of the call's processors and not the whole pipeline: the model, voice and output transport would answer and
 speak differently each time, as on LiveKit. The agent's speech is kept at most 30 s past the clip, well within a run's
 time limit.

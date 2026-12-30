@@ -62,6 +62,23 @@ class ToolCallEvent(CallEvent):
     signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
+    ran_from_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description="When the model's service announced the call (its run began), in ms from the start of the call",
+    )
+    ran_to_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description="When its first result came (an async tool's first update), or its cancel, in ms from the start of "
+        "the call",
+    )
+
+    @model_validator(mode="after")
+    def _ran_in_order(self) -> Self:
+        if self.ran_from_ms is not None and self.ran_to_ms is not None and self.ran_to_ms < self.ran_from_ms:
+            raise ValueError("ran_to_ms is before ran_from_ms")
+        return self
 
 
 class ToolResultEvent(CallEvent):

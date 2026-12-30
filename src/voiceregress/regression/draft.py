@@ -274,6 +274,21 @@ def _spoken(event: Event) -> tuple[int, int] | None:
     return event.spoke_from_ms, event.spoke_to_ms
 
 
+def _tool_runs(call: CallRecord, start: int, end: int) -> list[Span] | None:
+    """The tools' runs that overlap the clip, from its start (Milestone 31): a mute during tool calls follows them."""
+    runs = [
+        Span(from_ms=max(0, e.ran_from_ms - start), to_ms=min(e.ran_to_ms, end + PAST_CLIP_MS) - start)
+        for e in call.events
+        if isinstance(e, ToolCallEvent)
+        and e.ran_from_ms is not None
+        and e.ran_to_ms is not None
+        and e.ran_from_ms < end
+        and e.ran_to_ms > start
+        and e.ran_to_ms > e.ran_from_ms
+    ]
+    return runs or None
+
+
 def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span], int | None]:
     """Where a barge-in test's clip runs in the call, when the agent spoke in it (ms from the clip's start), and
     whether the agent had spoken before it: the clip runs from just before the agent's turns that overlap the line, or
@@ -379,7 +394,7 @@ def draft_audio(
                 "barge-in tests replay into a LiveKit session or a Pipecat pipeline; this call was recorded on "
                 f"{call.source.framework}"
             )
-        _, _, spans, before = barge_in_window(call, event_seq)
+        start, end, spans, before = barge_in_window(call, event_seq)
         return TestCase(
             schema_version=1,
             test_id=audio_test_id(call, event_seq, over_agent=True),
@@ -392,6 +407,7 @@ def draft_audio(
             clip=clip,
             agent_speech=spans,
             agent_first_spoke_before_ms=before,
+            tool_runs=_tool_runs(call, start, end),  # on the window the agent's speech is on
         )
     return TestCase(
         schema_version=1,

@@ -7,7 +7,8 @@ The ``session`` target returns the call's processors from after the input transp
 order: ``[stt, pair.user()]``, or with whatever the call had between them. The replay puts the clip in front of them,
 and behind them the agent, which sends back the frames Pipecat's output transport sends while it speaks, at the
 recorded times. When the agent had spoken before the clip, it speaks a moment first: Pipecat's mute strategies keep a
-state (the agent's first speech done), not a clock."""
+state (the agent's first speech done), not a clock. The tools' runs in the clip are announced and answered at their
+times too, so a mute during tool calls is as it was (Milestone 31)."""
 
 from __future__ import annotations
 
@@ -23,6 +24,9 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     ErrorFrame,
     Frame,
+    FunctionCallFromLLM,
+    FunctionCallResultFrame,
+    FunctionCallsStartedFrame,
     InputAudioRawFrame,
     InterimTranscriptionFrame,
     StartFrame,
@@ -184,6 +188,20 @@ class _Agent(FrameProcessor):
                 await self._say(BotStoppedSpeakingFrame)
 
 
+async def _tool_run(agent: _Agent, n: int, begin: float, end: float) -> None:
+    """A tool's run, as the model's service announces it and gives its result (Milestone 31): a mute during tool calls
+    follows them. Upstream, where they reach the user aggregator on a call."""
+    call_id = f"voiceregress-run-{n}"
+    await asyncio.sleep(max(0.0, begin - time.monotonic()))
+    call = FunctionCallFromLLM(function_name="(as recorded)", tool_call_id=call_id, arguments={}, context=None)
+    await agent.push_frame(FunctionCallsStartedFrame(function_calls=[call]), FrameDirection.UPSTREAM)
+    try:
+        await asyncio.sleep(max(0.0, end - time.monotonic()))
+    finally:
+        result = FunctionCallResultFrame(function_name="(as recorded)", tool_call_id=call_id, arguments={}, result=None)
+        await agent.push_frame(result, FrameDirection.UPSTREAM)
+
+
 class _Last(FrameProcessor):
     """Last: the caller's turns as the aggregator announces them, and errors that travel downstream."""
 
@@ -315,6 +333,10 @@ class SessionDriver:
         clip.begin()
         spans = [(clip.t0 + s.from_ms / 1000, clip.t0 + s.to_ms / 1000) for s in case.agent_speech or []]
         spoken = [asyncio.ensure_future(agent.speak(spans))]
+        spoken += [
+            asyncio.ensure_future(_tool_run(agent, n, clip.t0 + r.from_ms / 1000, clip.t0 + r.to_ms / 1000))
+            for n, r in enumerate(case.tool_runs or [])
+        ]
         try:
             end = clip.t0 + clip.seconds
             while time.monotonic() < end and not run.errors and not runner.done():
