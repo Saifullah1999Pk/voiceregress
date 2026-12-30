@@ -346,9 +346,11 @@ _CUT_OFF = {"length", "max_tokens", "model_context_window_exceeded", "pause_turn
 _FINISHED_INTERACTION = {"completed", "requires_action"}
 
 
-def _noting_unfinished(llm: Any, unfinished: list[str]) -> None:
+def _noting_unfinished(llm: Any, unfinished: list[str]) -> Callable[[], None]:
     """Pipecat's Gemini service only logs a reply stopped for a malformed call or the token limit, and its interactions
-    service one whose interaction ended incomplete or failed; note them."""
+    service one whose interaction ended incomplete or failed; note them. Returns a check for after the reply: an
+    interaction whose stream gave events but never said how it ended (Milestone 23)."""
+    events = {"seen": 0, "ended": 0}
     if callable(finish := getattr(llm, "_handle_finish_reason", None)):  # Gemini
 
         def finished(reason: Any, *args: Any, **kwargs: Any) -> Any:
@@ -361,13 +363,21 @@ def _noting_unfinished(llm: Any, unfinished: list[str]) -> None:
     if callable(handle := getattr(llm, "_handle_event", None)):  # Google interactions
 
         async def handled(event: Any, *args: Any, **kwargs: Any) -> Any:
+            events["seen"] += 1
             if getattr(event, "event_type", None) == "interaction.completed":
+                events["ended"] += 1
                 status = getattr(getattr(event, "interaction", None), "status", None)
                 if status is not None and status not in _FINISHED_INTERACTION:
                     unfinished.append(f"the interaction ended {status}")
             return await handle(event, *args, **kwargs)
 
         llm._handle_event = handled
+
+    def check() -> None:
+        if events["seen"] and not events["ended"]:
+            unfinished.append("the interaction's stream ended without saying how it ended")
+
+    return check
 
 
 class TranscriptDriver:
@@ -429,7 +439,7 @@ class TranscriptDriver:
                     setattr(agent.llm, method, _noting(original, noter, streamed, replies, waits))
             _keeping_raw_arguments(agent.llm)
             unfinished: list[str] = []
-            _noting_unfinished(agent.llm, unfinished)
+            check_unfinished = _noting_unfinished(agent.llm, unfinished)
             if callable(original := getattr(agent.llm, "_create_converse_stream", None)):  # AWS Bedrock
                 agent.llm._create_converse_stream = _conversing(
                     original, streamed, replies, bool(_tools(agent.context))
@@ -484,6 +494,8 @@ class TranscriptDriver:
         asked_badly = bool(errors.exceptions) and all(
             isinstance(e, json.JSONDecodeError) and e.doc in parsed for e in errors.exceptions
         )
+        if not errors.errors:  # an error says more than a missing end (it is why the stream stopped)
+            check_unfinished()
         cut = sorted({n["stop"] for (_, i), n in streamed.items() if i == _REPLY and n.get("stop") in _CUT_OFF})
         unfinished += [f"the model stopped for {stop}" for stop in cut]
         broke = sorted({n["broke"] for (_, i), n in streamed.items() if i == _REPLY and n.get("broke")})

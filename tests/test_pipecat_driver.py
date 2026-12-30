@@ -1092,3 +1092,37 @@ async def test_an_openai_reply_cut_off_at_the_length_limit_could_not_run():
     llm = _openai_streaming(_chunk(role="assistant", content="Let me"), end)
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
     assert seen.error is not None and "length" in seen.error
+
+
+# Milestone 23: an interaction whose stream stops before saying how it ended (no interaction.completed) was judged.
+@pytest.mark.parametrize("open_call", [True, False])
+async def test_an_interaction_whose_stream_never_says_it_ended_could_not_run(open_call):
+    from types import SimpleNamespace as NS
+
+    if open_call:
+        events = [
+            NS(
+                event_type="step.start",
+                index=0,
+                step=NS(type="function_call", id="t1", name="book_appointment", arguments=None),
+            ),
+            NS(event_type="step.delta", index=0, delta=NS(type="arguments_delta", arguments='{"day": "Fri')),
+        ]
+    else:
+        events = [
+            NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+            NS(event_type="step.delta", index=0, delta=NS(type="text", text="Booking it")),
+        ]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is not None and "ended without saying" in seen.error
+
+
+async def test_an_interaction_that_stopped_on_an_error_says_the_error():
+    from types import SimpleNamespace as NS
+
+    events = [
+        NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+        NS(event_type="error", error=NS(message="quota exceeded")),
+    ]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is not None and "quota exceeded" in seen.error and "ended without" not in seen.error
