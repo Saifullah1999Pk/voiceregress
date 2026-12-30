@@ -9,5 +9,5 @@
 - [x] T005 Tests (fail first): `SessionDriver` with LiveKit's session and a fake recogniser (SC-003, FR-002, FR-003)
 - [x] T006 `adapters/livekit/session.py`
 - [x] T007 SC-001/SC-002 live on the scripted call; README, ADR-12, `specs/README.md` row 26, `research.md`; suite, ruff, mypy, mutations
-- [ ] T008 Independent review; fixes test-first
+- [x] T008 Independent review; fixes test-first
 - [ ] T009 PR, CI, merge, release; notes

@@ -77,9 +77,9 @@ class CountingLLM(llm.LLM):
         raise RuntimeError("the agent's model must not be called")
 
 
-def a_test(tmp_path, spans=((0, 400),)):
+def a_test(tmp_path, spans=((0, 400),), tail=0.3):
     (tmp_path / "clips").mkdir(exist_ok=True)
-    tone = [0] * (RATE // 5) + [3000, -3000] * (RATE // 4) + [0] * (RATE * 3 // 10)  # 0.2 s, 0.5 s tone, 0.3 s
+    tone = [0] * (RATE // 5) + [3000, -3000] * (RATE // 4) + [0] * round(RATE * tail)  # 0.2 s, 0.5 s tone, the tail
     with wave.open(str(tmp_path / "clips/b.wav"), "wb") as out:
         out.setnchannels(1), out.setsampwidth(2), out.setframerate(RATE)
         out.writeframes(array("h", tone).tobytes())
@@ -284,3 +284,102 @@ async def test_the_agents_silence_can_be_paused_as_a_room_output_can():
     out.resume()
     await asyncio.sleep(0.4)
     assert finished and finished[0][1] is False and finished[0][0] >= 0.5, finished
+
+
+async def test_the_agents_silence_stops_at_once_when_cut_and_says_so():
+    from voiceregress.adapters.livekit.session import _Silent
+
+    out, finished = _Silent(), []
+    out.on("playback_finished", lambda ev: finished.append((round(time.monotonic() - start, 1), ev)))
+    start = time.monotonic()
+    await out.capture_frame(rtc.AudioFrame(bytes(2 * 24000), 24000, 1, 24000))  # 1 s
+    out.flush()
+    await asyncio.sleep(0.2)
+    out.clear_buffer()
+    await asyncio.sleep(0.1)
+    assert finished, "no playback_finished after the cut"
+    at, ev = finished[0]
+    assert at <= 0.4 and ev.interrupted is True and 0.1 <= ev.playback_position <= 0.4
+
+
+def test_the_listener_has_no_model_voice_or_tools_of_its_own():
+    """A session's realtime model would otherwise be opened and sent the caller's clip."""
+    from voiceregress.adapters.livekit.session import _Listener
+
+    listener = _Listener(lambda: None)
+    assert (listener.llm, listener.tts, listener.tools) == (None, None, [])
+
+
+async def test_the_agent_stops_speaking_when_its_span_ends(tmp_path):
+    states = []
+    case = a_test(tmp_path, spans=((1300, 1400),), tail=1.3)  # well after the caller's turn, so nothing cuts it
+    await SessionDriver({"b": tmp_path}, timeout=5).run(case, session_of(ToneSTT(), states, aec_warmup_duration=None))
+    speaking = [t for t, s in states if s == "speaking"]
+    after = [t for t, s in states if s == "listening" and speaking and t > speaking[0]]
+    assert speaking and after and after[0] - speaking[0] < 0.45, states  # 0.1 s of speech, not 1.4 s
+
+
+class SlowStartStream(ToneStream):
+    """Notices speech only 0.6 s after it began: after the clip's end, when the speech ends it."""
+
+    async def _run(self):
+        loud_at, later = None, []
+        async for item in self._input_ch:
+            if isinstance(item, rtc.AudioFrame) and any(array("h", bytes(item.data))) and loud_at is None:
+                loud_at = time.monotonic()
+                later.append(asyncio.ensure_future(self._late()))
+
+    async def _late(self):
+        await asyncio.sleep(0.6)
+        self._event_ch.send_nowait(stt.SpeechEvent(type=stt.SpeechEventType.START_OF_SPEECH))
+        await asyncio.sleep(0.2)
+        self._event_ch.send_nowait(
+            stt.SpeechEvent(
+                type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", "at the end")]
+            )
+        )
+        self._event_ch.send_nowait(stt.SpeechEvent(type=stt.SpeechEventType.END_OF_SPEECH))
+
+
+class SlowStartSTT(ToneSTT):
+    def stream(self, *, language=None, conn_options=None):
+        return SlowStartStream(self, conn_options)
+
+
+def end_tone_test(tmp_path):
+    """Its tone runs to the clip's end (0.5 to 1.0 s)."""
+    case = a_test(tmp_path)
+    tone = [0] * (RATE // 2) + [3000, -3000] * (RATE // 4)
+    with wave.open(str(tmp_path / "clips/b.wav"), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(RATE)
+        out.writeframes(array("h", tone).tobytes())
+    digest = hashlib.sha256((tmp_path / "clips/b.wav").read_bytes()).hexdigest()
+    return case.model_copy(update={"clip": case.clip.model_copy(update={"sha256": digest})})
+
+
+async def test_speech_noticed_only_after_the_clip_is_waited_for(tmp_path):
+    seen = await SessionDriver({"b": tmp_path}, timeout=5).run(
+        end_tone_test(tmp_path), session_of(SlowStartSTT(), turn_handling=STT_TURNS)
+    )
+    assert (seen.heard, seen.error) == ("at the end", None)
+
+
+class EmptyInterimStream(ToneStream):
+    async def _run(self):
+        async for item in self._input_ch:
+            if isinstance(item, rtc.AudioFrame) and any(array("h", bytes(item.data))):
+                self._event_ch.send_nowait(
+                    stt.SpeechEvent(
+                        type=stt.SpeechEventType.INTERIM_TRANSCRIPT, alternatives=[stt.SpeechData("en", "")]
+                    )
+                )
+
+
+class EmptyInterimSTT(ToneSTT):
+    def stream(self, *, language=None, conn_options=None):
+        return EmptyInterimStream(self, conn_options)
+
+
+async def test_an_empty_interim_is_not_words_still_to_come(tmp_path):
+    seen = await SessionDriver({"b": tmp_path}, timeout=2).run(a_test(tmp_path), session_of(EmptyInterimSTT()))
+    assert (seen.heard, seen.error) == ("", None)  # heard nothing: a failure, not words never final

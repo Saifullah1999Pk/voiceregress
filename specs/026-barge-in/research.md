@@ -9,8 +9,11 @@ Milestone 25's scripted calls lost the caller's first words whenever they spoke 
 same audio, played into the same recogniser alone, was heard. A spike played the call's recorded caller track into a
 LiveKit `AgentSession` with no room, at the speed of speech, through order-agent's recogniser, voice detection and
 turn handling: with the agent "speaking" silence when it spoke on the call, the session heard "Con, how can I help
-you?"; with the agent silent, "Hello, Bandu Khan. How can I help you?". The words are lost in the session while the
-agent speaks, and a replay with no room and no person reproduces it.
+you?"; with the agent silent, "Hello, Bandu Khan. How can I help you?". A replay with no room and no person
+reproduces it. The review found why: LiveKit drops the caller's audio during the agent's first seconds of speech in a
+session, its echo-cancellation warm-up (`aec_warmup_duration`, 3 s by default; in 1.9.1 and 1.9.6), and during
+uninterruptible speech. Every loss in the scripted calls was over the agent's opening, the call's first speech; the
+later barge-ins (over the agent's third and fifth turns) were heard in full.
 
 ## Design
 
@@ -40,5 +43,33 @@ recogniser's. order-agent has no session function of its own; the measurement us
 
 Not measured: Pipecat (the mode could not run there), a session with a turn-detector model.
 
-23 mutations of the new code: 22 caught by a test. The one left (the listener answering its turns) is a second guard:
-its empty `llm_node` already keeps every reply from the model and from speaking.
+
+## Independent review
+
+1 critical, 5 important, 13 minor; fixed test-first:
+- **Critical: every replay started a fresh session, so the warm-up dropped the caller's words over any agent turn**,
+  while on the call it covers only the first. A test now records `agent_spoke_before` (drafted from the record), and
+  the replay then has the agent speak silence for the warm-up first. Live on order-agent's session, 2 runs each:
+
+| Test | Replayed as | Heard | Result |
+| --- | --- | --- | --- |
+| line 2, over the agent's opening | drafted (first agent speech) | "Con, how can I help you?..." | fails, as on the call |
+| line 2 | told the warm-up was over | "Hello, Bandukhan. How can I help you?..." | words kept (the pattern `bundu` did not match this spelling) |
+| line 4, over the agent's third turn | drafted (the agent spoke before) | "Okay. What is the delivery address and your phone number?" | passes, as on the call |
+| line 4 | a fresh warm-up (before the fix) | "The delivery address and your phone number." | first words wrongly lost |
+
+- Important: the silent output can pause (LiveKit resumes the agent after a false interruption only with one that
+  can); a run waits for the caller's turn to be committed, so a recogniser with no interim words is waited for and
+  speech with no final transcript could not run; the listening agent has no model, voice or tools, so a session's
+  realtime model is never opened; tests now cover the session cutting the agent, pausing, the warm-up, late finals.
+  Which interruption mode LiveKit picks can depend on `LIVEKIT_DEV_MODE` and `LIVEKIT_REMOTE_EOT_URL`.
+- Minor: spans in order and apart; agent turns of no length left out; the window's spans include the agent's speech
+  in the lead and tail; an already-started session is refused; errors name the recogniser or the session; the
+  session closes inside the HTTP context; `--over-agent --then` is refused before any rule runs; a window outside the
+  audio says so; "a barge_in test". Kept: `blockers` builds a session it does not start (it holds nothing to close);
+  settings on the project's own Agent (not its session) are not replayed, as the README says.
+
+Mutations after the fixes: 19 of the new code, all caught by a test. Six first survived (the silent output's cut
+ignored or not reported, no settling after the clip, the listener inheriting the session's model, a span played
+from the clip's start, an empty interim taken for words still to come); a test now pins each. The span's test needed
+a longer clip: the caller's committed turn cuts the agent, which hid how long it spoke.

@@ -201,22 +201,26 @@ with the call's settings and with today's; local Whisper heard it right 10 of 10
 ## Words said over the agent
 
 ```console
-voiceregress draft-audio 20261230-060933 2 --said "Hello, Bundu Khan, how can I help you?" --heard bundu --over-agent
+voiceregress draft-audio 20261230-060933 2 --said "Hello, Bundu Khan, how can I help you?" --heard "b[ua]ndu" --over-agent
 ```
 
-A caller who talks while the agent is still speaking can lose words that the recogniser alone would hear: the session
-loses them, not the recogniser. A barge-in test (`--over-agent`) plays the caller's audio into your agent's own session
-at the speed of speech, while the agent speaks (silence of the recorded length) when it spoke on the call, and checks
-what the session heard. Name the function that builds the session your calls use, with its recogniser, voice detection
-and turn handling:
+A caller who talks while the agent is still speaking can lose words that the recogniser alone would hear. On LiveKit,
+the session drops the caller's audio during the agent's first seconds of speech in a session (its echo-cancellation
+warm-up, 3 s by default) and during speech that cannot be interrupted. A barge-in test (`--over-agent`) plays the
+caller's audio into your agent's own session at the speed of speech, while the agent speaks (silence of the recorded
+length) when it spoke on the call, and checks what the session heard. When the agent had spoken earlier in the call, the
+replay first uses up the warm-up, as the call had. Name the function that builds the session your calls use, with its
+recogniser, voice detection and turn handling:
 
 ```yaml
 session: my_agent.replay:build_session   # (agent_inputs, started_at) -> livekit.agents.AgentSession
 ```
 
-The replay never calls the session's model or speaks its voice. It needs the speaking times of a LiveKit recording
-imported by 0.16 or later; the clip runs from just before the agent's turns that overlap the line to just after it. On a
-scripted call, the session lost "Hello, Bundu" in 3 of 3 replays with the agent speaking and kept it in 3 of 3 without
+The replay never calls the session's model or speaks its voice, and uses the session's own settings, not your Agent's
+(turn detection set on the Agent is not replayed). It needs the speaking times of a LiveKit recording imported by 0.16
+or later; the clip runs from just before the agent's turns that overlap the line to just after it. On a scripted call,
+the caller's first words over the agent's opening were lost on the call and in 2 of 2 replays, and kept when the replay
+was told the warm-up was over; a later barge-in was heard in full, on the call and in replay
 ([research](specs/026-barge-in/research.md)). LiveKit only for now.
 
 ## Following a mishearing into the agent's decision

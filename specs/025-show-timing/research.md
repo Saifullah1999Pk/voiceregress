@@ -31,7 +31,9 @@ In all 6 calls the caller's first words over the agent's opening ("Hello, Bundu 
 lost: the record begins "Khan, how...", "Dukhan, how...", "Con. How...", "Yukon, how...", "Con, how...",
 "Tikkaan, how...". The same caller audio, cut from one call's recording and played into the same Deepgram recogniser
 alone (an audio replay, no agent speaking), was heard "Hello, Bundukan. How can I help you?". The words are in the
-audio and the recogniser hears them: the live call loses about a second of speech at a barge-in. An audio test
+audio and the recogniser hears them: the live call loses about a second of speech at a barge-in. **Corrected by Milestone 26:**
+the loss is LiveKit's echo-cancellation warm-up, which drops the caller's audio during the agent's first seconds of
+speech in a session; every loss here was over the agent's opening, and later barge-ins were heard in full An audio test
 cannot catch this yet, as it replays the clip without the agent speaking; it is left for a later milestone.
 
 ## A crash in LiveKit's resampler (SC-003)
