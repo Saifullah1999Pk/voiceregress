@@ -114,9 +114,25 @@ def recorded_response(call: CallRecord, event_seq: int) -> Observation:
     or note of its code before the event, to the next tool result, note or caller line.
 
     A replay sees exactly this much, so a test that only fails on something later would never fail again."""
+    return _response_from(call, _step_start(call, event_seq)[1])
+
+
+def answer_to(call: CallRecord, event_seq: int) -> Observation:
+    """The agent's first step after this caller line, on the call. Refused when the caller spoke again first: the
+    agent then answered both lines, and a replay of this one alone would not be the same question."""
+    at = _caller_line(call, event_seq)
+    if at + 1 < len(call.events) and _caller(call.events[at + 1]):
+        raise DraftError(
+            f"the caller went on (event {call.events[at + 1].seq}) before the agent answered event {event_seq}: "
+            "use the caller's last line before the agent's reply"
+        )
+    return _response_from(call, at + 1)
+
+
+def _response_from(call: CallRecord, start: int) -> Observation:
     said: list[str] = []
     tools: list[ToolCall] = []
-    for event in call.events[_step_start(call, event_seq)[1] :]:
+    for event in call.events[start:]:
         if _caller(event) or isinstance(event, ToolResultEvent | NoteEvent):
             break
         if isinstance(event, TurnEvent):

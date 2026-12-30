@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from voiceregress.evaluation.checks import judge
 from voiceregress.regression.approval import is_approved
 from voiceregress.schema.base import unknown_fields
-from voiceregress.schema.cases import TestCase, content_hash
+from voiceregress.schema.cases import CLIP_MODES, TestCase, content_hash
 from voiceregress.schema.contracts import CaseResult, Observation, ReplayDriver, Target
 
 RETRY_WAIT_SECS = 5.0
@@ -26,8 +26,8 @@ async def run_case(
 ) -> CaseResult:
     """``repeat`` replays, one started every ``interval`` seconds. Only errors are retried, never a wrong answer.
 
-    Audio replays run one at a time, ``interval`` seconds after the last one ended: each holds a recogniser connection
-    while it runs, and providers limit how many are open (LiveKit's free plan: 5)."""
+    Replays that play a clip run one at a time, ``interval`` seconds after the last one ended: each holds a recogniser
+    connection while it runs, and providers limit how many are open (LiveKit's free plan: 5)."""
     result = CaseResult(case.test_id)
     if not is_approved(case):
         if case.approval is None:
@@ -54,7 +54,7 @@ async def run_case(
             seen = await driver.run(case, target)
         return seen
 
-    if case.mode == "audio":
+    if case.mode in CLIP_MODES:
         observations = [await once(interval if i else 0.0) for i in range(repeat)]
     else:
         observations = await asyncio.gather(*(once(i * interval) for i in range(repeat)))

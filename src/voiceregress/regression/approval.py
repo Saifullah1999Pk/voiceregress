@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 
 from voiceregress.evaluation.checks import judge
-from voiceregress.regression.draft import DraftError, recorded_response, recorded_steps
+from voiceregress.regression.draft import DraftError, answer_to, recorded_response, recorded_steps
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.calls import CallRecord, TurnEvent
-from voiceregress.schema.cases import Approval, Step, TestCase, ToolCall, ToolResult, content_hash
+from voiceregress.schema.cases import CLIP_MODES, Approval, Step, TestCase, ToolCall, ToolResult, content_hash
 from voiceregress.schema.contracts import Observation
 
 
@@ -20,11 +20,17 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
     """Why the test fails on what the agent did on the original call. Empty: it does not detect the problem."""
     if case.origin.call_id != call.call_id:
         raise ApprovalError(f"the test comes from call {case.origin.call_id}, not {call.call_id}")
-    if case.mode == "audio":
+    if case.mode in CLIP_MODES:
         line = next((e for e in call.events if e.seq == case.origin.event_seq), None)
         if not isinstance(line, TurnEvent) or line.speaker != "caller":
             raise ApprovalError(f"event {case.origin.event_seq} of call {call.call_id} is not a caller line")
-        return judge(case, Observation(heard=line.text))  # what was heard on the call: no recogniser, no cost
+        if case.mode == "audio":
+            return judge(case, Observation(heard=line.text))  # what was heard on the call: no recogniser, no cost
+        try:  # and what the agent did with it on the call
+            done = answer_to(call, case.origin.event_seq)
+        except DraftError as exc:
+            raise ApprovalError(str(exc)) from exc
+        return judge(case, Observation(heard=line.text, said=done.said, tool_calls=done.tool_calls))
     try:
         recorded = recorded_steps(call, case.origin.event_seq)
         if _which(case.already_done) != _which(recorded):  # the step judged is the one after these
@@ -53,14 +59,14 @@ def approve(call: CallRecord, case: TestCase, by: str, at: datetime, *, listened
         raise ApprovalError("the test passes on the original call, so it does not detect the problem")
     if not by.strip():
         raise ApprovalError("an approval needs the approver's name")
-    if case.mode == "audio" and not listened:
+    if case.mode in CLIP_MODES and not listened:
         raise ApprovalError("listen to the clip first: only someone who heard it can say what the caller said")
     approval = Approval(by=by.strip(), at=at, content_hash=content_hash(case), listened=True if listened else None)
     return case.model_copy(update={"approval": approval})
 
 
 def is_approved(case: TestCase) -> bool:
-    """The approval is not part of the test's hash, so an audio test's says again that someone listened to the clip."""
+    """The approval is not part of the test's hash, so one of a test with a clip says again that someone listened."""
     if case.approval is None or case.approval.content_hash != content_hash(case):
         return False
-    return case.mode != "audio" or case.approval.listened is True
+    return case.mode not in CLIP_MODES or case.approval.listened is True

@@ -10,6 +10,7 @@ from voiceregress.evaluation.numbers import said_numbers
 from voiceregress.evaluation.phrases import found
 from voiceregress.evaluation.rules import argument_numbers, as_number, never_said, unsaid
 from voiceregress.schema.cases import (
+    HEARING,
     INVALID_JSON,
     ArgumentSaidCheck,
     Expectation,
@@ -31,16 +32,29 @@ def judge(case: TestCase, seen: Observation) -> list[str]:
     """Why the response fails; empty when it passes."""
     if case.mode == "audio":
         return _hearing(case, seen.heard)
+    if case.mode == "audio_then_agent":  # each part on its own input; neither stands in for the other (ADR-11)
+        hearing = _hearing(case, seen.heard)
+        if not seen.heard.strip():
+            return hearing  # the agent had nothing to answer
+        decision = [f"after hearing {seen.heard!r}: {reason}" for reason in _decision(case, seen)]
+        return hearing + decision
+    return _decision(case, seen)
+
+
+def _decision(case: TestCase, seen: Observation) -> list[str]:
+    """The agent's step, judged against what the caller really said: in an audio_then_agent test, its caller line is
+    what the person who listened wrote, and the agent was given what the recogniser heard."""
     if not seen.said.strip() and not seen.tool_calls:
         return ["the agent said nothing and called no tool"]
     steps = replay_steps(case)
     caller = [s.text for s in steps if isinstance(s, Turn) and s.speaker == "caller"]
     told = [s.content if isinstance(s, ToolResult) else s.text for s in steps if isinstance(s, ToolResult | Note)]
-    return [reason for expected in case.expect for reason in _judge(expected, seen, caller, told)]
+    checks = [expected for expected in case.expect if case.mode == "transcript" or expected.check not in HEARING]
+    return [reason for expected in checks for reason in _judge(expected, seen, caller, told)]
 
 
 def _hearing(case: TestCase, heard: str) -> list[str]:
-    """Audio tests judge what the recogniser heard, nothing the agent did (ADR-08)."""
+    """What the recogniser heard; nothing the agent did (ADR-08)."""
     if not heard.strip():
         return ["the recogniser heard nothing"]
     reasons = []

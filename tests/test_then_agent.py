@@ -1,0 +1,246 @@
+"""Milestone 24: an audio_then_agent test plays the clip into the recogniser, gives what it heard to the agent as the
+caller's line, and judges the agent's step against what the caller really said (ADR-11)."""
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from voiceregress.evaluation.checks import judge
+from voiceregress.regression.approval import ApprovalError, approve, is_approved, verify
+from voiceregress.regression.chain import ThenAgentDriver
+from voiceregress.regression.run import run_case
+from voiceregress.schema.base import parse
+from voiceregress.schema.calls import CallRecord
+from voiceregress.schema.cases import TestCase, ToolCall, Turn
+from voiceregress.schema.contracts import Observation
+
+NOW = datetime(2026, 12, 30, 10, tzinfo=UTC)
+CLIP = {"file": "clips/a.wav", "sha256": "ab" * 32, "sample_rate": 16000, "from_ms": 900, "to_ms": 990}
+PRICE = {"check": "argument_said", "tool": "confirm", "argument": "total"}
+
+
+def then_case(*checks: dict[str, Any], said: str = "It's 1,450 rupees.", event_seq: int = 5) -> TestCase:
+    return parse(
+        TestCase,
+        {
+            "schema_version": 1,
+            "test_id": "then",
+            "mode": "audio_then_agent",
+            "origin": {"call_id": "call-1", "rule": "argument_said", "event_seq": event_seq},
+            "started_at": "2026-12-18T15:44:24+05:00",
+            "agent_inputs": {"goal": "dinner"},
+            "history": [{"type": "turn", "speaker": "agent", "text": "What is the total?"}],
+            "clip": CLIP,
+            "caller_lines": [said],
+            "expect": list(checks) or [PRICE],
+        },
+    )
+
+
+def confirms(total: int) -> tuple[ToolCall, ...]:
+    return (ToolCall(id="c1", name="confirm", arguments={"total": total}),)
+
+
+# Judging
+
+
+def test_a_mishearing_the_agent_acts_on_fails_and_says_what_was_heard():
+    seen = Observation(heard="It's 1,750 rupees.", tool_calls=confirms(1750))
+    assert judge(then_case(), seen) == [
+        'after hearing "It\'s 1,750 rupees.": confirm was called with total = 1750, which the caller had not said'
+    ]
+
+
+def test_the_agent_is_judged_against_what_the_caller_said_not_what_was_heard():
+    """Judged against what was heard, the agent's 1750 would pass: it is what it was told."""
+    assert judge(then_case(), Observation(heard="It's 1,450 rupees.", tool_calls=confirms(1450))) == []
+    assert judge(then_case(), Observation(heard="It's 1,750 rupees.", tool_calls=confirms(1750)))
+
+
+def test_an_agent_that_asks_again_passes():
+    assert judge(then_case(), Observation(heard="It's 1,750 rupees.", said="Sorry, how much was it?")) == []
+
+
+def test_hearing_checks_are_judged_on_what_was_heard_and_the_agent_on_its_step():
+    case = then_case({"check": "heard_number", "number": 1450}, PRICE)
+    assert judge(case, Observation(heard="It's 1,750 rupees.", said="Sorry, how much?")) == [
+        'heard "It\'s 1,750 rupees.", which does not hold the number 1450'
+    ]
+    assert len(judge(case, Observation(heard="It's 1,750 rupees.", tool_calls=confirms(1750)))) == 2
+
+
+def test_hearing_nothing_fails_and_the_agent_is_not_judged():
+    assert judge(then_case(), Observation(heard=" ")) == ["the recogniser heard nothing"]
+
+
+def test_an_agent_that_did_nothing_fails():
+    assert judge(then_case(), Observation(heard="It's 1,450 rupees.")) == [
+        'after hearing "It\'s 1,450 rupees.": the agent said nothing and called no tool'
+    ]
+
+
+def test_a_number_said_in_the_history_still_counts():
+    case = then_case().model_copy(update={"history": [Turn(speaker="caller", text="It was 1,750 last time.")]})
+    assert judge(case, Observation(heard="It's 1,750 rupees.", tool_calls=confirms(1750))) == []
+
+
+# The driver
+
+
+class Listen:
+    mode = "audio"
+
+    def __init__(self, seen: Observation, blockers: tuple[str, ...] = ()):
+        self.seen, self._blockers, self.cases, self.targets = seen, list(blockers), [], []
+
+    def blockers(self, case, target):
+        self.cases.append(case)
+        self.targets.append(target)
+        return self._blockers
+
+    async def run(self, case, target):
+        self.cases.append(case)
+        self.targets.append(target)
+        return self.seen
+
+
+class Answer(Listen):
+    mode = "transcript"
+
+
+def recogniser(inputs, started_at):
+    return "stt"
+
+
+def agent(inputs, started_at):
+    return "agent"
+
+
+def test_the_driver_has_its_own_mode():
+    assert ThenAgentDriver(Listen(Observation()), recogniser, Answer(Observation())).mode == "audio_then_agent"
+
+
+async def test_what_was_heard_is_the_agents_caller_line():
+    listen = Listen(Observation(heard="It's 1,750 rupees.", model="stt-1"))
+    answer = Answer(Observation(said="Confirmed.", tool_calls=confirms(1750), model="llm-1"))
+    case = then_case({"check": "heard_number", "number": 1450}, PRICE)
+    seen = await ThenAgentDriver(listen, recogniser, answer).run(case, agent)
+    assert seen == Observation(
+        heard="It's 1,750 rupees.", said="Confirmed.", tool_calls=confirms(1750), model="llm-1", error=None
+    )
+    heard, told = listen.cases[0], answer.cases[0]
+    assert (heard.mode, heard.clip, heard.caller_lines) == ("audio", case.clip, case.caller_lines)
+    assert [c.check for c in heard.expect] == ["heard_number"]
+    assert (told.mode, told.clip, told.caller_lines) == ("transcript", None, ["It's 1,750 rupees."])
+    assert (told.history, told.agent_inputs, told.started_at) == (case.history, case.agent_inputs, case.started_at)
+    assert [c.check for c in told.expect] == ["argument_said"]
+    assert (listen.targets, answer.targets) == ([recogniser], [agent])
+
+
+async def test_a_recogniser_that_cannot_run_stops_there():
+    answer = Answer(Observation(said="x"))
+    driver = ThenAgentDriver(Listen(Observation(error="503", model="stt-1")), recogniser, answer)
+    seen = await driver.run(then_case(), agent)
+    assert seen.error == "the recogniser: 503"
+    assert answer.cases == []
+
+
+async def test_an_agent_that_cannot_run_keeps_what_was_heard():
+    driver = ThenAgentDriver(Listen(Observation(heard="It's")), recogniser, Answer(Observation(error="timeout")))
+    seen = await driver.run(then_case(), agent)
+    assert (seen.heard, seen.error) == ("It's", "the agent: timeout")
+
+
+async def test_hearing_nothing_does_not_run_the_agent():
+    answer = Answer(Observation(said="x"))
+    seen = await ThenAgentDriver(Listen(Observation(heard="  ")), recogniser, answer).run(then_case(), agent)
+    assert (seen.error, seen.said, answer.cases) == (None, "", [])
+    assert judge(then_case(), seen) == ["the recogniser heard nothing"]
+
+
+def test_both_sides_are_checked_before_anything_runs():
+    listen, answer = Listen(Observation(), ("there is no clip a.wav",)), Answer(Observation(), ("no tool confirm",))
+    driver = ThenAgentDriver(listen, recogniser, answer)
+    assert driver.blockers(then_case(), agent) == ["there is no clip a.wav", "no tool confirm"]
+    assert (listen.cases[0].mode, answer.cases[0].mode) == ("audio", "transcript")
+    assert (listen.targets, answer.targets) == ([recogniser], [agent])
+
+
+# Running and approval
+
+
+@pytest.fixture
+def call(call_data):
+    return parse(CallRecord, call_data)
+
+
+async def no_wait(_seconds):
+    return None
+
+
+class Slow:
+    def __init__(self, seen):
+        self.mode, self._seen, self.open, self.most = "audio_then_agent", seen, 0, 0
+
+    def blockers(self, case, target):
+        return []
+
+    async def run(self, case, target):
+        self.open += 1
+        self.most = max(self.most, self.open)
+        await asyncio.sleep(0.02)
+        self.open -= 1
+        return self._seen
+
+
+async def test_they_run_one_at_a_time(call):
+    approved = approve(call, then_case(), "Saif", NOW, listened=True)
+    driver = Slow(Observation(heard="It's 1,450 rupees.", tool_calls=confirms(1450)))
+    result = await run_case(approved, driver, target=None, repeat=3, interval=0.0, sleep=no_wait)
+    assert (driver.most, result.passed) == (1, 3)
+
+
+async def test_an_error_is_retried_and_a_wrong_answer_is_not(call):
+    approved = approve(call, then_case(), "Saif", NOW, listened=True)
+    wrong = Observation(heard="It's 1,750 rupees.", tool_calls=confirms(1750))
+
+    class Flaky(Slow):
+        def __init__(self, *seen):
+            super().__init__(None)
+            self.queue, self.runs = list(seen), 0
+
+        async def run(self, case, target):
+            self.runs += 1
+            return self.queue.pop(0)
+
+    driver = Flaky(Observation(error="the recogniser: 503"), wrong)
+    result = await run_case(approved, driver, target=None, retries=2, sleep=no_wait)
+    assert (driver.runs, result.passed, len(result.failures), result.errors) == (2, 0, 1, [])
+
+
+def test_verify_judges_the_line_as_heard_and_the_agents_reply_on_the_call(call):
+    """On the call, line 5 was heard as 1,750 and the agent confirmed 1750 (event 6)."""
+    assert verify(call, then_case()) == [
+        "after hearing 'It’s 1,750 rupees.': confirm was called with total = 1750, which the caller had not said"
+    ]
+    assert verify(call, then_case(said="It's 1,750 rupees.")) == []
+
+
+def test_verify_needs_the_line_the_agent_answered(call):
+    with pytest.raises(ApprovalError, match="not a caller line"):
+        verify(call, then_case(event_seq=6))
+    with pytest.raises(ApprovalError, match="went on"):
+        verify(call, then_case(event_seq=4))  # the caller said line 5 before the agent answered
+
+
+def test_approval_needs_someone_who_listened(call):
+    with pytest.raises(ApprovalError, match="listen"):
+        approve(call, then_case(), "Saif", NOW)
+    approved = approve(call, then_case(), "Saif", NOW, listened=True)
+    assert is_approved(approved)
+    unheard = approved.model_copy(update={"approval": approved.approval.model_copy(update={"listened": None})})
+    assert not is_approved(unheard)
+    result = asyncio.run(run_case(unheard, driver=None, target=None))
+    assert result.errors == ["not approved: the approval does not say the clip was listened to"]
