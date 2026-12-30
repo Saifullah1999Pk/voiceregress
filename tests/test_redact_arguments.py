@@ -300,7 +300,7 @@ def test_a_near_placeholder_replaces_no_ordinary_word(value):
     assert call.events[1].text == "The caller is unknown; I have not specified."
 
 
-@pytest.mark.parametrize("value", ["12 5", "Al", "Dr"])
+@pytest.mark.parametrize("value", ["12 5", "Dr", "Mr Dr"])
 def test_a_value_with_no_name_in_it_is_left(value):
     call, _, _ = imported(
         {3: {"arguments": {"customer_name": value}}, 2: {"text": "Table 12, 5 people, al fresco, dr."}}
@@ -345,3 +345,40 @@ def test_a_names_placeholder_word_is_not_replaced_alone():
 def test_a_word_is_not_matched_before_the_mark_that_completes_its_last_letter():
     call, _, _ = imported({3: {"arguments": {"customer_name": "राह शर्मा"}}, 2: {"text": "राहुल"}})
     assert call.events[1].text == "राहुल"
+
+
+# Third check of Milestone 30.
+@pytest.mark.parametrize("value", ["Le", "Na", "Van", "Al", "Du"])
+def test_a_one_word_surname_that_is_also_a_particle_is_replaced(value):
+    call, _, _ = imported({3: {"arguments": {"last_name": value}}, 2: {"text": f"I am {value}."}})
+    assert call.events[1].text == "I am [name-A]." and call.events[2].arguments["last_name"] == "[name-A]"
+
+
+@pytest.mark.parametrize(
+    ("said", "options"),
+    [
+        ("House 12, Street 5, Islamabad 0300 1234567 2 pizzas", {"region": "PK"}),
+        ("Flat 3, Gulberg, 0300 1234567 0301 7654321", {}),
+    ],
+)
+def test_a_phone_the_call_labels_otherwise_than_the_value_still_takes_the_value(said, options):
+    value = said.rsplit(" 2 pizzas", 1)[0] if "pizzas" in said else "Flat 3, Gulberg, 0300 1234567"
+    call, _, text = imported({3: {"arguments": {"address": value}}, 2: {"text": said}}, **options)
+    assert "Islamabad" not in text and "Gulberg" not in text, call.events[1].text
+
+
+def test_a_value_a_pattern_took_whole_keeps_the_patterns_label():
+    call, _, _ = imported(
+        {3: {"arguments": {"address": "Gulberg"}}, 2: {"text": "Gulberg and Model Town."}},
+        patterns={"location": ["gulberg|model town"]},
+    )
+    assert call.events[1].text == "[location-A] and [location-B]."
+
+
+def test_an_accent_written_as_its_own_mark_still_matches():
+    import unicodedata
+
+    call, _, _ = imported(
+        {3: {"arguments": {"customer_name": "José"}}, 2: {"text": unicodedata.normalize("NFD", "José here")}}
+    )
+    assert call.events[1].text == "[name-A] here"

@@ -342,13 +342,15 @@ passed to a tool or one heard differently from what the tool got ("Sarah" for "S
 caught; nor are a name spelled out ("S-A-R-A"), an email said aloud ("sara at example dot com"), a name written
 without its accents ("Jose" for "José"), or a name only a tool's result or the agent's instructions hold. A word of a
 name that is also a common word ("Will", "May") is replaced wherever it stands, and so is anything a person's argument
-was given that is not a person. A pattern of yours that took part of a name by the words around it ("(?<=my name is
-)sara") can leave that person two labels. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its
-type would change what a test compares. Without a `region`, two phone numbers right next to each other can leave the
-end of the second in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen
-at all ("415 555 0132"). With one, a number the patterns miss, grouped oddly and with other digits next to it
-("table 12 4155 55 0132"), is still left. With or without one, a short number right after a phone number can go with it ("0300 0000001
-150 rupees" gives "[phone-A] rupees"); a clock time or an ISO date after it, set apart by a space or ". ", stays
+was given that is not a person. A pattern of yours that takes part of a value by the words around it ("(?<=my name is
+)sara") can leave a person two labels, or the rest of an address in the text. A value of only titles ("Dr") is left; one
+of a particle that is also a name ("Le", "Van") is replaced, but such a word of a longer name is never replaced alone.
+Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change what a test
+compares. Without a `region`, two phone numbers right next to each other can leave the end of the second in the text
+("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen at all ("415 555 0132"). With
+one, a number the patterns miss, grouped oddly and with other digits next to it ("table 12 4155 55 0132"), is still
+left. With or without one, a short number right after a phone number can go with it ("0300 0000001 150 rupees" gives
+"[phone-A] rupees"); a clock time or an ISO date after it, set apart by a space or ". ", stays
 ("[phone-A] 22:00") when the digits before it are a whole number: a valid one of the region, or without a region at
 least ten digits. Digits inside a UUID (`729e9f94-099b-4703-8ca7-7bc37f49b098`) are kept, and a number written
 right after one is still replaced. A list of times or prices, or a string of ten spoken digits,

@@ -387,16 +387,20 @@ _IN_WORD = rf"[\w{_MARKS}]"
 _BETWEEN = rf"(?:[^\w{_MARKS}]|_)"  # what may stand between a value's words, written another way
 # Values that say no name was given, and words of such values: they would replace ordinary words everywhere.
 _PLACEHOLDERS = {
-    "unknown", "n a", "na", "none", "null", "nil", "not given", "not provided", "not available", "not specified",
+    "unknown", "n a", "none", "null", "not given", "not provided", "not available", "not specified",
     "anonymous", "guest", "customer", "caller", "user", "test", "tbd", "name", "customer name", "full name",
     "first name", "last name", "no name",
 }  # fmt: skip
 _PLACEHOLDER_WORDS = {word for value in _PLACEHOLDERS for word in value.split()}
-# Titles and particles of a name: replaced with the whole name, never alone.
+# Titles: a value of nothing else names no one.
+_TITLES = {"mr", "mrs", "ms", "miss", "dr", "sir", "madam", "prof", "jr", "sr"}
+# Particles, which are also surnames and first names ("Le", "Van", "Al"): a value of one is replaced, but never alone
+# as a word of a longer name, as no title is.
 _NAME_PARTICLES = {
-    "mr", "mrs", "ms", "miss", "dr", "sir", "madam", "prof", "jr", "sr", "de", "del", "della", "la", "le", "van",
-    "von", "der", "den", "bin", "bint", "binti", "al", "el", "ul", "da", "di", "du", "dos", "das", "the", "and", "of",
+    "de", "del", "della", "la", "le", "van", "von", "der", "den", "bin", "bint", "binti", "al", "el", "ul", "da", "di",
+    "du", "dos", "das", "the", "and", "of",
 }  # fmt: skip
+_NOT_ALONE = _TITLES | _NAME_PARTICLES
 
 
 def _words(text: str) -> list[str]:
@@ -418,7 +422,7 @@ def _no_name(text: str, kind: str) -> bool:
         return True
     if all(w in _PLACEHOLDER_WORDS for w in words):
         return True
-    return kind == "name" and all(w in _NAME_PARTICLES or w in _PLACEHOLDER_WORDS for w in words)
+    return kind == "name" and all(w in _TITLES or w in _PLACEHOLDER_WORDS for w in words)
 
 
 def _not_cutting_labels(text: str, pattern: re.Pattern[str], replace: Callable[[re.Match[str]], str]) -> str:
@@ -542,10 +546,17 @@ class _Labels:
         counted = self.count.copy()  # cleaning the values here replaces nothing in the call
         for kind, value in captured:
             key = value.casefold()
-            for form in dict.fromkeys([value, self._others_out(value)]):
+            cleaned = self._others_out(value)
+            forms = [value, *(unicodedata.normalize(f, value) for f in ("NFC", "NFD"))]
+            if cleaned != value and any(any(ch.isalpha() for ch in w) for w in _words(_A_LABEL.sub(" ", cleaned))):
+                forms.append(cleaned)  # a value a pattern took wholly keeps that pattern's label
+            for form in dict.fromkeys(forms):
                 pieces = re.split(f"({_A_LABEL.pattern})", form)
+                # a label in the value stands for any label of its kind: the call may say the number otherwise
                 parts = [
-                    re.escape(p) if _A_LABEL.fullmatch(p) else f"{_BETWEEN}+".join(map(re.escape, _words(p)))
+                    rf"\[{re.escape(p[1:].rsplit('-', 1)[0])}-[A-Z]+\]"
+                    if _A_LABEL.fullmatch(p)
+                    else f"{_BETWEEN}+".join(map(re.escape, _words(p)))
                     for p in pieces
                 ]
                 body = f"{_BETWEEN}*".join(part for part in parts if part)
@@ -556,7 +567,7 @@ class _Labels:
                     w
                     for w in _words(value)
                     if sum(ch.isalpha() for ch in w) >= 2
-                    and w.casefold() not in _NAME_PARTICLES
+                    and w.casefold() not in _NOT_ALONE
                     and w.casefold() not in _PLACEHOLDER_WORDS
                 ]
                 words += [(len(w), kind, key, re.escape(w)) for w in alone]

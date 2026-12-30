@@ -31,7 +31,7 @@ arguments and its result. The caller's first name said alone ("Thanks, Sara") is
   tool may use for a thing), `address: [address, street_address, home_address]`, `email: [email, email_address]`.
   Kinds follow the rules of `patterns` kinds; `phone`, or one argument under two kinds, is refused.
 - **FR-002** (as amended by the reviews): Import first collects, from every tool call's arguments at any depth, each
-  string value of a named argument (trimmed, at least 2 characters, with a letter, not a placeholder). Each value is
+  string value of a named argument (trimmed, at least 2 characters, with a letter, not a placeholder, and for a name not only titles). Each value is
   then replaced wherever it stands as whole words in any text the call's redaction reads (case ignored, and whatever
   stands between its words), as written and as the patterns and phone numbers leave it, with one label per value. For
   kind `name`, each word of the value (at least 2 letters, not a title, particle or placeholder word) is replaced too,
@@ -70,3 +70,10 @@ matches as the patterns and phones leave it, labels and all. Near placeholders (
 letter or only particles, and a name's placeholder words alone are left; a project kind cannot take one of the usual
 argument names while they are on; the marks that complete a letter (Indic vowel signs) belong to its word. Accepted
 and in the README: a pattern that took part of a name by the words around it can leave that person two labels.
+
+Third check: 0 critical, 2 important, 5 minor. Fixed: a one-word surname that is also a particle ("Le", "Van", "Al")
+is replaced as a value again, only titles make a value no name, and "na" and "nil" are no placeholders; a label in a
+value's cleaned form stands for any label of its kind (the call may say a number otherwise, with digits after it or
+next to another), and a value a pattern took wholly keeps that pattern's label; composed and decomposed accents both
+match. Accepted and in the README: a pattern that takes part of a value by the words around it can leave the rest of
+an address in the text; label letters follow the order of the captured values.
