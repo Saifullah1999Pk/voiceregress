@@ -6,4 +6,4 @@
 - [x] T002 `store/redact.py`: `Redaction.arguments`, the collection, the replacement.
 - [x] T003 Mutation checks.
 - [x] T004 README, `specs/README.md` row.
-- [ ] T005 Independent review; fixes.
+- [x] T005 Independent review; fixes.

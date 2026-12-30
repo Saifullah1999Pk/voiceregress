@@ -25,10 +25,11 @@ arguments and its result. The caller's first name said alone ("Thanks, Sara") is
 
 ## Requirements
 
-- **FR-001**: `redact.arguments` maps a kind of personal data to the tool-argument names that hold it. Unset, it is
+- **FR-001** (as amended by the review): `redact.arguments` maps a kind of personal data to the tool-argument names
+  that hold it, added to the usual ones (`default_arguments: false` leaves them out). The usual ones are
   `name: [customer_name, caller_name, full_name, first_name, last_name, contact_name]` (not a bare `name`, which a
-  tool may use for a thing), `address: [address, street_address, home_address]`, `email: [email, email_address]`;
-  `{}` turns it off. Kinds follow the rules of `patterns` kinds.
+  tool may use for a thing), `address: [address, street_address, home_address]`, `email: [email, email_address]`.
+  Kinds follow the rules of `patterns` kinds; `phone`, or one argument under two kinds, is refused.
 - **FR-002**: Import first collects, from every tool call's arguments at any depth, each string value of a named
   argument (trimmed, at least 2 characters). Each value is then replaced wherever it stands as whole words in any text
   the call's redaction reads (case and spacing ignored), with one label per value, the same label for every writing.
@@ -50,3 +51,13 @@ arguments and its result. The caller's first name said alone ("Thanks, Sara") is
   for "Sara"), stays. A word of a name that is also a common word ("Will", "May") is replaced wherever it stands:
   a doubt is replaced, as with phone numbers.
 - A call imported before keeps its text; import it again to redact it.
+
+## Review
+
+0 critical, 5 important, 12 minor. Fixed: the values are replaced last, after the patterns and phone numbers, and
+never inside a label (a name took the spoken "oh" of a phone number, and name words nested inside labels); a value
+that says no name was given is left, and a name's titles and particles are not replaced alone; punctuation between a
+value's words may differ; a project's argument names add to the usual ones (`default_arguments: false` leaves those
+out), so naming one no longer drops the rest; a kind `phone`, or one argument under two kinds, is refused. Documented
+in the README: names spelled out, emails said aloud, accents, names only in results or instructions, and a person's
+argument given something else.

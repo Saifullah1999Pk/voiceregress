@@ -87,9 +87,9 @@ def test_numbers_and_the_calls_structure_stay():
     assert call.events[2].name == "sara" and call.events[2].arguments["minutes"] == 45
 
 
-def test_it_can_be_turned_off():
+def test_naming_no_arguments_of_ones_own_keeps_the_usual_ones():
     call, counts, _ = imported(arguments={})
-    assert call.events[2].arguments["customer_name"] == "Sara Malik" and "name" not in counts
+    assert call.events[2].arguments["customer_name"] == "[name-A]" and counts["name"]
 
 
 def test_a_project_names_its_own_arguments_and_kinds():
@@ -116,7 +116,7 @@ def test_a_value_with_regex_characters_is_taken_as_written():
     call, _, _ = imported(
         {3: {"arguments": {"customer_name": "J. (Jo) Smith?"}}, 2: {"text": "J. (Jo) Smith? Yes. Jo"}}
     )
-    assert call.events[1].text == "[name-A] Yes. [name-A]"
+    assert call.events[1].text == "[name-A]? Yes. [name-A]"
 
 
 @pytest.mark.parametrize("value", ["", " ", "J", "[name-A]"])
@@ -165,3 +165,90 @@ def test_a_test_drafted_from_the_call_shows_the_model_the_label_it_must_pass_on(
     case = draft(call, Finding(rule="x", event_seq=3, message="m", evidence=(), expectation=wanted))
     assert case.caller_lines == ["It's [name-A], [address-A]. Email [email-A]."]
     assert verify(call, case)  # the call fails it: it booked [name-A]
+
+
+# Review of Milestone 30.
+def test_a_name_never_takes_part_of_a_phone_number():
+    """'Oh' is a spoken 0: the phone number goes whole first, then the name."""
+    call, counts, text = imported(
+        {
+            3: {"arguments": {"customer_name": "Sandra Oh"}},
+            2: {"text": "Sandra Oh, four one five, five five five, oh one three two."},
+        },
+        region="US",
+    )
+    assert "one three two" not in text and counts["phone"] >= 1
+    assert call.events[1].text.startswith("[name-A]")
+
+
+def test_a_pattern_of_the_project_sees_the_text_as_said():
+    call, _, _ = imported(
+        {3: {"arguments": {"customer_name": "Sara Malik"}}, 2: {"text": "my name is Sara Malick"}},
+        patterns={"person": ["(?<=my name is )[a-z]+ [a-z]+"]},
+    )
+    assert call.events[1].text == "my name is [person-A]"
+
+
+@pytest.mark.parametrize("value", ["Customer Name", "Name", "phone"])
+def test_nothing_is_replaced_inside_a_label_and_twice_changes_nothing(value):
+    once, _, text = imported(
+        {3: {"arguments": {"customer_name": value, "first_name": "Sara"}}, 2: {"text": "I am Sara, 0300 1234567."}}
+    )
+    assert "[[" not in text and "-A]-" not in text
+    again, counts = redact(once, Redaction())
+    assert again == once and not counts
+
+
+@pytest.mark.parametrize("placeholder", ["not given", "Unknown", "N/A", "guest", "Customer"])
+def test_a_placeholder_value_is_no_name(placeholder):
+    call, counts, _ = imported(
+        {
+            3: {"arguments": {"customer_name": placeholder}},
+            2: {"text": "No, not given, unknown, n/a: a guest customer."},
+        }
+    )
+    assert call.events[1].text == "No, not given, unknown, n/a: a guest customer." and "name" not in counts
+
+
+def test_titles_and_particles_of_a_name_are_not_replaced_alone():
+    call, _, _ = imported(
+        {
+            3: {"arguments": {"full_name": "Dr Maria de la Cruz"}},
+            2: {"text": "Dr Maria de la Cruz. Cruz. Ask the dr de la casa."},
+        }
+    )
+    assert call.events[1].text == "[name-A]. [name-A]. Ask the dr de la casa."
+
+
+def test_punctuation_between_a_values_words_may_differ():
+    call, _, _ = imported(
+        {
+            3: {"arguments": {"address": "12 Baker Street, London", "email": "sara@example.com"}},
+            2: {"text": "12 Baker Street London; email sara at example.com? Sara@Example.com."},
+        }
+    )
+    assert call.events[1].text == "[address-A]; email sara at example.com? [email-A]."
+
+
+def test_a_projects_own_argument_names_add_to_the_usual_ones():
+    args = {"guest": "Sara Malik", "customer_name": "Ali Khan", "email": "sara@example.com"}
+    call, _, _ = imported(
+        {3: {"arguments": args}, 2: {"text": "Sara, Ali, sara@example.com"}}, arguments={"name": ["guest"]}
+    )
+    assert call.events[1].text == "[name-A], [name-B], [email-A]"
+
+
+def test_the_usual_names_can_be_turned_off():
+    call, counts, _ = imported(default_arguments=False)
+    assert call.events[2].arguments["customer_name"] == "Sara Malik" and "name" not in counts
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [({"phone": ["mobile"]}, "phone"), ({"name": ["guest"], "account": ["guest"]}, "guest")],
+)
+def test_a_kind_that_cannot_work_is_refused(arguments, message):
+    from voiceregress.schema.base import SchemaError
+
+    with pytest.raises(SchemaError, match=message):
+        parse(Redaction, {"arguments": arguments})

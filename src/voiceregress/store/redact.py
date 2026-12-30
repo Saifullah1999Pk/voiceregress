@@ -23,7 +23,7 @@ from collections.abc import Callable
 from typing import Annotated, Any, Protocol
 
 import phonenumbers
-from pydantic import AfterValidator, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field, model_validator
 
 from voiceregress.schema.base import Model, Pattern, parse
 from voiceregress.schema.calls import CallRecord, ToolCallEvent
@@ -328,8 +328,27 @@ class Redaction(Model):
     region: Annotated[str, AfterValidator(_region)] | None = None
     patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[Pattern]] = {}
     # The tool arguments that hold personal data, by kind: their values are replaced wherever they are (Milestone 30).
-    # Unset: the usual names; {} turns it off.
-    arguments: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[str]] | None = None
+    # A project's own add to the usual ones (ARGUMENTS), which default_arguments: false leaves out.
+    arguments: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[str]] = {}
+    default_arguments: bool = True
+
+    @model_validator(mode="after")
+    def _one_kind_each(self) -> Redaction:
+        if "phone" in self.arguments:
+            raise ValueError("arguments: phone is the phone numbers' kind; give these values another kind")
+        kinds: dict[str, str] = {}
+        for kind, names in self.arguments.items():
+            for name in names:
+                if kinds.setdefault(name.casefold(), kind) != kind:
+                    raise ValueError(f"arguments: {name!r} is under two kinds, {kinds[name.casefold()]} and {kind}")
+        return self
+
+    def all_arguments(self) -> dict[str, list[str]]:
+        """The usual argument names (unless left out) and the project's own."""
+        merged = {kind: list(names) for kind, names in ARGUMENTS.items()} if self.default_arguments else {}
+        for kind, names in self.arguments.items():
+            merged.setdefault(kind, []).extend(names)
+        return merged
 
 
 # Argument names that hold a person's data in most agents. Not a bare "name": a tool may name a thing with it.
@@ -339,7 +358,27 @@ ARGUMENTS = {
     "email": ["email", "email_address"],
 }
 _A_LABEL = re.compile(r"\[[a-z][a-z_-]*-[A-Z]+\]")
+_TOKEN = re.compile(r"[^\W_]+")  # a value's words and figures; what stands between them may be written otherwise
 _NAME_WORD = re.compile(r"[^\W\d_]{2,}")
+# Values that say no name was given: they would replace ordinary words everywhere.
+_PLACEHOLDERS = {
+    "unknown", "n/a", "na", "none", "null", "nil", "not given", "not provided", "not available", "anonymous", "guest",
+    "customer", "caller", "user", "test", "tbd", "name", "customer name", "full name", "first name", "last name",
+}  # fmt: skip
+# Titles and particles of a name: replaced with the whole name, never alone.
+_NAME_PARTICLES = {
+    "mr", "mrs", "ms", "miss", "dr", "sir", "madam", "prof", "jr", "sr", "de", "del", "della", "la", "le", "van",
+    "von", "der", "den", "bin", "bint", "binti", "al", "el", "ul", "da", "di", "du", "dos", "das", "the", "and", "of",
+}  # fmt: skip
+
+
+def _outside_labels(text: str, pattern: re.Pattern[str], replace: Callable[[re.Match[str]], str]) -> str:
+    """``pattern`` replaced in ``text`` but inside the labels already there."""
+    out, at = [], 0
+    for label in _A_LABEL.finditer(text):
+        out += [pattern.sub(replace, text[at : label.start()]), label[0]]
+        at = label.end()
+    return "".join([*out, pattern.sub(replace, text[at:])])
 
 
 def _always(key: str) -> Callable[[str], str]:
@@ -358,7 +397,13 @@ def _captured(call: CallRecord, arguments: dict[str, list[str]]) -> list[tuple[s
                 kind = names.get(str(key).casefold())
                 if kind is not None and isinstance(inner, str):
                     text = " ".join(inner.split())
-                    if len(text) >= 2 and not _A_LABEL.fullmatch(text) and (kind, text) not in found:
+                    placeholder = text.casefold().strip(" .") in _PLACEHOLDERS
+                    if (
+                        len(text) >= 2
+                        and not placeholder
+                        and not _A_LABEL.fullmatch(text)
+                        and (kind, text) not in found
+                    ):
                         found.append((kind, text))
                 walk(inner)
         elif isinstance(value, list):
@@ -437,14 +482,17 @@ class _Labels:
         return lambda match: self._label(kind, key(match[0]))
 
     def capture(self, captured: list[tuple[str, str]]) -> None:
-        """Values the agent gave its tools: each replaced as whole words, the longest first; a name's words too, each
-        with the name's label (the first name's, for a word two names share)."""
+        """Values the agent gave its tools: each replaced as whole words, whatever stands between them, the longest
+        first; a name's words too (not its titles or particles), each with the name's label (the first name's, for a
+        word two names share)."""
         wholes, words = [], []
         for kind, value in captured:
             key = value.casefold()
-            wholes.append((len(value), kind, key, r"\s+".join(map(re.escape, value.split()))))
+            if tokens := _TOKEN.findall(value):
+                wholes.append((len(value), kind, key, r"[\W_]+".join(map(re.escape, tokens))))
             if kind == "name":
-                words += [(len(w), kind, key, re.escape(w)) for w in _NAME_WORD.findall(value)]
+                alone = [w for w in _NAME_WORD.findall(value) if w.casefold() not in _NAME_PARTICLES]
+                words += [(len(w), kind, key, re.escape(w)) for w in alone]
         for _, kind, key, pattern in sorted(wholes, key=lambda w: -w[0]) + sorted(words, key=lambda w: -w[0]):
             self._captured.append((kind, key, re.compile(rf"(?<!\w){pattern}(?!\w)", re.IGNORECASE)))
 
@@ -454,12 +502,14 @@ class _Labels:
         if isinstance(value, list):
             return [self.clean(v) for v in value]
         if isinstance(value, str):
-            if not key:  # an argument's name is the tool's, not the caller's
-                for kind, said, pattern in self._captured:
-                    value = pattern.sub(self._replacer(kind, _always(said)), value)
             for kind, pattern in self._patterns:
                 value = pattern.sub(self._replacer(kind, lambda t: " ".join(t.casefold().split())), value)
-            return self._phones_out(value) if self._phones else value
+            if self._phones:
+                value = self._phones_out(value)
+            if not key:  # last, so a name never takes part of a number or a pattern's text; an argument's name stays
+                for kind, said, pattern in self._captured:
+                    value = _outside_labels(value, pattern, self._replacer(kind, _always(said)))
+            return value
         return value  # a number stays a number: as a label it would change what a test compares
 
     def _phones_out(self, text: str) -> str:
@@ -651,7 +701,7 @@ def redact(call: CallRecord, settings: Redaction | None = None) -> tuple[CallRec
     """The call without them, and how often each kind was replaced. The audio is not touched."""
     settings = settings or Redaction()
     labels = _Labels(settings)
-    labels.capture(_captured(call, ARGUMENTS if settings.arguments is None else settings.arguments))
+    labels.capture(_captured(call, settings.all_arguments()))
     data = call.model_dump(mode="json", exclude_unset=True)
     for key, value in data.items():
         if key == "events":

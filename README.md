@@ -290,15 +290,17 @@ The same text always gets the same label. Write rules so that they match the lab
 
 What the agent passed to its tools under a person's argument names is replaced wherever it stands in the call: in the
 caller's and the agent's lines, the arguments and the results. With `book(customer_name="Sara Malik", ...)`, "Sara
-Malik", "sara malik" and, for a name, "Sara" or "Malik" alone all become `[name-A]` (not inside a longer word). By
-default these are `customer_name`, `caller_name`, `full_name`, `first_name`, `last_name` and `contact_name` (kind
-`name`), `address`, `street_address` and `home_address` (`address`), and `email` and `email_address` (`email`), at any
-depth of the arguments. Name your own instead; `arguments: {}` turns it off:
+Malik", "sara malik" and, for a name, "Sara" or "Malik" alone all become `[name-A]` (not inside a longer word, and not
+a title or particle such as "Dr" or "de" alone). Punctuation between a value's words may differ ("12 Baker Street,
+London" and "12 Baker Street London"). The usual argument names are `customer_name`, `caller_name`, `full_name`,
+`first_name`, `last_name` and `contact_name` (kind `name`), `address`, `street_address` and `home_address`
+(`address`), and `email` and `email_address` (`email`), at any depth of the arguments; a value that says none was
+given ("unknown", "guest", "n/a") is left. Add your own; `default_arguments: false` leaves the usual ones out:
 
 ```yaml
 redact:
   arguments:
-    name: [customer_name, guest]
+    name: [guest]                # a name's words alone are replaced too, in kind name only
     account: [account_holder]
 ```
 
@@ -337,11 +339,14 @@ your agent's code.
 
 It is a net with holes. A number split over two lines, an address the recogniser misheard, a name the agent never
 passed to a tool or one heard differently from what the tool got ("Sarah" for "Sara"), and the audio itself are not
-caught; a word of a name that is also a common word ("Will", "May") is replaced wherever it stands. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change
-what a test compares. Without a `region`, two phone numbers right next to each other can leave the end of the second
-in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen at all ("415 555
-0132"). With one, a number the patterns miss, grouped oddly and with other digits next to it ("table 12 4155 55
-0132"), is still left. With or without one, a short number right after a phone number can go with it ("0300 0000001
+caught; nor are a name spelled out ("S-A-R-A"), an email said aloud ("sara at example dot com"), a name written
+without its accents ("Jose" for "José"), or a name only a tool's result or the agent's instructions hold. A word of a
+name that is also a common word ("Will", "May") is replaced wherever it stands, and so is anything a person's argument
+was given that is not a person. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its
+type would change what a test compares. Without a `region`, two phone numbers right next to each other can leave the
+end of the second in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen
+at all ("415 555 0132"). With one, a number the patterns miss, grouped oddly and with other digits next to it
+("table 12 4155 55 0132"), is still left. With or without one, a short number right after a phone number can go with it ("0300 0000001
 150 rupees" gives "[phone-A] rupees"); a clock time or an ISO date after it, set apart by a space or ". ", stays
 ("[phone-A] 22:00") when the digits before it are a whole number: a valid one of the region, or without a region at
 least ten digits. Digits inside a UUID (`729e9f94-099b-4703-8ca7-7bc37f49b098`) are kept, and a number written
