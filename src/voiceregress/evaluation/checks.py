@@ -36,12 +36,12 @@ def judge(case: TestCase, seen: Observation) -> list[str]:
         hearing = _hearing(case, seen.heard)
         if not seen.heard.strip():
             return hearing  # the agent had nothing to answer
-        decision = [f"after hearing {seen.heard!r}: {reason}" for reason in _decision(case, seen)]
+        decision = [f"after hearing {seen.heard!r}: {reason}" for reason in judge_decision(case, seen)]
         return hearing + decision
-    return _decision(case, seen)
+    return judge_decision(case, seen)
 
 
-def _decision(case: TestCase, seen: Observation) -> list[str]:
+def judge_decision(case: TestCase, seen: Observation) -> list[str]:
     """The agent's step, judged against what the caller really said: in an audio_then_agent test, its caller line is
     what the person who listened wrote, and the agent was given what the recogniser heard."""
     if not seen.said.strip() and not seen.tool_calls:

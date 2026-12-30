@@ -56,3 +56,21 @@ not run" ("mode: Input should be 'transcript' or 'audio'") and exited 2.
   agent's code before its answer, a line it never answered, and a tool's result after the line are refused; a test
   pins `verify` judging the agent's words; README notes that the mode needs the caller's audio.
 - Kept: the schema message now reads "an audio test" (was "a audio test"), a grammar fix no test pinned.
+
+## Re-review of the fixes
+
+0 critical, 1 important, 4 minor:
+- **Important: `asked_again` on the line as said made asking again a failure.** With the line corrected to "tikka",
+  an agent that asked again after hearing "pickup" broke `asked_again`, so the draft held `not_said` and a run
+  where the agent asked again failed. Now only `argument_said` rules see the line as said; the others see the call
+  as it went (`follow_findings`).
+- `verify` judges the agent's step on its own (`judge_decision`): a call that heard an empty line no longer made a
+  test useful through "the recogniser heard nothing".
+- A tool's result right after the line is refused as late, not as "did not answer"; a tool call before the line with
+  no result at all is refused too.
+- Known limit, kept: `argument_said` reports each number once per call, so if the agent had already used the number
+  unprompted before the line, the first step after it has no finding and `--then` refuses. Write that test's check
+  by hand.
+- Kept: the model shown is the recogniser's alone when the agent did not run (it gave nothing).
+
+42 mutations of the new code in all, each caught by a test.

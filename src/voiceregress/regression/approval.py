@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from voiceregress.evaluation.checks import judge
+from voiceregress.evaluation.checks import judge, judge_decision
 from voiceregress.regression.draft import DraftError, answer_to, recorded_response, recorded_steps
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.calls import CallRecord, TurnEvent
-from voiceregress.schema.cases import CLIP_MODES, HEARING, Approval, Step, TestCase, ToolCall, ToolResult, content_hash
+from voiceregress.schema.cases import CLIP_MODES, Approval, Step, TestCase, ToolCall, ToolResult, content_hash
 from voiceregress.schema.contracts import Observation
 
 
@@ -31,8 +31,7 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
         except DraftError as exc:
             raise ApprovalError(str(exc)) from exc
         seen = Observation(heard=line.text, said=done.said, tool_calls=done.tool_calls)
-        decision = [check for check in case.expect if check.check not in HEARING]
-        if not judge(case.model_copy(update={"expect": decision}), seen):
+        if not judge_decision(case, seen):
             return []  # only the hearing failed on the call: that is an audio test, not a decision's (ADR-08)
         return judge(case, seen)
     try:

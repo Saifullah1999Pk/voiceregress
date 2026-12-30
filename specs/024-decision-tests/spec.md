@@ -39,10 +39,11 @@ needs `--listened`.
 - **FR-003**: Heard nothing: a failure, the agent is not run. The recogniser's or the agent's error: could not run,
   naming which. Errors are retried, never a wrong answer. These tests run one at a time, as audio tests do.
 - **FR-004**: `run` reports them apart from transcript and audio tests, with their own count.
-- **FR-005**: `draft-audio ... --then` drafts one: the rules check the call with that line as the caller said it,
-  and the problems they find in the agent's first step after the line are its checks; the hearing checks are then
+- **FR-005**: `draft-audio ... --then` drafts one: `argument_said` rules check the call with that line as the caller
+  said it, the other rules the call as it went, and the problems they find in the agent's first step after the line
+  are its checks; the hearing checks are then
   optional. No such problem, a line the caller went on from before the agent answered, a note of the agent's code
-  before its answer, a line it never answered, or a tool's result that came after the line: refused, saying why.
+  before its answer, a line it never answered, or a tool call before the line without its result: refused, saying why.
   (Changed in review: `--then N` took a finding of the call as heard, where an agent that did what it misheard
   looks right.)
 - **FR-006**: `verify` judges the line as heard on the call and the agent's reply on the call, and finds the test

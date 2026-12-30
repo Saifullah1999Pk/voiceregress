@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from voiceregress.schema.calls import AudioRef, CallRecord, Event, NoteEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from voiceregress.schema.cases import (
+    ArgumentSaidCheck,
     AudioClip,
     Expectation,
     HeardCheck,
@@ -16,7 +19,7 @@ from voiceregress.schema.cases import (
     ToolResult,
     Turn,
 )
-from voiceregress.schema.contracts import Finding, Observation
+from voiceregress.schema.contracts import Finding, Observation, Rule
 
 
 class DraftError(ValueError):
@@ -149,6 +152,18 @@ def as_said(call: CallRecord, event_seq: int, said: str) -> CallRecord:
     return call.model_copy(update={"events": events})
 
 
+def follow_findings(call: CallRecord, event_seq: int, said: str, rules: Iterable[Rule]) -> list[Finding]:
+    """What ``draft-audio --then`` follows. A number the agent used is judged against the line as the caller said it:
+    on the call, an agent that did what it misheard looks right. Every other rule judges the call as it went: asking
+    again after a mishearing is what the agent should do, not a problem."""
+    corrected = as_said(call, event_seq, said)
+    found: list[Finding] = []
+    for rule in rules:
+        found += [f for f in rule.check(call) if not isinstance(f.expectation, ArgumentSaidCheck)]
+        found += [f for f in rule.check(corrected) if isinstance(f.expectation, ArgumentSaidCheck)]
+    return found
+
+
 def _first_step_after(call: CallRecord, event_seq: int, at: int) -> bool:
     """Whether this event is in the agent's first step after the caller line at ``at``."""
     try:
@@ -227,7 +242,6 @@ def draft_audio(
     if not said.strip():
         raise DraftError("say what the caller really said (--said), as you hear it in the clip")
     if then is not None:
-        answer_to(call, event_seq)  # the agent answered this line alone
         results = {e.call_id for e in call.events[:at] if isinstance(e, ToolResultEvent)}
         later = {e.call_id for e in call.events[at:] if isinstance(e, ToolResultEvent)}
         open_calls = [e for e in call.events[:at] if isinstance(e, ToolCallEvent) and e.id not in results]
@@ -235,6 +249,9 @@ def draft_audio(
             raise DraftError(
                 f"the result of {', '.join(late)} came after the caller had spoken; that cannot be replayed yet"
             )
+        if never := [e.name for e in open_calls]:  # the model would be replayed a call with no answer
+            raise DraftError(f"{', '.join(never)} has no result before this line; that cannot be replayed")
+        answer_to(call, event_seq)  # the agent answered this line alone
         mine = [f for f in then if _first_step_after(call, f.event_seq, at)]
         if not mine:
             raise DraftError(

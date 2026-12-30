@@ -251,10 +251,9 @@ def test_approval_needs_someone_who_listened(call):
 
 
 def rules_on(call, event_seq, said, *rules):
-    from voiceregress.regression.draft import as_said
+    from voiceregress.regression.draft import follow_findings
 
-    corrected = as_said(call, event_seq, said)
-    return [finding for rule in rules for finding in rule.check(corrected)]
+    return follow_findings(call, event_seq, said, rules)
 
 
 MINUTES = ArgumentSaid("confirm", "minutes", "minutes")
@@ -377,3 +376,68 @@ def test_verify_refuses_a_line_the_agent_never_answered_or_its_code_answered_fir
         event["seq"] = i + 1
     with pytest.raises(DraftError, match="note"):
         answer_to(parse(CallRecord, call_data), 5)
+
+
+# Re-review of Milestone 24
+
+
+def asking_call(call_data):
+    """The agent asks which dish; the call heard "pickup"; the agent asks again, as it should."""
+    call_data["events"] = [
+        {"type": "turn", "seq": 1, "offset_ms": 0, "speaker": "agent", "text": "Which dish would you like?"},
+        {"type": "turn", "seq": 2, "offset_ms": 900, "speaker": "caller", "text": "The chicken pickup."},
+        {"type": "turn", "seq": 3, "offset_ms": 1200, "speaker": "agent", "text": "Sorry, which dish was it?"},
+    ]
+    return parse(CallRecord, call_data)
+
+
+def test_an_agent_that_asks_again_after_a_mishearing_is_not_a_problem(call_data):
+    """Only numbers the caller said are judged on the line as said; asking again is judged on the call as it went."""
+    from voiceregress.evaluation.rules import build_rule
+    from voiceregress.regression.draft import DraftError
+
+    call = asking_call(call_data)
+    asked = build_rule({"rule": "asked_again", "question": "which dish", "answer": "tikka"})
+    assert rules_on(call, 2, "The chicken tikka.", asked) == []
+    with pytest.raises(DraftError, match="no rule finds a problem"):
+        draft_then(call, 2, "The chicken tikka.", asked)
+
+
+def test_a_rule_that_finds_a_problem_in_the_call_as_it_went_still_counts(call_data):
+    from voiceregress.evaluation.rules import build_rule
+
+    call = asking_call(call_data)
+    never = build_rule({"rule": "never_say", "pattern": "sorry"})
+    case = draft_then(call, 2, "The chicken tikka.", never)
+    assert [c.check for c in case.expect] == ["not_said"]
+
+
+def test_verify_of_an_empty_line_still_needs_the_agents_step_to_fail(call_data):
+    call_data["events"][4]["text"] = ""
+    case = then_case(PRICE, said="It's 1,750 rupees.")  # the agent's 1750 was said: its step passes
+    assert verify(parse(CallRecord, call_data), case) == []
+
+
+def test_a_result_right_after_the_line_is_refused_as_late(call_data):
+    from voiceregress.regression.draft import DraftError
+
+    late = call_data["events"].pop(2)
+    call_data["events"].insert(4, {**late, "offset_ms": 995})  # look_up's result, right after line 5
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    line = next(e.seq for e in call.events if getattr(e, "text", "") == "It’s 1,750 rupees.")
+    with pytest.raises(DraftError, match="result of look_up came after"):
+        draft_then(call, line, "It's 1,450 rupees.")
+
+
+def test_a_call_with_no_result_before_the_line_is_refused(call_data):
+    from voiceregress.regression.draft import DraftError
+
+    del call_data["events"][2]  # look_up never answered
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    line = next(e.seq for e in call.events if getattr(e, "text", "") == "It’s 1,750 rupees.")
+    with pytest.raises(DraftError, match="look_up has no result"):
+        draft_then(call, line, "It's 1,450 rupees.")

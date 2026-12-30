@@ -19,12 +19,12 @@ from voiceregress.regression.approval import ApprovalError, approve, verify
 from voiceregress.regression.chain import ThenAgentDriver
 from voiceregress.regression.draft import (
     DraftError,
-    as_said,
     audio_test_id,
     caller_audio,
     clip_bounds,
     draft,
     draft_audio,
+    follow_findings,
 )
 from voiceregress.regression.modes import describe, replay_modes
 from voiceregress.regression.run import exit_code, run_case
@@ -154,7 +154,11 @@ def _read_audio(path: Path, track: int | None) -> Audio:
 def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
     # the rules see the line as the caller said it: on the call, an agent that did what it misheard looks right
-    then = _findings(config, as_said(call, args.event, args.said)) if args.then else None
+    then = None
+    if args.then:
+        if not config.rules:
+            raise ConfigError("the configuration has no rules")
+        then = follow_findings(call, args.event, args.said, config.rules)
     if args.audio:
         source, at, track = Path(args.audio), args.audio_at_ms, None
     else:

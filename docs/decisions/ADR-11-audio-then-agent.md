@@ -12,7 +12,8 @@ the hearing checks against what was heard. Heard nothing is a failure and the ag
 the agent's error is could not run, naming which.
 
 `verify` judges the line as heard on the call and the agent's reply on the call; the agent's step must fail there.
-`approve` needs `--listened`. `draft-audio --then` runs the rules on the call with the line as the caller said it.
+`approve` needs `--listened`. `draft-audio --then` runs `argument_said` rules on the call with the line as the caller
+said it, and the other rules on the call as it went.
 
 ## Why
 
@@ -21,5 +22,7 @@ own input, and a reason about the agent's step says what was heard. Judged again
 confirmed a misheard price would pass, as it did what it was told; the mistake the caller meets is the decision, so
 the decision is judged against what was said. A new mode, not new fields on an audio test: an older release refuses
 the mode (ADR-07), and audio and transcript tests keep their rules unchanged. The chain composes the project's own
-audio and transcript drivers, so the core imports no framework. For the same reason the rules see the line as said:
-on the call itself an agent that did what it misheard breaks no rule.
+audio and transcript drivers, so the core imports no framework. For the same reason the numbers the agent used are
+checked against the line as said: on the call itself an agent that did what it misheard breaks no rule. The other
+rules see the call as it went: run on the line as said, `asked_again` would make asking again after a mishearing,
+the right thing to do, a failure.
