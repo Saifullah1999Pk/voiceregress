@@ -33,8 +33,8 @@ class ThenAgentDriver:
             heard=heard.heard,
             said=seen.said,
             tool_calls=seen.tool_calls,
-            model=seen.model,
-            error=None if seen.error is None else f"the agent: {seen.error}",
+            model=" -> ".join(m for m in (heard.model, seen.model) if m) or None,  # the recogniser's, then the agent's
+            error=None if seen.error is None else f"the agent: {seen.error} (after hearing {heard.heard!r})",
         )
 
 

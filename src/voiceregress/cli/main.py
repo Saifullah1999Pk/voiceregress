@@ -17,7 +17,15 @@ from voiceregress.adapters.folder import RecordingSource
 from voiceregress.cli.config import Config, ConfigError, load_config, load_target
 from voiceregress.regression.approval import ApprovalError, approve, verify
 from voiceregress.regression.chain import ThenAgentDriver
-from voiceregress.regression.draft import DraftError, audio_test_id, caller_audio, clip_bounds, draft, draft_audio
+from voiceregress.regression.draft import (
+    DraftError,
+    as_said,
+    audio_test_id,
+    caller_audio,
+    clip_bounds,
+    draft,
+    draft_audio,
+)
 from voiceregress.regression.modes import describe, replay_modes
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
@@ -145,12 +153,8 @@ def _read_audio(path: Path, track: int | None) -> Audio:
 
 def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
-    then = None
-    if args.then is not None:
-        findings = _findings(config, call)
-        if not 1 <= args.then <= len(findings):
-            raise DraftError(f"{args.call_id} has {len(findings)} findings; there is no number {args.then}")
-        then = findings[args.then - 1]
+    # the rules see the line as the caller said it: on the call, an agent that did what it misheard looks right
+    then = _findings(config, as_said(call, args.event, args.said)) if args.then else None
     if args.audio:
         source, at, track = Path(args.audio), args.audio_at_ms, None
     else:
@@ -168,7 +172,7 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
             f"{at} to {at + audio.ms} ms; give --from-ms and --to-ms ({exc})"
         ) from exc
     data = wav_bytes(clip)
-    test_id = audio_test_id(call, args.event, then)
+    test_id = audio_test_id(call, args.event, then=args.then)
     file = f"clips/{test_id}.wav"
     found = AudioClip(
         file=file, sha256=hashlib.sha256(data).hexdigest(), sample_rate=clip.rate, from_ms=start, to_ms=end
@@ -191,7 +195,12 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     if reasons:
         print(f"Good: the test fails on the original call: {'; '.join(reasons)}")
     else:
-        print("Not useful yet: the test passes on what the call heard, so it does not detect the mishearing.")
+        if args.then:
+            print(
+                "Not useful yet: the agent's step passes on the original call, so it does not detect a wrong decision."
+            )
+        else:
+            print("Not useful yet: the test passes on what the call heard, so it does not detect the mishearing.")
     return 0
 
 
@@ -306,8 +315,12 @@ def _parser() -> argparse.ArgumentParser:
     sub = command("approve", _approve, "record who approved a test, and exactly what they approved")
     sub.add_argument("test")
     sub.add_argument("--by", required=True, help="the approver's name")
-    sub.add_argument("--listened", action="store_true", help="audio tests: you listened to the clip")
-    sub = command("draft-audio", _draft_audio, "write a draft audio test from a caller line the agent misheard")
+    sub.add_argument("--listened", action="store_true", help="tests with a clip: you listened to it")
+    sub = command(
+        "draft-audio",
+        _draft_audio,
+        "write a draft audio test from a caller line the agent misheard (--then: and follow it into the agent's reply)",
+    )
     sub.add_argument("call_id")
     sub.add_argument("event", type=int, help="the caller line's event number")
     sub.add_argument("--said", required=True, help="what the caller really said, as you hear it in the clip")
@@ -319,9 +332,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--audio-at-ms", type=int, default=0, help="where that audio starts in the call")
     sub.add_argument(
         "--then",
-        type=int,
-        metavar="FINDING",
-        help="go on to the agent: a finding 'check' lists in its reply to this line, judged after what was heard",
+        action="store_true",
+        help="go on to the agent: the problems the rules find in its first step after this line, with the line as said",
     )
     sub = command("run", _run, "replay approved tests; exits 0 passed, 1 failed, 2 could not run")
     sub.add_argument("tests", nargs="*", help="test files (default: every one in the tests folder)")

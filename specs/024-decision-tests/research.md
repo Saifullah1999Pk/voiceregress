@@ -22,7 +22,7 @@ the words and never runs the agent. On the 18 December call Deepgram heard "chic
   call. A recogniser's or agent's error is could not run, prefixed with which one; errors are retried, as before.
 - **One line, the first step.** The clip holds one caller line; the agent's reply to it is judged from its first
   step. `draft-audio --then` refuses a line the caller went on from before the agent answered (the agent answered
-  both lines, so replaying one is another question), and a finding outside that first step.
+  both lines, so replaying one is another question).
 - **Composition in the core.** `ThenAgentDriver` holds the project's audio driver with the recogniser target, and its
   transcript driver; `run_case` passes it the agent target. It imports no framework.
 
@@ -41,3 +41,18 @@ models), so it waits for the project owner.
 
 An older release refuses the mode: 0.14.0, installed from its tag, ran an approved `audio_then_agent` test as "could
 not run" ("mode: Input should be 'transcript' or 'audio'") and exited 2.
+
+## Independent review
+
+0 critical, 2 important, 8 minor; all fixed test-first:
+- **Important: a hearing failure approved a decision test.** `verify` passed a test whose agent check passed on the
+  call because its `heard_number` failed. Now the agent's step must fail on the call.
+- **Important: `--then N` could not draft the main case.** The rules judge the call as heard, so an agent that
+  confirmed the 1750 it misheard broke no rule and there was no finding to name. `--then` is now a flag: the rules
+  run on the call with the line as said (`as_said`), and every problem in the first step after the line is a check.
+  On the fixture call, `argument_said total` finds nothing as heard and the 1750 with the line as "1,450".
+- Minor: an agent error now says what was heard; the model shown is the recogniser's then the agent's; one test
+  file per line (`-then`), so two findings no longer clash; `--then` messages and help name the mode; a note of the
+  agent's code before its answer, a line it never answered, and a tool's result after the line are refused; a test
+  pins `verify` judging the agent's words; README notes that the mode needs the caller's audio.
+- Kept: the schema message now reads "an audio test" (was "a audio test"), a grammar fix no test pinned.

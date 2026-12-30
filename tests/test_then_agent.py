@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from voiceregress.evaluation.checks import judge
+from voiceregress.evaluation.rules import ArgumentSaid
 from voiceregress.regression.approval import ApprovalError, approve, is_approved, verify
 from voiceregress.regression.chain import ThenAgentDriver
 from voiceregress.regression.run import run_case
@@ -128,7 +129,7 @@ async def test_what_was_heard_is_the_agents_caller_line():
     case = then_case({"check": "heard_number", "number": 1450}, PRICE)
     seen = await ThenAgentDriver(listen, recogniser, answer).run(case, agent)
     assert seen == Observation(
-        heard="It's 1,750 rupees.", said="Confirmed.", tool_calls=confirms(1750), model="llm-1", error=None
+        heard="It's 1,750 rupees.", said="Confirmed.", tool_calls=confirms(1750), model="stt-1 -> llm-1", error=None
     )
     heard, told = listen.cases[0], answer.cases[0]
     assert (heard.mode, heard.clip, heard.caller_lines) == ("audio", case.clip, case.caller_lines)
@@ -150,7 +151,7 @@ async def test_a_recogniser_that_cannot_run_stops_there():
 async def test_an_agent_that_cannot_run_keeps_what_was_heard():
     driver = ThenAgentDriver(Listen(Observation(heard="It's")), recogniser, Answer(Observation(error="timeout")))
     seen = await driver.run(then_case(), agent)
-    assert (seen.heard, seen.error) == ("It's", "the agent: timeout")
+    assert (seen.heard, seen.error) == ("It's", 'the agent: timeout (after hearing "It\'s")')
 
 
 async def test_hearing_nothing_does_not_run_the_agent():
@@ -246,52 +247,133 @@ def test_approval_needs_someone_who_listened(call):
     assert result.errors == ["not approved: the approval does not say the clip was listened to"]
 
 
-# Drafting
+# Drafting (review of Milestone 24: the rules see the line as it was said)
 
 
-def finding_on(call, event_seq=6):
-    from voiceregress.evaluation.rules import ArgumentSaid
+def rules_on(call, event_seq, said, *rules):
+    from voiceregress.regression.draft import as_said
 
-    found = [f for f in ArgumentSaid("confirm", "minutes", "minutes").check(call) if f.event_seq == event_seq]
-    assert found
-    return found[0]
+    corrected = as_said(call, event_seq, said)
+    return [finding for rule in rules for finding in rule.check(corrected)]
 
 
-def test_a_draft_follows_the_line_into_the_agents_reply(call):
+MINUTES = ArgumentSaid("confirm", "minutes", "minutes")
+TOTAL = ArgumentSaid("confirm", "total")
+
+
+def draft_then(call, event_seq, said, *rules, heard=None, number=None):
     from voiceregress.regression.draft import draft_audio
     from voiceregress.schema.cases import AudioClip
 
-    clip = AudioClip(**CLIP)
-    finding = finding_on(call)
-    case = draft_audio(call, 5, said="It's 1,450 rupees.", heard=None, number=None, clip=clip, then=finding)
-    assert (case.mode, case.test_id) == ("audio_then_agent", "call-1-5-then-argument-said-minutes")
-    assert (case.origin.event_seq, case.origin.rule, case.description) == (5, "argument_said", finding.message)
+    found = rules_on(call, event_seq, said, *(rules or (MINUTES,)))
+    return draft_audio(call, event_seq, said=said, heard=heard, number=number, clip=AudioClip(**CLIP), then=found)
+
+
+def test_as_said_changes_only_that_line(call):
+    from voiceregress.regression.draft import as_said
+
+    corrected = as_said(call, 5, "It's 1,450 rupees.")
+    assert [e.text for e in corrected.events if e.seq == 5] == ["It's 1,450 rupees."]
+    assert corrected.events[:4] == call.events[:4] and corrected.events[5:] == call.events[5:]
+    assert call.events[4].text == "It’s 1,750 rupees."  # the call itself is unchanged
+
+
+def test_a_draft_follows_the_line_into_the_agents_reply(call):
+    case = draft_then(call, 5, "It's 1,450 rupees.")
+    assert (case.mode, case.test_id) == ("audio_then_agent", "call-1-5-then")
+    assert (case.origin.event_seq, case.origin.rule) == (5, "argument_said")
     assert [s.type for s in case.history] == ["turn", "tool_call", "tool_result", "turn"]  # up to line 4
     assert case.caller_lines == ["It's 1,450 rupees."]
-    assert case.expect == [finding.expectation]
-    assert (case.agent_inputs, case.started_at, case.clip) == (call.agent_inputs, call.started_at, clip)
+    assert [(c.check, c.argument) for c in case.expect] == [("argument_said", "minutes")]
+    assert (case.agent_inputs, case.started_at) == (call.agent_inputs, call.started_at)
     assert verify(call, case)  # the agent confirmed 45 minutes, which nobody said
-    with_hearing = draft_audio(call, 5, said="It's 1,450 rupees.", heard="1,?450", number=1450, clip=clip, then=finding)
+    with_hearing = draft_then(call, 5, "It's 1,450 rupees.", heard="1,?450", number=1450)
     assert [c.check for c in with_hearing.expect] == ["heard", "heard_number", "argument_said"]
 
 
-def test_a_draft_refuses_a_finding_that_is_not_the_agents_first_step_after_the_line(call_data):
-    from voiceregress.regression.draft import DraftError, draft_audio
-    from voiceregress.schema.cases import AudioClip
+def test_an_agent_that_did_what_it_misheard_is_found(call):
+    """The call heard 1,750 and the agent confirmed 1750: no rule sees a problem in the call as heard, but with the
+    line as the caller said it the total was never said."""
+    assert TOTAL.check(call) == []
+    case = draft_then(call, 5, "It's 1,450 rupees.", TOTAL)
+    assert [(c.check, c.argument) for c in case.expect] == [("argument_said", "total")]
+    assert verify(call, case) == [
+        "after hearing 'It’s 1,750 rupees.': confirm was called with total = 1750, which the caller had not said"
+    ]
 
-    call = parse(CallRecord, call_data)
-    clip = AudioClip(**CLIP)
-    with pytest.raises(DraftError, match="first step after event 8"):
-        draft_audio(call, 8, said="40 minutes.", heard=None, number=None, clip=clip, then=finding_on(call))
+
+def test_every_problem_in_the_first_step_is_a_check_once(call):
+    case = draft_then(call, 5, "It's 1,450 rupees.", MINUTES, TOTAL, MINUTES)
+    assert [c.argument for c in case.expect] == ["minutes", "total"]
+    assert case.description == "; ".join(
+        dict.fromkeys(f.message for f in rules_on(call, 5, "It's 1,450 rupees.", MINUTES, TOTAL) if f.event_seq == 6)
+    )
+
+
+def test_a_draft_needs_a_problem_in_the_agents_first_step_after_the_line(call):
+    from voiceregress.regression.draft import DraftError
+
+    with pytest.raises(DraftError, match="no rule finds a problem in the agent's first step after event 8"):
+        draft_then(call, 8, "40 minutes.")  # the confirm after it uses the 40 minutes said
     with pytest.raises(DraftError, match="went on"):
-        draft_audio(call, 4, said="Let me see.", heard=None, number=None, clip=clip, then=finding_on(call))
+        draft_then(call, 4, "Let me see.")
+
+
+def test_a_problem_in_a_later_step_is_not_one_of_the_checks(call_data):
     call_data["events"][5:5] = [
-        {"type": "turn", "seq": 0, "offset_ms": 1000, "speaker": "agent", "text": "Hm."},
         {"type": "tool_call", "seq": 0, "offset_ms": 1050, "id": "t9", "name": "look_up", "arguments": {}},
         {"type": "tool_result", "seq": 0, "offset_ms": 1100, "call_id": "t9", "ok": True, "content": "x"},
     ]
     for i, event in enumerate(call_data["events"]):
         event["seq"] = i + 1
-    later = parse(CallRecord, call_data)  # the confirm (now event 9) comes after a tool's result
-    with pytest.raises(DraftError, match="first step after event 5"):
-        draft_audio(later, 5, said="x", heard=None, number=None, clip=clip, then=finding_on(later, 9))
+    from voiceregress.regression.draft import DraftError
+
+    with pytest.raises(DraftError, match="first step after event 5"):  # the confirm comes after a tool's result
+        draft_then(parse(CallRecord, call_data), 5, "x")
+
+
+def test_a_draft_refuses_a_result_that_came_after_the_line(call_data):
+    """look_up's result moved after the agent's reply to line 5: the history would hold a call with no result."""
+    from voiceregress.regression.draft import DraftError
+
+    late = call_data["events"].pop(2)
+    call_data["events"].insert(5, {**late, "offset_ms": 1205})
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    call = parse(CallRecord, call_data)
+    line = next(e.seq for e in call.events if getattr(e, "text", "") == "It’s 1,750 rupees.")
+    with pytest.raises(DraftError, match="look_up"):
+        draft_then(call, line, "It's 1,450 rupees.")
+
+
+def test_verify_needs_the_agents_step_to_fail_on_the_call_not_only_the_hearing(call):
+    """A hearing result must not stand in for the decision (ADR-08): then it is an audio test."""
+    case = then_case({"check": "heard_number", "number": 1450}, PRICE, said="It's 1,750 rupees.")
+    assert verify(call, case) == []
+    with pytest.raises(ApprovalError, match="passes on the original call"):
+        approve(call, case, "Saif", NOW, listened=True)
+
+
+def test_verify_judges_the_words_the_agent_said_on_the_call(call_data):
+    words = {"type": "turn", "seq": 0, "offset_ms": 1100, "speaker": "agent", "text": "So that is 1750."}
+    call_data["events"].insert(5, words)
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    case = then_case({"check": "not_said", "pattern": "1750"})
+    assert verify(parse(CallRecord, call_data), case) == [
+        "after hearing 'It’s 1,750 rupees.': the agent said '1750' and must not"
+    ]
+
+
+def test_verify_refuses_a_line_the_agent_never_answered_or_its_code_answered_first(call_data):
+    from voiceregress.regression.draft import DraftError, answer_to
+
+    call_data["events"].append({"type": "turn", "seq": 11, "offset_ms": 3000, "speaker": "caller", "text": "Bye."})
+    with pytest.raises(DraftError, match="did not answer"):
+        answer_to(parse(CallRecord, call_data), 11)
+    note = {"type": "note", "seq": 0, "offset_ms": 1000, "role": "system", "text": "Total checked."}
+    call_data["events"].insert(5, note)
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    with pytest.raises(DraftError, match="note"):
+        answer_to(parse(CallRecord, call_data), 5)

@@ -540,7 +540,7 @@ async def test_what_the_recogniser_heard_reaches_the_agents_model(tmp_path):
     assert (seen.heard, seen.said, seen.model, seen.error) == (
         "chicken kadai for 1450",
         "One chicken kadai for 1450",
-        "echo-1",
+        "fake-nova -> echo-1",  # changed in review: the recogniser's model, then the agent's
         None,
     )
     assert Echo.asked.items[-1].text_content == "chicken kadai for 1450"

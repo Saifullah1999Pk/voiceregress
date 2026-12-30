@@ -584,17 +584,15 @@ def test_a_call_id_with_no_phone_number_is_not_pointed_out(project, call_data, c
 
 
 # Milestone 24: a mishearing followed into the agent's decision.
-THEN = "voice-tests/call-1-5-then-argument-said-minutes.yaml"
+THEN = "voice-tests/call-1-5-then.yaml"
 
 
 def then_project(project, capsys, recogniser=True):
     audio_project(project, capsys, recogniser=recogniser)
-    argv = ["draft-audio", "call-1", "5", "--said", "It's 1,450 rupees.", "--then", "1", "--audio", "call.wav"]
+    argv = ["draft-audio", "call-1", "5", "--said", "It's 1,450 rupees.", "--then", "--audio", "call.wav"]
     assert run(*argv) == 0
     out = capsys.readouterr().out
-    assert (project / THEN).exists() and (
-        project / "voice-tests/clips/call-1-5-then-argument-said-minutes.wav"
-    ).exists()
+    assert (project / THEN).exists() and (project / "voice-tests/clips/call-1-5-then.wav").exists()
     assert "fails on the original call" in out and "public" in out
     return argv
 
@@ -611,7 +609,7 @@ def test_a_mishearing_followed_into_the_agent_becomes_an_approved_test(project, 
     out = capsys.readouterr().out
     before, then = out.split("audio_then_agent tests")
     assert "call-1-5-then" not in before
-    assert "call-1-5-then-argument-said-minutes  2/2 passed  [fake-1]" in then and "1 of 1 passed" in then
+    assert "call-1-5-then  2/2 passed  [fake-nova -> fake-1]" in then and "1 of 1 passed" in then
 
 
 def test_an_agent_that_acts_on_what_was_misheard_fails(project, monkeypatch, capsys):
@@ -637,13 +635,35 @@ def test_without_a_recogniser_they_cannot_run_and_the_others_still_do(project, c
     assert "recogniser:" in out.split("audio_then_agent tests")[1]
 
 
-def test_then_names_a_finding_of_the_agents_reply_to_the_line(project, capsys):
+def test_then_needs_a_problem_in_the_agents_reply_to_the_line(project, capsys):
     audio_project(project, capsys)
-    base = ["draft-audio", "call-1", "4", "--said", "Let me see.", "--audio", "call.wav"]
-    assert run(*base, "--then", "1") == 2
+    base = ["draft-audio", "call-1", "4", "--said", "Let me see.", "--audio", "call.wav", "--then"]
+    assert run(*base) == 2
     assert "went on" in capsys.readouterr().err
-    assert run(*base[:2], "5", *base[3:], "--then", "2") == 2
-    assert "no number 2" in capsys.readouterr().err
+    assert run("draft-audio", "call-1", "8", "--said", "40 minutes.", "--audio", "call.wav", "--then") == 2
+    assert "no rule finds a problem" in capsys.readouterr().err
+    assert not list((project / "voice-tests").glob("*then*"))
+
+
+def test_then_finds_an_agent_that_did_what_it_misheard(project, capsys):
+    """On the call the agent confirmed the 1750 it heard; with the line as said, the rules find it."""
+    config = project / "voiceregress.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            "rules:\n", "rules:\n  - {rule: argument_said, name: total_said, tool: confirm, argument: total}\n"
+        ),
+        encoding="utf-8",
+    )
+    then_project(project, capsys)
+    text = (project / THEN).read_text(encoding="utf-8")
+    assert "argument: total" in text and "argument: minutes" in text
+
+
+def test_a_then_draft_that_does_not_detect_a_wrong_decision_says_so(project, capsys):
+    audio_project(project, capsys)
+    argv = ["draft-audio", "call-1", "5", "--said", "It's 1,750 rupees, in 45 minutes.", "--number", "1450"]
+    assert run(*argv, "--then", "--audio", "call.wav") == 2
+    assert "no rule finds a problem" in capsys.readouterr().err
 
 
 def test_the_recogniser_hears_and_the_agent_answers(project, monkeypatch, capsys):

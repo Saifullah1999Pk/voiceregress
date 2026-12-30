@@ -9,5 +9,5 @@
 - [x] T005 Tests (fail first): `draft-audio --then`, `verify`, `run` reporting apart (FR-004, FR-005)
 - [x] T006 `regression/draft.py`, `cli/main.py`; the real drivers offline (SC-003)
 - [x] T007 README, ADR-11 (FR-008); `specs/README.md` row 24; `research.md`; full suite, ruff, mypy, mutations
-- [ ] T008 Independent review; fixes test-first
+- [x] T008 Independent review; fixes test-first
 - [ ] T009 PR, CI, merge, release; notes

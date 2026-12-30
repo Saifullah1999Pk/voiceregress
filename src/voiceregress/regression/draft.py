@@ -118,15 +118,43 @@ def recorded_response(call: CallRecord, event_seq: int) -> Observation:
 
 
 def answer_to(call: CallRecord, event_seq: int) -> Observation:
-    """The agent's first step after this caller line, on the call. Refused when the caller spoke again first: the
-    agent then answered both lines, and a replay of this one alone would not be the same question."""
+    """The agent's first step after this caller line, on the call. Refused when the caller spoke again first (the
+    agent then answered both lines, and a replay of this one alone would not be the same question), when a note of
+    the agent's code came first (a replay would not have it), and when the agent did not answer."""
     at = _caller_line(call, event_seq)
-    if at + 1 < len(call.events) and _caller(call.events[at + 1]):
+    after = call.events[at + 1] if at + 1 < len(call.events) else None
+    if after is not None and _caller(after):
         raise DraftError(
-            f"the caller went on (event {call.events[at + 1].seq}) before the agent answered event {event_seq}: "
+            f"the caller went on (event {after.seq}) before the agent answered event {event_seq}: "
             "use the caller's last line before the agent's reply"
         )
-    return _response_from(call, at + 1)
+    if isinstance(after, NoteEvent):
+        raise DraftError(
+            f"the agent's code added a note (event {after.seq}) before the model answered event {event_seq}; "
+            "a replay of what was heard would not have it"
+        )
+    answer = _response_from(call, at + 1)
+    if not answer.said.strip() and not answer.tool_calls:
+        raise DraftError(f"the agent did not answer event {event_seq} on the call")
+    return answer
+
+
+def as_said(call: CallRecord, event_seq: int, said: str) -> CallRecord:
+    """The call with this caller line as the caller really said it, for the rules: on the call itself an agent that
+    did what it misheard looks right."""
+    at = _caller_line(call, event_seq)
+    line = call.events[at]
+    assert isinstance(line, TurnEvent)
+    events = [*call.events[:at], line.model_copy(update={"text": said.strip()}), *call.events[at + 1 :]]
+    return call.model_copy(update={"events": events})
+
+
+def _first_step_after(call: CallRecord, event_seq: int, at: int) -> bool:
+    """Whether this event is in the agent's first step after the caller line at ``at``."""
+    try:
+        return _step_start(call, event_seq) == (at + 1, at + 1)
+    except DraftError:
+        return False
 
 
 def _response_from(call: CallRecord, start: int) -> Observation:
@@ -166,11 +194,8 @@ def clip_bounds(
     return (start if from_ms is None else from_ms), (end if to_ms is None else to_ms)
 
 
-def audio_test_id(call: CallRecord, event_seq: int, then: Finding | None = None) -> str:
-    if then is None:
-        return f"{call.call_id}-{event_seq}-heard"
-    about = getattr(then.expectation, "argument", None)
-    return "-".join([call.call_id, str(event_seq), "then", then.rule, *([about] if about else [])]).replace("_", "-")
+def audio_test_id(call: CallRecord, event_seq: int, then: bool = False) -> str:
+    return f"{call.call_id}-{event_seq}-{'then' if then else 'heard'}"
 
 
 def draft_audio(
@@ -181,11 +206,11 @@ def draft_audio(
     heard: str | None,
     number: int | None,
     clip: AudioClip,
-    then: Finding | None = None,
+    then: list[Finding] | None = None,
 ) -> TestCase:
-    """An audio test from a caller line: ``said`` is what the person heard in the clip, by ear. With ``then``, a
-    finding in the agent's first step after the line, an audio_then_agent test: what was heard goes on to the agent,
-    and its step is judged (ADR-11)."""
+    """An audio test from a caller line: ``said`` is what the person heard in the clip, by ear. With ``then``, the
+    findings of the rules on the call with that line as said (``as_said``), an audio_then_agent test: what was heard
+    goes on to the agent, and the problems in its first step after the line are its checks (ADR-11)."""
     at = _caller_line(call, event_seq)
     expect: list[Expectation] = []
     if heard:
@@ -203,22 +228,33 @@ def draft_audio(
         raise DraftError("say what the caller really said (--said), as you hear it in the clip")
     if then is not None:
         answer_to(call, event_seq)  # the agent answered this line alone
-        if _step_start(call, then.event_seq) != (at + 1, at + 1):
+        results = {e.call_id for e in call.events[:at] if isinstance(e, ToolResultEvent)}
+        later = {e.call_id for e in call.events[at:] if isinstance(e, ToolResultEvent)}
+        open_calls = [e for e in call.events[:at] if isinstance(e, ToolCallEvent) and e.id not in results]
+        if late := [e.name for e in open_calls if e.id in later]:
             raise DraftError(
-                f"that finding (event {then.event_seq}) is not in the agent's first step after event {event_seq}, "
-                "the step a replay of what was heard judges"
+                f"the result of {', '.join(late)} came after the caller had spoken; that cannot be replayed yet"
             )
+        mine = [f for f in then if _first_step_after(call, f.event_seq, at)]
+        if not mine:
+            raise DraftError(
+                f"no rule finds a problem in the agent's first step after event {event_seq}, with the line as the "
+                "caller said it (--said)"
+            )
+        checks: dict[str, Expectation] = {}  # each problem once
+        for f in mine:
+            checks.setdefault(f.expectation.model_dump_json(), f.expectation)
         return TestCase(
             schema_version=1,
-            test_id=audio_test_id(call, event_seq, then),
-            description=then.message,
+            test_id=audio_test_id(call, event_seq, then=True),
+            description="; ".join(dict.fromkeys(f.message for f in mine)),
             mode="audio_then_agent",
-            origin=Origin(call_id=call.call_id, rule=then.rule, event_seq=event_seq),
+            origin=Origin(call_id=call.call_id, rule=mine[0].rule, event_seq=event_seq),
             started_at=call.started_at,
             agent_inputs=call.agent_inputs,
             history=[_step(e) for e in call.events[:at]],
             caller_lines=[said.strip()],
-            expect=[*expect, then.expectation],
+            expect=[*expect, *checks.values()],
             clip=clip,
         )
     return TestCase(

@@ -12,9 +12,9 @@ test notices when a new recogniser, or a new prompt, changes that.
 
 ### User Story 1 - The agent's step after what was heard (Priority: P1)
 
-A developer drafts a test from a caller line that has a clip, and names a problem `check` found in the agent's reply
-to that line. A run plays the clip into the agent's recogniser, gives what it heard to the agent as the caller's line,
-and judges the agent's step against what the caller really said.
+A developer drafts a test from a caller line that has a clip, and asks to follow it into the agent's reply. A run plays
+the clip into the agent's recogniser, gives what it heard to the agent as the caller's line, and judges the agent's step
+against what the caller really said.
 
 1. **Given** a recogniser that mishears and an agent that orders what it heard, **When** the test runs, **Then** it
    fails, saying what was heard and what the agent did.
@@ -39,10 +39,14 @@ needs `--listened`.
 - **FR-003**: Heard nothing: a failure, the agent is not run. The recogniser's or the agent's error: could not run,
   naming which. Errors are retried, never a wrong answer. These tests run one at a time, as audio tests do.
 - **FR-004**: `run` reports them apart from transcript and audio tests, with their own count.
-- **FR-005**: `draft-audio ... --then N` drafts one from a finding `check` lists for the agent's first step after
-  that line; the hearing checks are then optional. A finding elsewhere, or a line the caller went on from before the
-  agent answered, is refused, saying why.
-- **FR-006**: `verify` judges the line as heard on the call and the agent's reply on the call; `approve` needs
+- **FR-005**: `draft-audio ... --then` drafts one: the rules check the call with that line as the caller said it,
+  and the problems they find in the agent's first step after the line are its checks; the hearing checks are then
+  optional. No such problem, a line the caller went on from before the agent answered, a note of the agent's code
+  before its answer, a line it never answered, or a tool's result that came after the line: refused, saying why.
+  (Changed in review: `--then N` took a finding of the call as heard, where an agent that did what it misheard
+  looks right.)
+- **FR-006**: `verify` judges the line as heard on the call and the agent's reply on the call, and finds the test
+  useful only when the agent's step fails there (only the hearing failing: an audio test); `approve` needs
   `--listened`, and the run refuses an approval without it.
 - **FR-007**: An older release refuses the mode (could not run). Transcript and audio tests are unchanged.
 - **FR-008**: The README describes the mode and no longer lists the limit; ADR-11 records the decision.
