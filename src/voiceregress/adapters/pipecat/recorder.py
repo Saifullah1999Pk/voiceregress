@@ -33,10 +33,13 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     CancelFrame,
     EndFrame,
+    FunctionCallInProgressFrame,
     FunctionCallResultFrame,
     InputAudioRawFrame,
     InterruptionFrame,
     LLMContextFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
     VADUserStartedSpeakingFrame,
@@ -147,6 +150,11 @@ class CallRecorder(BaseObserver):
         # a write held while the caller's speech goes on (Pipecat writes its message before it says the turn ended):
         # the items, the caller's message, its speech, and its turn
         self._held: Held | None = None
+        # Milestone 28: which of the model's responses each step came from
+        self._response = 0
+        self._starts: set[int] = set()  # response starts seen (a broadcast's copy is the same start)
+        self._words: list[tuple[int, str]] = []  # responses that spoke, and their words, not yet given to a message
+        self._called: dict[str, int] = {}  # tool call id: its response
         try:
             self.folder = new_folder(Path(folder), name)
             self._writer = FolderWriter(
@@ -184,6 +192,8 @@ class CallRecorder(BaseObserver):
                 self._audio(frame)
             elif isinstance(frame, _SPEAKING):
                 self._speaking(frame)
+            elif isinstance(frame, LLMFullResponseStartFrame | LLMTextFrame | FunctionCallInProgressFrame):
+                self._responses(frame)
             elif isinstance(frame, EndFrame | CancelFrame):
                 pass  # the call is ending; its last reply still drains behind this frame (see cleanup)
         except Exception as exc:
@@ -231,6 +241,8 @@ class CallRecorder(BaseObserver):
         items = []
         if text := _text(message.get("content")).strip():
             items.append(self._item("message", role=role, content=[text]))
+            if role == "assistant" and (response := self._claim(text)) is not None:
+                items[-1]["response"] = response
         for call in message.get("tool_calls") or []:
             function = call.get("function", {})
             items.append(
@@ -241,7 +253,36 @@ class CallRecorder(BaseObserver):
                     arguments=function.get("arguments") or "{}",
                 )
             )
+            if (response := self._called.get(str(call.get("id")))) is not None:
+                items[-1]["response"] = response
         return items
+
+    def _responses(self, frame: Any) -> None:
+        """Counts the model's responses; notes which spoke what, and which made each tool call."""
+        if isinstance(frame, LLMFullResponseStartFrame):
+            if getattr(frame, "broadcast_sibling_id", None) in self._starts:
+                return
+            self._starts.add(frame.id)
+            self._response += 1
+        elif isinstance(frame, LLMTextFrame):
+            if self._response and frame.text:
+                if self._words and self._words[-1][0] == self._response:
+                    self._words[-1] = (self._response, self._words[-1][1] + frame.text)
+                else:
+                    self._words.append((self._response, frame.text))
+        elif self._response:  # a call runs in the response that made it: the next one waits for its result
+            self._called.setdefault(str(frame.tool_call_id), self._response)
+
+    def _claim(self, text: str) -> int | None:
+        """The response whose words these are: the earliest not yet given to a message that holds them, or that they
+        hold (a reply cut short keeps its first words). None if none: the message keeps no number, never a guess."""
+        said = " ".join(text.split()).lower()
+        for n, (response, words) in enumerate(self._words):
+            spoken = " ".join(words.split()).lower()
+            if said and (said in spoken or spoken in said):
+                del self._words[: n + 1]
+                return response
+        return None
 
     def _context_frame(self, context: Any) -> None:
         """Writes the messages not seen before, and the tool results Pipecat has filled in since.

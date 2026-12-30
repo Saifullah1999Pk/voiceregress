@@ -106,3 +106,122 @@ def test_an_earlier_response_that_ended_with_words_cannot_be_replayed():
     words_only = pipecat_call(**{"6": {"response": 3}, "7": {"response": 4}})
     with pytest.raises(DraftError, match="result or a note"):
         draft(words_only, BOOK.check(words_only)[0])
+
+
+# The recorder on a real Pipecat pipeline: its aggregators, and a model that answers through its own function calling.
+async def a_recorded_call(tmp_path):
+    import asyncio
+
+    pytest.importorskip("pipecat")
+    from pipecat.frames.frames import (
+        EndFrame,
+        FunctionCallFromLLM,
+        LLMContextFrame,
+        LLMFullResponseEndFrame,
+        LLMFullResponseStartFrame,
+        LLMTextFrame,
+        TranscriptionFrame,
+        VADUserStartedSpeakingFrame,
+        VADUserStoppedSpeakingFrame,
+    )
+    from pipecat.pipeline.pipeline import Pipeline
+    from pipecat.pipeline.runner import PipelineRunner
+    from pipecat.pipeline.task import PipelineParams, PipelineTask
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.aggregators.llm_response_universal import (
+        LLMContextAggregatorPair,
+        LLMUserAggregatorParams,
+    )
+    from pipecat.services.llm_service import LLMService
+    from pipecat.turns.user_start.vad_user_turn_start_strategy import VADUserTurnStartStrategy
+    from pipecat.turns.user_stop.speech_timeout_user_turn_stop_strategy import SpeechTimeoutUserTurnStopStrategy
+    from pipecat.turns.user_turn_strategies import UserTurnStrategies
+
+    from voiceregress.adapters.folder import RecordingSource
+    from voiceregress.adapters.pipecat.recorder import CallRecorder
+
+    class Model(LLMService):
+        """Response 1: words and two calls at once; response 2, once both answered: a booking; response 3: words."""
+
+        def __init__(self):
+            super().__init__()
+            for name in ("check", "note", "book"):
+                self.register_function(name, self._tool)
+
+        async def _tool(self, params):
+            await asyncio.sleep(0.5)  # a tool takes a moment; the caller's turn has ended by then, as on a call
+            await params.result_callback({"ok": True})
+
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if not isinstance(frame, LLMContextFrame):
+                await self.push_frame(frame, direction)
+                return
+            messages = frame.context.get_messages()
+            answered = {
+                m.get("tool_call_id") for m in messages if m.get("role") == "tool" and m.get("content") != "IN_PROGRESS"
+            }
+            await self.push_frame(LLMFullResponseStartFrame())
+            if messages[-1].get("role") == "user":
+                await self.push_frame(LLMTextFrame("Let me check."))
+                await self.run_function_calls(
+                    [
+                        FunctionCallFromLLM("check", "c1", {"day": "Friday"}, frame.context),
+                        FunctionCallFromLLM("note", "c2", {"minutes": 45}, frame.context),
+                    ]
+                )
+            elif {"c1", "c2"} <= answered and "c3" not in answered:
+                await self.run_function_calls([FunctionCallFromLLM("book", "c3", {"hour": 16}, frame.context)])
+            elif "c3" in answered:
+                await self.push_frame(LLMTextFrame("Booked."))
+            await self.push_frame(LLMFullResponseEndFrame())
+
+    rec = CallRecorder(tmp_path, agent_name="clinic")
+    turns = UserTurnStrategies(
+        start=[VADUserTurnStartStrategy()], stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.2)]
+    )
+    pair = LLMContextAggregatorPair(
+        LLMContext(messages=[{"role": "system", "content": "Book cleanings."}]),
+        user_params=LLMUserAggregatorParams(user_turn_strategies=turns),
+    )
+    task = PipelineTask(Pipeline([pair.user(), Model(), pair.assistant()]), params=PipelineParams(), observers=[rec])
+
+    async def caller():
+        await asyncio.sleep(0.3)
+        await task.queue_frames([VADUserStartedSpeakingFrame()])
+        await asyncio.sleep(0.5)
+        await task.queue_frames(
+            [TranscriptionFrame("A cleaning on Friday at 3.", "u", "now"), VADUserStoppedSpeakingFrame()]
+        )
+        await asyncio.sleep(3.0)
+        await task.queue_frames([EndFrame()])
+
+    await asyncio.wait_for(asyncio.gather(PipelineRunner(handle_sigint=False).run(task), caller()), 30)
+    return RecordingSource().load(rec.folder)
+
+
+async def test_the_pipecat_recorder_numbers_the_models_responses(tmp_path):
+    call = await a_recorded_call(tmp_path)
+    steps = [
+        (e.type, getattr(e, "id", None) or getattr(e, "text", ""), getattr(e, "response", None)) for e in call.events
+    ]
+    agent = [s for s in steps if s[0] == "tool_call" or (s[0] == "turn" and s[1] != "A cleaning on Friday at 3.")]
+    assert sorted(agent, key=lambda s: str(s[1])) == sorted(
+        [
+            ("tool_call", "c1", 1),
+            ("tool_call", "c2", 1),
+            ("turn", "Let me check.", 1),
+            ("tool_call", "c3", 2),
+            ("turn", "Booked.", 3),
+        ],
+        key=lambda s: str(s[1]),
+    ), steps
+
+
+async def test_a_later_step_of_a_recorded_pipecat_call_drafts_and_verifies(tmp_path):
+    call = await a_recorded_call(tmp_path)
+    case = draft(call, BOOK.check(call)[0])
+    assert [s.type for s in case.already_done or []] == ["turn", "tool_call", "tool_call", "tool_result", "tool_result"]
+    assert verify(call, case)
+    parallel = draft(call, NOTE.check(call)[0])
+    assert parallel.already_done is None and verify(call, parallel)

@@ -153,6 +153,12 @@ def _spoke(item: dict[str, Any]) -> tuple[float, float | None] | None:
 BEFORE_SECS, AFTER_SECS = 600.0, 3600.0
 
 
+def _response(item: dict[str, Any]) -> int | None:
+    """Which of the model's responses a step came from (the Pipecat recorder's), when it says and it is a count."""
+    value = item.get("response")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+
+
 def _report(folder: Path) -> tuple[dict[str, Any] | None, str | None]:
     """LiveKit's report, or why it cannot be used."""
     path = folder / "session_report.json"
@@ -303,6 +309,7 @@ class RecordingSource:
                     interrupted=bool(item.get("interrupted")) or None,
                     spoke_from_ms=None if times is None else round((times[0] - started) * 1000),
                     spoke_to_ms=None if times is None or times[1] is None else round((times[1] - started) * 1000),
+                    response=_response(item),
                 )
                 signed = next(
                     (w for w in waiting_text if speaker == "agent" and _same_text(text, _bookmark(w)["text"])), None
@@ -317,6 +324,7 @@ class RecordingSource:
                     id=item["call_id"],
                     name=item["name"],
                     arguments=_arguments(item.get("arguments")),
+                    response=_response(item),
                 )
                 if item["call_id"] not in answered:
                     gaps.append(f"the tool call {item['name']} ({item['call_id']}) has no result")
