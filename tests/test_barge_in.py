@@ -121,3 +121,70 @@ async def test_they_run_one_at_a_time(call):
     approved = approve(call, barge(), "Saif", NOW, listened=True)
     result = await run_case(approved, Slow(), target=None, repeat=3, sleep=no_wait)
     assert (Slow.most, result.passed) == (1, 3)
+
+
+# Drafting
+
+
+def timed(call_data, times):
+    """``times``: event seq -> (spoke_from_ms, spoke_to_ms)."""
+    for event in call_data["events"]:
+        if event["seq"] in times:
+            event["spoke_from_ms"], event["spoke_to_ms"] = times[event["seq"]]
+    return parse(CallRecord, call_data)
+
+
+def test_the_window_runs_from_the_agents_overlapping_turn_to_the_end_of_the_line(call_data):
+    from voiceregress.regression.draft import barge_in_window
+
+    call = timed(call_data, {1: (12610, 15480), 5: (14790, 19630)})  # the scripted call's first barge-in
+    start, end, spans = barge_in_window(call, 5)
+    assert (start, end) == (12310, 20130)
+    assert [(s.from_ms, s.to_ms) for s in spans] == [(300, 3170)]
+
+
+def test_the_agents_turns_after_the_line_are_not_in_the_window(call_data):
+    from voiceregress.regression.draft import barge_in_window
+
+    call_data["events"].append(
+        {
+            "type": "turn",
+            "seq": 10,
+            "offset_ms": 2200,
+            "speaker": "agent",
+            "text": "Later.",
+            "spoke_from_ms": 2200,
+            "spoke_to_ms": 2600,
+        }
+    )
+    call = timed(call_data, {1: (0, 1000), 5: (800, 1500)})
+    start, end, spans = barge_in_window(call, 5)
+    assert (start, end) == (0, 2000)  # not before the call's start
+    assert [(s.from_ms, s.to_ms) for s in spans] == [(0, 1000)]
+
+
+def test_a_draft_over_the_agent(call_data):
+    from voiceregress.regression.draft import draft_audio
+    from voiceregress.schema.cases import AudioClip
+
+    call = timed(call_data, {1: (0, 1000), 5: (800, 1500)})
+    clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=0, to_ms=2000)
+    case = draft_audio(call, 5, said="It's 1,450 rupees.", heard=None, number=1450, clip=clip, over_agent=True)
+    assert (case.mode, case.test_id, case.caller_lines) == ("barge_in", "call-1-5-over-agent", ["It's 1,450 rupees."])
+    assert [(s.from_ms, s.to_ms) for s in case.agent_speech] == [(0, 1000)]
+    assert verify(call, case)  # the call heard 1,750
+
+
+@pytest.mark.parametrize(
+    ("times", "message"),
+    [
+        ({1: (0, 1000)}, "speaking times"),  # the line has none
+        ({5: (800, 1500)}, "was not speaking"),  # the agent's turn has none
+        ({1: (0, 700), 5: (800, 1500)}, "was not speaking"),  # it had stopped
+    ],
+)
+def test_a_draft_over_the_agent_needs_them_to_overlap(call_data, times, message):
+    from voiceregress.regression.draft import DraftError, barge_in_window
+
+    with pytest.raises(DraftError, match=message):
+        barge_in_window(timed(call_data, times), 5)

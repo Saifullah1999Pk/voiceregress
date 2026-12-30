@@ -30,6 +30,11 @@ class _File(Model):
     recogniser: str | None = Field(
         default=None, pattern=r"^[\w.]+:\w+$", description="package.module:function that builds the recogniser"
     )
+    session: str | None = Field(
+        default=None,
+        pattern=r"^[\w.]+:\w+$",
+        description="package.module:function that builds the agent's session, for barge-in tests (LiveKit)",
+    )
     driver: Literal["livekit", "pipecat"] = "livekit"
     store: str = ".voiceregress/calls"
     tests: str = "voice-tests"
@@ -49,6 +54,7 @@ class Config:
     timeout: float
     rules: tuple[Rule, ...]
     redact: Redaction
+    session: str | None = None
 
 
 def load_config(path: Path) -> Config:
@@ -79,12 +85,13 @@ def load_config(path: Path) -> Config:
         timeout=file.timeout,
         rules=rules,
         redact=file.redact,
+        session=file.session,
     )
 
 
 def load_target(config: Config, what: str = "target") -> Target:
-    """``what``: the setting naming the function, ``target`` (the agent) or ``recogniser``."""
-    spec = config.target if what == "target" else config.recogniser
+    """``what``: the setting naming the function: ``target`` (the agent), ``recogniser`` or ``session``."""
+    spec = {"target": config.target, "recogniser": config.recogniser, "session": config.session}[what]
     if spec is None:
         raise ConfigError(f"voiceregress.yaml names no {what}: add {what}: package.module:function")
     module, _, name = spec.partition(":")

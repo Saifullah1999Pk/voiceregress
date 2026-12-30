@@ -21,6 +21,7 @@ from voiceregress.regression.chain import ThenAgentDriver
 from voiceregress.regression.draft import (
     DraftError,
     audio_test_id,
+    barge_in_window,
     caller_audio,
     clip_bounds,
     draft,
@@ -41,11 +42,19 @@ _ID = re.compile(r"\b(request_id|id)=[^,\s]+")  # differs on every attempt, so i
 PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, AudioError, OSError)
 
 
-MODES = ("transcript", "audio", "audio_then_agent")
+MODES = ("transcript", "audio", "audio_then_agent", "barge_in")
 
 
 def build_driver(config: Config, mode: str, folders: dict[str, Path]) -> ReplayDriver:
     """``folders``: where each test's file is, for the clips of audio tests."""
+    if mode == "barge_in":  # the clip into the agent's own session (ADR-12)
+        if config.driver != "livekit":
+            raise ConfigError("barge-in tests replay into a LiveKit session: Pipecat is not supported yet")
+        try:
+            from voiceregress.adapters.livekit.session import SessionDriver
+        except ImportError as exc:
+            raise ConfigError(f"the livekit driver needs: pip install 'voiceregress[livekit]' ({exc})") from exc
+        return SessionDriver(folders, timeout=config.timeout)
     if config.driver == "pipecat":
         try:
             from voiceregress.adapters.pipecat.transcript import TranscriptDriver as PipecatDriver
@@ -234,7 +243,12 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
         source, at, track = Path(ref.file), ref.start_offset_ms, ref.track
         if hashlib.sha256(source.read_bytes()).hexdigest() != ref.sha256:
             raise DraftError(f"{source} has changed since the call was imported; it is not the call's audio")
-    start, end = clip_bounds(call, args.event, from_ms=args.from_ms, to_ms=args.to_ms)
+    if args.over_agent:
+        if args.then or args.from_ms is not None or args.to_ms is not None:
+            raise DraftError("--over-agent sets its own clip, and cannot go with --then, --from-ms or --to-ms")
+        start, end, _ = barge_in_window(call, args.event)
+    else:
+        start, end = clip_bounds(call, args.event, from_ms=args.from_ms, to_ms=args.to_ms)
     audio = _read_audio(source, track)
     try:
         clip = cut(audio, start - at, end - at)
@@ -244,12 +258,21 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
             f"{at} to {at + audio.ms} ms; give --from-ms and --to-ms ({exc})"
         ) from exc
     data = wav_bytes(clip)
-    test_id = audio_test_id(call, args.event, then=args.then)
+    test_id = audio_test_id(call, args.event, then=args.then, over_agent=args.over_agent)
     file = f"clips/{test_id}.wav"
     found = AudioClip(
         file=file, sha256=hashlib.sha256(data).hexdigest(), sample_rate=clip.rate, from_ms=start, to_ms=end
     )
-    case = draft_audio(call, args.event, said=args.said, heard=args.heard, number=args.number, clip=found, then=then)
+    case = draft_audio(
+        call,
+        args.event,
+        said=args.said,
+        heard=args.heard,
+        number=args.number,
+        clip=found,
+        then=then,
+        over_agent=args.over_agent,
+    )
     path, clip_path = config.tests / f"{case.test_id}.yaml", config.tests / file
     for existing in (path, clip_path):
         if existing.exists():
@@ -337,7 +360,7 @@ def _run(config: Config, args: argparse.Namespace) -> int:
                 )
                 target = load_target(config, "target")
             else:
-                target = load_target(config, "target" if mode == "transcript" else "recogniser")
+                target = load_target(config, {"transcript": "target", "barge_in": "session"}.get(mode, "recogniser"))
                 driver = build_driver(config, mode, folders)
             done = asyncio.run(replay(group, driver, target))
         except ConfigError as exc:  # one mode's agent or recogniser does not stop the other mode
@@ -407,6 +430,11 @@ def _parser() -> argparse.ArgumentParser:
         "--then",
         action="store_true",
         help="go on to the agent: the problems the rules find in its first step after it (numbers against --said)",
+    )
+    sub.add_argument(
+        "--over-agent",
+        action="store_true",
+        help="a barge-in test: the line was said while the agent spoke; replayed into the agent's session (LiveKit)",
     )
     sub = command("run", _run, "replay approved tests; exits 0 passed, 1 failed, 2 could not run")
     sub.add_argument("tests", nargs="*", help="test files (default: every one in the tests folder)")
