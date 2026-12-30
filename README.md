@@ -227,7 +227,25 @@ recogniser that never gives a final transcript (an audio test of the same clip t
 detection, or `turn_detection="stt"`, so that it knows when the caller speaks. On a scripted call, the caller's first
 words over the agent's opening were lost on the call and in 2 of 2 replays, and kept when the replay was told the
 warm-up was over; a later barge-in was heard in full, on the call and in replay
-([research](specs/026-barge-in/research.md)). LiveKit only for now.
+([research](specs/026-barge-in/research.md)).
+
+On Pipecat, the words are lost in the user aggregator: its mute strategies (`user_mute_strategies`) drop the caller's
+audio and transcripts while they mute (while the agent speaks, during or until the end of its first speech), though the
+recogniser in front of it hears them. There, `session:` names a function returning the call's processors from the
+recogniser to the user aggregator, built as the call built them:
+
+```python
+def build_session(agent_inputs, started_at):  # -> list of Pipecat processors, the user aggregator last
+    pair = LLMContextAggregatorPair(LLMContext(), user_params=my_user_params())  # VAD, turn and mute settings
+    return [my_stt(), pair.user()]
+```
+
+The replay plays the clip through them while the agent sends back the speaking frames Pipecat's output transport sends
+(and speaks a moment first if it had spoken before the clip), and judges the caller's messages the aggregator wrote. On
+a 3.9 s spoken line with Whisper, a mute while the agent spoke over its first 1.5 s left "like to book a cleaning on
+Friday morning.", a mute until the agent's first speech ended lost the whole line when that speech was in the clip and
+nothing when it came before, and the recogniser alone heard the whole line every time
+([research](specs/029-pipecat-barge-in/research.md)). Mutes during tool calls are not replayed.
 
 ## Following a mishearing into the agent's decision
 
@@ -315,7 +333,8 @@ before you publish a test made from it.
 
 ## What it does not do yet
 
-- Barge-in tests on Pipecat: its records have speaking times, but the replay into a session is built for LiveKit only.
+- Replay a mute during the agent's tool calls in a Pipecat barge-in test (`FunctionCallUserMuteStrategy`): the tool
+  calls are not replayed, so that mute never starts.
 - Time agent speech that never enters the model's context on Pipecat (a filler said with `append_to_context=False`):
   it is counted as part of the next reply.
 - Replay a whole call's timing. A barge-in test replays one caller line into the session while the agent speaks; how

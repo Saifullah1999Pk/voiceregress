@@ -42,7 +42,7 @@ one; `verify` judges the line as the call heard it; `approve` needs `--listened`
 - **FR-002**: A run plays the clip through those processors as 20 ms frames at the speed of speech, at the clip's
   sample rate. After the aggregator, the agent "speaks" each span of `agent_speech` at its time, with the frames
   Pipecat's output transport sends (`BotStartedSpeakingFrame`, `BotSpeakingFrame` every 200 ms,
-  `BotStoppedSpeakingFrame`), upstream and downstream. When the agent had spoken before the clip
+  `BotStoppedSpeakingFrame`) upstream, as the output transport sends them to the processors before it. When the agent had spoken before the clip
   (`agent_first_spoke_before_ms` set), it speaks a moment first, so a mute of the agent's first speech is as it was
   at the clip. No model, voice or tool of the agent's is used.
 - **FR-003**: What was heard is the text of the caller's messages the aggregator writes to its conversation during

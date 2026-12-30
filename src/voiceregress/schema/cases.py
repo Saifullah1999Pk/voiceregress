@@ -187,7 +187,8 @@ class TestCase(Model):
         default=None,
         ge=0,
         description="A barge_in test's: how long before the clip's start the agent first spoke in the call. "
-        "LiveKit's echo-cancellation warm-up (the caller's audio dropped while the agent speaks) runs from then",
+        "LiveKit's echo-cancellation warm-up (the caller's audio dropped while the agent speaks) runs from then; on "
+        "Pipecat, a mute of the agent's first speech is over",
     )
     already_done: list[Step] | None = Field(
         default=None,

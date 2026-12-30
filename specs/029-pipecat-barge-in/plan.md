@@ -3,7 +3,7 @@
 **Architecture:** a Pipecat driver for mode `barge_in` (`adapters/pipecat/session.py`, `SessionDriver`). It builds
 the project's processors from the `session` target and runs `[clip, *processors, agent, collector]` in a Pipecat
 pipeline: the clip source plays the clip in real time; the agent processor, after the user aggregator, sends the
-output transport's speaking frames both ways at the recorded spans (and a moment of speech first when the agent had
+output transport's speaking frames back (upstream) at the recorded spans (and a moment of speech first when the agent had
 spoken before the clip); the collector notes the caller's messages the aggregator writes (each `LLMContextFrame`
 it pushes downstream), its turns (`UserStartedSpeakingFrame` / `UserStoppedSpeakingFrame`) and errors. `run`
 picks the driver by `config.driver`. `draft-audio --over-agent` accepts Pipecat recordings.
