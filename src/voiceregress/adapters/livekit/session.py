@@ -186,14 +186,15 @@ class SessionDriver:
         finals: list[str] = []
         pending: list[str] = []  # words heard but not yet final
         errors: list[str] = []
-        # the caller is speaking; when it last stopped with no final since; when anything was last heard of it
-        state: dict[str, Any] = {"speaking": False, "stopped": None, "last": time.monotonic()}
+        # the caller is speaking; no final since its speech began; when it stopped with no final since; when anything
+        # was last heard of it
+        state: dict[str, Any] = {"speaking": False, "unheard": False, "stopped": None, "last": time.monotonic()}
 
         def transcribed(ev: Any) -> None:
             state["last"] = time.monotonic()
             if ev.is_final:
                 pending.clear()
-                state["stopped"] = None
+                state["unheard"], state["stopped"] = False, None
                 if ev.transcript.strip():
                     finals.append(ev.transcript.strip())
             elif ev.transcript.strip():
@@ -207,7 +208,9 @@ class SessionDriver:
         def caller(ev: Any) -> None:
             state["last"] = time.monotonic()
             was, state["speaking"] = state["speaking"], ev.new_state == "speaking"
-            if was and not state["speaking"]:
+            if state["speaking"] and not was:
+                state["unheard"] = True
+            elif was and not state["speaking"] and state["unheard"]:  # a final may still be on its way
                 state["stopped"] = time.monotonic()
 
         session.on("user_input_transcribed", transcribed)

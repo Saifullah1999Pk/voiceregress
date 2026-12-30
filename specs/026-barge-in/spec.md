@@ -40,7 +40,7 @@ the call heard it; `approve` needs `--listened`.
   `timeout` after the clip: could not run. Heard nothing: a failure. These tests run one at a time.
 - **FR-004**: `draft-audio ... --over-agent` cuts the clip from 300 ms before the agent's turns that overlap the line
   (or the line's start, if earlier) to 500 ms after the line, writes the agent's spoken spans inside it, and whether
-  the agent had spoken earlier in the call (`agent_spoke_before`: then the replay uses up LiveKit's echo-cancellation
+  the agent had spoken earlier in the call (`agent_spoke_before_ms`: then the replay uses up LiveKit's echo-cancellation
   warm-up first, as the call had). It needs
   the line's and the agent's speaking times (a LiveKit recording imported by 0.16 or later); without them it is
   refused, saying why.

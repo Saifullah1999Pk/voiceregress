@@ -311,6 +311,7 @@ def test_the_listener_has_no_model_voice_or_tools_of_its_own():
 
     listener = _Listener()
     assert (listener.llm, listener.tts, listener.tools) == (None, None, [])
+    assert listener._mcp_servers is None  # the session's servers and toolsets are not set up for it
 
 
 async def test_the_agent_stops_speaking_when_its_span_ends(tmp_path):
@@ -447,11 +448,10 @@ class LoudVADStream(vad.VADStream):
             )
 
 
-async def timed_run(tmp_path, case, timeout=8, **options):
+async def timed_run(tmp_path, case, timeout=8, recogniser=None, **options):
     start = time.monotonic()
-    seen = await SessionDriver({"b": tmp_path}, timeout=timeout).run(
-        case, session_of(ToneSTT(), vad=LoudVAD(), **options)
-    )
+    build = session_of(recogniser or ToneSTT(), vad=LoudVAD(), **options)
+    seen = await SessionDriver({"b": tmp_path}, timeout=timeout).run(case, build)
     return seen, time.monotonic() - start
 
 
@@ -521,3 +521,49 @@ async def test_an_error_from_elsewhere_names_the_session(tmp_path):
 
     seen = await SessionDriver({"b": tmp_path}, timeout=3).run(a_test(tmp_path), build)
     assert seen.error is not None and seen.error.startswith("the session:")
+
+
+class TwoFinalsStream(ToneStream):
+    """Two finals for one stretch of speech, 0.3 s apart, a second after it ends (as a recogniser splitting a line)."""
+
+    async def _run(self):
+        speaking, later = False, []
+        async for item in self._input_ch:
+            if not isinstance(item, rtc.AudioFrame):
+                continue
+            loud = any(array("h", bytes(item.data)))
+            if loud and not speaking:
+                speaking = True
+                self._event_ch.send_nowait(stt.SpeechEvent(type=stt.SpeechEventType.START_OF_SPEECH))
+            elif not loud and speaking:
+                speaking = False
+                self._event_ch.send_nowait(stt.SpeechEvent(type=stt.SpeechEventType.END_OF_SPEECH))
+                later.append(asyncio.ensure_future(self._finals()))
+
+    async def _finals(self):
+        for delay, words in ((1.0, "first"), (0.3, "second")):
+            await asyncio.sleep(delay)
+            self._event_ch.send_nowait(
+                stt.SpeechEvent(type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", words)])
+            )
+
+
+class TwoFinalsSTT(ToneSTT):
+    def stream(self, *, language=None, conn_options=None):
+        return TwoFinalsStream(self, conn_options)
+
+
+async def test_a_second_final_soon_after_the_first_is_heard_too(tmp_path):
+    seen = await SessionDriver({"b": tmp_path}, timeout=6).run(
+        end_tone_test(tmp_path), session_of(TwoFinalsSTT(), turn_handling=STT_TURNS)
+    )
+    assert (seen.heard, seen.error) == ("first second", None)
+
+
+async def test_a_late_final_ends_the_wait_for_it(tmp_path):
+    case = a_test(tmp_path, spans=((0, 100),), tail=1.0)
+    prompt, quick = await timed_run(tmp_path, case, aec_warmup_duration=None)
+    late, slow = await timed_run(tmp_path, case, recogniser=LateSTT(delay=1.0), aec_warmup_duration=None)
+    assert (prompt.heard, late.heard) == ("chicken tikka", "late words")
+    assert slow < quick + 1.0, (quick, slow)  # done once it came, not 3 s after the caller stopped
+    assert quick < 5.5, quick  # a final before the speech ended: no wait for a late one (4.5 s measured; +3 s if so)

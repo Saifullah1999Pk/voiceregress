@@ -48,7 +48,7 @@ Not measured: Pipecat (the mode could not run there), a session with a turn-dete
 
 1 critical, 5 important, 13 minor; fixed test-first:
 - **Critical: every replay started a fresh session, so the warm-up dropped the caller's words over any agent turn**,
-  while on the call it covers only the first. A test now records `agent_spoke_before` (drafted from the record), and
+  while on the call it covers only the first. A test now records `agent_spoke_before_ms` (drafted from the record), and
   the replay then has the agent speak silence for the warm-up first. Live on order-agent's session, 2 runs each:
 
 | Test | Replayed as | Heard | Result |
@@ -73,3 +73,28 @@ Mutations after the fixes: 19 of the new code, all caught by a test. Six first s
 ignored or not reported, no settling after the clip, the listener inheriting the session's model, a span played
 from the clip's start, an empty interim taken for words still to come); a test now pins each. The span's test needed
 a longer clip: the caller's committed turn cuts the agent, which hid how long it spoke.
+
+## Re-review of the fixes
+
+0 critical, 1 important, 6 minor; fixed test-first:
+- **Important: a run waited for a committed turn**, but LiveKit commits none when every word was dropped (the warm-up,
+  uninterruptible speech), nor with `interruption.min_words` above the words heard: the mode's main case could only
+  time out as could-not-run. A run now ends once the caller has stopped and nothing more is heard (a final that comes
+  late is waited for 3 s after the caller stopped), and judges what was heard; only interim words never made final
+  could not run. A recogniser that sends no final at all is then heard as nothing (a failure): a session cannot tell
+  it from words dropped, and an audio test of the clip can.
+- `agent_spoke_before_ms` (how long) replaces the yes/no: the warm-up counts the agent's speech, so an earlier turn
+  shorter than it leaves the rest; an earlier turn with no times counts as long enough to end it.
+- An interrupted warm-up replay could not run; recorded agent turns that overlap become one span; the listener takes
+  no MCP servers; tests pin a partial warm-up, errors from another source, and the cases above (a fake voice
+  detection, as with Silero).
+
+Measured again live after these fixes, the tests drafted anew (`--heard "b[ua]ndu"` for line 2, `okay` for line 4),
+2 runs each:
+
+| Test | Replayed as | Heard | Result |
+| --- | --- | --- | --- |
+| line 2, over the agent's opening | drafted (no earlier speech) | "Con, how can I help you?..." | fails, as on the call |
+| line 2 | told the warm-up was over | "Hello, Bandukhan." / "Hello, Bandu Khan." | passes |
+| line 4, over the agent's third turn | drafted (2869 ms of earlier speech, almost all of the 3 s) | "Okay. What is the delivery address..." | passes, as on the call |
+| line 4 | a fresh warm-up | "The delivery address and your phone number." | fails ("okay" lost) |

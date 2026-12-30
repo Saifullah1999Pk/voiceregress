@@ -8,9 +8,10 @@ A fourth mode, `barge_in`, still schema version 1. Its test holds a clip, the on
 really said), `agent_speech` (when the agent spoke on the call, from the start of the clip) and only the checks
 `heard` and `heard_number`. A run builds the project's session (`session:`, a LiveKit `AgentSession`), plays the clip
 into it at the speed of speech while the agent speaks silence for each span, with an agent of voiceregress's that has
-no model, voice or tools and never answers, and judges the session's final transcripts. A test says whether the agent
-had spoken earlier in the call (`agent_spoke_before`); then the replay first uses up LiveKit's echo-cancellation
-warm-up, so the session is as the call's was at the clip. `verify` judges the line as
+no model, voice or tools and never answers, and judges the session's final transcripts. A test says how long the agent
+had spoken earlier in the call (`agent_spoke_before_ms`); the replay first uses up as much of LiveKit's
+echo-cancellation warm-up, with the session's own warm-up setting, so the session is as the call's was at the clip if
+the session function builds it as the call's. `verify` judges the line as
 heard on the call; `approve` needs `--listened`. LiveKit only for now.
 
 ## Why
