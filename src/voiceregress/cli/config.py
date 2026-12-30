@@ -33,7 +33,8 @@ class _File(Model):
     session: str | None = Field(
         default=None,
         pattern=r"^[\w.]+:\w+$",
-        description="package.module:function that builds the agent's session, for barge-in tests (LiveKit)",
+        description="package.module:function that builds the agent's session for barge-in tests: a LiveKit "
+        "AgentSession, or on Pipecat the call's processors from the recogniser to the user aggregator",
     )
     driver: Literal["livekit", "pipecat"] = "livekit"
     store: str = ".voiceregress/calls"

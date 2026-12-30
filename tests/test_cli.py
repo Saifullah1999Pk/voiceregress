@@ -972,16 +972,6 @@ def test_over_agent_needs_speaking_times_and_sets_its_own_clip(project, capsys):
     assert "--over-agent" in capsys.readouterr().err
 
 
-def test_barge_in_replay_is_livekit_only_for_now(tmp_path):
-    from voiceregress.cli.config import ConfigError, load_config
-
-    (tmp_path / "voiceregress.yaml").write_text(
-        "version: 1\ndriver: pipecat\ntarget: a:b\nsession: a:c\nrules: []\n", encoding="utf-8"
-    )
-    with pytest.raises(ConfigError, match="LiveKit"):
-        REAL_DRIVER(load_config(tmp_path / "voiceregress.yaml"), "barge_in", {})
-
-
 def test_over_agent_with_then_is_refused_before_any_rule_runs(project, call_data, monkeypatch, capsys):
     barge_project(project, call_data, monkeypatch)
     monkeypatch.setattr(cli, "follow_findings", lambda *a, **k: (_ for _ in ()).throw(AssertionError("rules ran")))

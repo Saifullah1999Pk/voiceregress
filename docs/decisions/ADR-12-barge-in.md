@@ -12,7 +12,7 @@ voice or tools and never answers, and judges the session's final transcripts. A 
 agent first spoke in the call (`agent_first_spoke_before_ms`): LiveKit's echo-cancellation warm-up is a clock that runs
 from then, so the replay starts it (a moment of the agent speaking) as long before the clip, with the session's own
 warm-up setting. The session is then as the call's was at the clip, if the session function builds it as the call's.
-`verify` judges the line as heard on the call; `approve` needs `--listened`. LiveKit only for now.
+`verify` judges the line as heard on the call; `approve` needs `--listened`. Pipecat since Milestone 29 (below).
 
 ## Why
 
@@ -27,3 +27,19 @@ The agent's words are left out: the session reacts to its speaking, and its mode
 
 The agent's first turn in a record without its speaking times counts as spoken long before the clip (the warm-up
 over): a turn cut before any of its audio played would have left the warm-up to come.
+
+## Amendment (Milestone 29): Pipecat
+
+The same mode and test replay on Pipecat. There the words are lost in the user aggregator, whose mute strategies drop
+the caller's audio and transcripts while they mute, so the replay goes through the call's own processors from the
+recogniser to the user aggregator (`session:` returns them, the aggregator last). The agent sends back, at the
+recorded times, the speaking frames Pipecat's output transport sends to the processors before it, and speaks a moment
+first when it had spoken before the clip: Pipecat's strategies keep a state (the first speech done), not a clock, so
+`agent_first_spoke_before_ms` only says whether. What was heard is the caller's messages the aggregator wrote during
+the run, read before the pipeline is cancelled (a cancel writes a turn left open). Spans are spoken in order from
+one clock, touching ones as one stretch, and keep their recorded length past the clip's end (on both frameworks): a
+mute while the agent speaks holds until it stops, also for words a recogniser gives late. Tool calls are not
+replayed, so a mute during them never starts; a pause inside one recorded agent turn is replayed as speech. Why a
+pipeline of the call's processors and not the whole pipeline: the model, voice and output transport would answer and
+speak differently each time, as on LiveKit. The agent's speech is kept at most 30 s past the clip, well within a run's
+time limit.

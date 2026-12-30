@@ -181,13 +181,15 @@ class TestCase(Model):
     )
     agent_speech: list[Span] | None = Field(
         default=None,
-        description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
+        description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip; a span "
+        "may run past the clip's end (the agent went on speaking)",
     )
     agent_first_spoke_before_ms: int | None = Field(
         default=None,
         ge=0,
         description="A barge_in test's: how long before the clip's start the agent first spoke in the call. "
-        "LiveKit's echo-cancellation warm-up (the caller's audio dropped while the agent speaks) runs from then",
+        "LiveKit's echo-cancellation warm-up (the caller's audio dropped while the agent speaks) runs from then; on "
+        "Pipecat, a mute of the agent's first speech is over",
     )
     already_done: list[Step] | None = Field(
         default=None,
