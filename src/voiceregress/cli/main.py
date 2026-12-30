@@ -48,8 +48,16 @@ MODES = ("transcript", "audio", "audio_then_agent", "barge_in")
 def build_driver(config: Config, mode: str, folders: dict[str, Path]) -> ReplayDriver:
     """``folders``: where each test's file is, for the clips of audio tests."""
     if mode == "barge_in":  # the clip into the agent's own session (ADR-12)
-        if config.driver != "livekit":
-            raise ConfigError("barge-in tests replay into a LiveKit session: Pipecat is not supported yet")
+        if config.driver == "pipecat":
+            try:
+                from voiceregress.adapters.pipecat.session import SessionDriver as PipecatSessionDriver
+            except ImportError as exc:
+                raise ConfigError(f"the pipecat driver needs: pip install 'voiceregress[pipecat]' ({exc})") from exc
+            from loguru import logger
+
+            logger.remove()
+            logger.add(sys.stderr, level="WARNING")
+            return PipecatSessionDriver(folders, timeout=config.timeout)
         try:
             from voiceregress.adapters.livekit.session import SessionDriver
         except ImportError as exc:
@@ -439,7 +447,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--over-agent",
         action="store_true",
-        help="a barge-in test: the line was said while the agent spoke; replayed into the agent's session (LiveKit)",
+        help="a barge-in test: the line was said while the agent spoke; replayed into the agent's session",
     )
     sub = command("run", _run, "replay approved tests; exits 0 passed, 1 failed, 2 could not run")
     sub.add_argument("tests", nargs="*", help="test files (default: every one in the tests folder)")

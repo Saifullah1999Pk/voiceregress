@@ -375,13 +375,22 @@ def test_the_warm_up_clock_runs_from_the_agents_first_speech_however_short(call_
     assert before == 8700 - 1000  # from the greeting's start to the clip's (8.7 s)
 
 
-def test_a_barge_in_draft_needs_a_livekit_call(call_data):
-    """Its replay runs into a LiveKit session only: a Pipecat call's test could never run."""
-    from voiceregress.regression.draft import DraftError, draft_audio
+def test_a_barge_in_draft_from_a_pipecat_call(call_data):
+    """Milestone 29: Pipecat recordings have speaking times since 0.18, and its replay goes through the aggregator."""
+    from voiceregress.regression.draft import draft_audio
     from voiceregress.schema.cases import AudioClip
 
     call_data["source"]["framework"] = "pipecat"
     call = timed(call_data, {1: (0, 1000), 5: (800, 1500)})
     clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=0, to_ms=2000)
-    with pytest.raises(DraftError, match="LiveKit"):
-        draft_audio(call, 5, said="x", heard=None, number=1450, clip=clip, over_agent=True)
+    case = draft_audio(call, 5, said="x", heard=None, number=1450, clip=clip, over_agent=True)
+    assert case.mode == "barge_in" and [(s.from_ms, s.to_ms) for s in case.agent_speech] == [(0, 1000)]
+
+
+def test_a_line_without_speaking_times_says_which_recordings_have_them(call_data):
+    from voiceregress.regression.draft import DraftError, barge_in_window
+
+    with pytest.raises(
+        DraftError, match=r"LiveKit recording imported by voiceregress 0\.16.*Pipecat recording made by"
+    ):
+        barge_in_window(timed(call_data, {1: (0, 1000)}), 5)

@@ -283,7 +283,7 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
     if line.spoke_from_ms is None or line.spoke_to_ms is None:
         raise DraftError(
             f"event {event_seq} has no speaking times: a barge-in test needs a LiveKit recording imported by "
-            "voiceregress 0.16 or later"
+            "voiceregress 0.16 or later, or a Pipecat recording made by 0.18 or later"
         )
     timed = [(n, times) for n, e in enumerate(call.events) if (times := _spoken(e)) is not None]
     over = [t for _, t in timed if t[0] < line.spoke_to_ms and t[1] > line.spoke_from_ms]
@@ -299,7 +299,9 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
         else:
             merged.append([a, b])
     spans = [Span(from_ms=a, to_ms=b) for a, b in merged]
-    before = None  # how long before the clip the agent first spoke: LiveKit's warm-up clock runs from then
+    # how long before the clip the agent first spoke: LiveKit's warm-up clock runs from then; Pipecat's mute of
+    # the agent's first speech is over
+    before = None
     first = next((e for e in call.events if isinstance(e, TurnEvent) and e.speaker == "agent"), None)
     if first is not None and call.events.index(first) < at:
         if first.spoke_from_ms is None:
@@ -370,9 +372,10 @@ def draft_audio(
             clip=clip,
         )
     if over_agent:
-        if call.source.framework != "livekit":
+        if call.source.framework not in ("livekit", "pipecat"):
             raise DraftError(
-                f"barge-in tests replay into a LiveKit session; this call was recorded on {call.source.framework}"
+                "barge-in tests replay into a LiveKit session or a Pipecat pipeline; this call was recorded on "
+                f"{call.source.framework}"
             )
         _, _, spans, before = barge_in_window(call, event_seq)
         return TestCase(
