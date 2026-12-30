@@ -192,7 +192,7 @@ voiceregress approve voice-tests/20261218-154424-16-then.yaml --by "Your name" -
 `argument_said` rules check the numbers the agent used against the line as the caller said it (`--said`), so an agent
 that did exactly what it misheard is found too; the other rules check the call as it went, so asking again after a
 mishearing is no problem. What they find in the agent's first step after the line becomes the test's checks. The line
-must be the caller's last before the agent answered, and every tool call before it must have its result.
+must be the caller's last before the agent answered.
 
 The test, in mode `audio_then_agent`, plays the clip into your recogniser, gives what it heard to your agent as the
 caller's line, after the conversation before it, and judges the agent's first step against what the caller really said:

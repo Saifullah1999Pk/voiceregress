@@ -249,8 +249,6 @@ def draft_audio(
             raise DraftError(
                 f"the result of {', '.join(late)} came after the caller had spoken; that cannot be replayed yet"
             )
-        if never := [e.name for e in open_calls]:  # the model would be replayed a call with no answer
-            raise DraftError(f"{', '.join(never)} has no result before this line; that cannot be replayed")
         answer_to(call, event_seq)  # the agent answered this line alone
         mine = [f for f in then if _first_step_after(call, f.event_seq, at)]
         if not mine:

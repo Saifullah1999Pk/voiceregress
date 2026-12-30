@@ -431,13 +431,20 @@ def test_a_result_right_after_the_line_is_refused_as_late(call_data):
         draft_then(call, line, "It's 1,450 rupees.")
 
 
-def test_a_call_with_no_result_before_the_line_is_refused(call_data):
-    from voiceregress.regression.draft import DraftError
-
+def test_a_call_with_no_result_before_the_line_drafts_as_draft_does(call_data):
+    """Changed test (reason): the final review found that refusing it blocked LiveKit records that replay right
+    (LiveKit leaves out a call with no result, on the call and in the replay); plain draft accepts the same history."""
     del call_data["events"][2]  # look_up never answered
     for i, event in enumerate(call_data["events"]):
         event["seq"] = i + 1
     call = parse(CallRecord, call_data)
     line = next(e.seq for e in call.events if getattr(e, "text", "") == "It’s 1,750 rupees.")
-    with pytest.raises(DraftError, match="look_up has no result"):
-        draft_then(call, line, "It's 1,450 rupees.")
+    assert draft_then(call, line, "It's 1,450 rupees.").mode == "audio_then_agent"
+
+
+def test_verify_of_an_empty_line_shows_why_the_agents_step_failed(call_data):
+    call_data["events"][4]["text"] = ""
+    assert verify(parse(CallRecord, call_data), then_case()) == [
+        "the recogniser heard nothing",
+        "after hearing nothing: confirm was called with total = 1750, which the caller had not said",
+    ]

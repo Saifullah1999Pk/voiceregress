@@ -43,7 +43,7 @@ needs `--listened`.
   said it, the other rules the call as it went, and the problems they find in the agent's first step after the line
   are its checks; the hearing checks are then
   optional. No such problem, a line the caller went on from before the agent answered, a note of the agent's code
-  before its answer, a line it never answered, or a tool call before the line without its result: refused, saying why.
+  before its answer, a line it never answered, or a tool's result that came after the line: refused, saying why.
   (Changed in review: `--then N` took a finding of the call as heard, where an agent that did what it misheard
   looks right.)
 - **FR-006**: `verify` judges the line as heard on the call and the agent's reply on the call, and finds the test

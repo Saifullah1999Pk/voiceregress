@@ -31,8 +31,11 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
         except DraftError as exc:
             raise ApprovalError(str(exc)) from exc
         seen = Observation(heard=line.text, said=done.said, tool_calls=done.tool_calls)
-        if not judge_decision(case, seen):
+        decision = judge_decision(case, seen)
+        if not decision:
             return []  # only the hearing failed on the call: that is an audio test, not a decision's (ADR-08)
+        if not seen.heard.strip():  # judge stops at "heard nothing": say too why the agent's step failed
+            return [*judge(case, seen), *(f"after hearing nothing: {reason}" for reason in decision)]
         return judge(case, seen)
     try:
         recorded = recorded_steps(call, case.origin.event_seq)

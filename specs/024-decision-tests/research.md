@@ -66,11 +66,15 @@ not run" ("mode: Input should be 'transcript' or 'audio'") and exited 2.
   as it went (`follow_findings`).
 - `verify` judges the agent's step on its own (`judge_decision`): a call that heard an empty line no longer made a
   test useful through "the recogniser heard nothing".
-- A tool's result right after the line is refused as late, not as "did not answer"; a tool call before the line with
-  no result at all is refused too.
+- A tool's result right after the line is refused as late, not as "did not answer". A tool call before the line with
+  no result at all was refused too, until the final check: that blocked LiveKit records that replay right (LiveKit
+  leaves such a call out, on the call and in the replay), and plain `draft` accepts the same history.
 - Known limit, kept: `argument_said` reports each number once per call, so if the agent had already used the number
   unprompted before the line, the first step after it has no finding and `--then` refuses. Write that test's check
   by hand.
 - Kept: the model shown is the recogniser's alone when the agent did not run (it gave nothing).
 
 42 mutations of the new code in all, each caught by a test.
+
+Final check of these fixes: 0 critical, 0 important, 2 minor (the unanswered-call refusal above, removed; `verify` of
+an empty line now also says why the agent's step failed).
