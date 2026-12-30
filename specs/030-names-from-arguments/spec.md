@@ -30,18 +30,20 @@ arguments and its result. The caller's first name said alone ("Thanks, Sara") is
   `name: [customer_name, caller_name, full_name, first_name, last_name, contact_name]` (not a bare `name`, which a
   tool may use for a thing), `address: [address, street_address, home_address]`, `email: [email, email_address]`.
   Kinds follow the rules of `patterns` kinds; `phone`, or one argument under two kinds, is refused.
-- **FR-002**: Import first collects, from every tool call's arguments at any depth, each string value of a named
-  argument (trimmed, at least 2 characters). Each value is then replaced wherever it stands as whole words in any text
-  the call's redaction reads (case and spacing ignored), with one label per value, the same label for every writing.
-  For kind `name`, each word of the value (at least 2 letters) is replaced too, with the value's label. Longer values
-  are replaced before shorter ones. This runs before the patterns and phone numbers.
+- **FR-002** (as amended by the reviews): Import first collects, from every tool call's arguments at any depth, each
+  string value of a named argument (trimmed, at least 2 characters, with a letter, not a placeholder). Each value is
+  then replaced wherever it stands as whole words in any text the call's redaction reads (case ignored, and whatever
+  stands between its words), as written and as the patterns and phone numbers leave it, with one label per value. For
+  kind `name`, each word of the value (at least 2 letters, not a title, particle or placeholder word) is replaced too,
+  with the value's label. Longer values go before shorter ones. This runs after the patterns and phone numbers and
+  never cuts into a label.
 - **FR-003**: `import` counts these replacements with the others; a call with none is unchanged.
 - **FR-004**: README "Personal data" and the "not yet" list; configuration description.
 
 ## Success Criteria
 
-- **SC-001**: A call where the caller spells out a name and an address and the agent books with them imports with no
-  trace of either in its text.
+- **SC-001**: A call where the caller says a name and an address as the agent then books them imports with no trace
+  of either in its text.
 - **SC-002**: Tests drafted from it still verify against it: the model sees the label in the caller's line and is
   judged on the label in the tool call.
 
@@ -61,3 +63,10 @@ value's words may differ; a project's argument names add to the usual ones (`def
 out), so naming one no longer drops the rest; a kind `phone`, or one argument under two kinds, is refused. Documented
 in the README: names spelled out, emails said aloud, accents, names only in results or instructions, and a person's
 argument given something else.
+
+Second review: 0 critical, 1 important, 6 minor. Fixed: a value a phone number or a pattern took part of (an address
+ending in a phone number, an email with one inside) leaked its rest, since the values went last; each value now also
+matches as the patterns and phones leave it, labels and all. Near placeholders ("Unknown Caller"), values with no
+letter or only particles, and a name's placeholder words alone are left; a project kind cannot take one of the usual
+argument names while they are on; the marks that complete a letter (Indic vowel signs) belong to its word. Accepted
+and in the README: a pattern that took part of a name by the words around it can leave that person two labels.

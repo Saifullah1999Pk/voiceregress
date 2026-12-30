@@ -341,6 +341,14 @@ class Redaction(Model):
             for name in names:
                 if kinds.setdefault(name.casefold(), kind) != kind:
                     raise ValueError(f"arguments: {name!r} is under two kinds, {kinds[name.casefold()]} and {kind}")
+        if self.default_arguments:
+            usual = {name: kind for kind, names in ARGUMENTS.items() for name in names}
+            for name, kind in kinds.items():
+                if usual.get(name, kind) != kind:
+                    raise ValueError(
+                        f"arguments: {name!r} is one of the usual {usual[name]} arguments; to give it another kind, "
+                        "set default_arguments: false"
+                    )
         return self
 
     def all_arguments(self) -> dict[str, list[str]]:
@@ -358,13 +366,32 @@ ARGUMENTS = {
     "email": ["email", "email_address"],
 }
 _A_LABEL = re.compile(r"\[[a-z][a-z_-]*-[A-Z]+\]")
-_TOKEN = re.compile(r"[^\W_]+")  # a value's words and figures; what stands between them may be written otherwise
-_NAME_WORD = re.compile(r"[^\W\d_]{2,}")
-# Values that say no name was given: they would replace ordinary words everywhere.
+
+
+def _class_of(codes: list[int]) -> str:
+    """A regex character class body for these code points, as ranges."""
+    out, start, last = [], None, None
+    for code in [*codes, -2]:
+        if start is not None and code == last + 1:  # type: ignore[operator]
+            last = code
+            continue
+        if start is not None:
+            out.append(re.escape(chr(start)) + ("-" + re.escape(chr(last)) if last != start else ""))  # type: ignore[arg-type]
+        start = last = code
+    return "".join(out)
+
+
+# The marks that complete a letter (an Indic vowel sign, an accent written apart): part of a word, though not \w.
+_MARKS = _class_of([c for c in range(0x300, 0x10000) if unicodedata.category(chr(c)).startswith("M")])
+_IN_WORD = rf"[\w{_MARKS}]"
+_BETWEEN = rf"(?:[^\w{_MARKS}]|_)"  # what may stand between a value's words, written another way
+# Values that say no name was given, and words of such values: they would replace ordinary words everywhere.
 _PLACEHOLDERS = {
-    "unknown", "n/a", "na", "none", "null", "nil", "not given", "not provided", "not available", "anonymous", "guest",
-    "customer", "caller", "user", "test", "tbd", "name", "customer name", "full name", "first name", "last name",
+    "unknown", "n a", "na", "none", "null", "nil", "not given", "not provided", "not available", "not specified",
+    "anonymous", "guest", "customer", "caller", "user", "test", "tbd", "name", "customer name", "full name",
+    "first name", "last name", "no name",
 }  # fmt: skip
+_PLACEHOLDER_WORDS = {word for value in _PLACEHOLDERS for word in value.split()}
 # Titles and particles of a name: replaced with the whole name, never alone.
 _NAME_PARTICLES = {
     "mr", "mrs", "ms", "miss", "dr", "sir", "madam", "prof", "jr", "sr", "de", "del", "della", "la", "le", "van",
@@ -372,13 +399,39 @@ _NAME_PARTICLES = {
 }  # fmt: skip
 
 
-def _outside_labels(text: str, pattern: re.Pattern[str], replace: Callable[[re.Match[str]], str]) -> str:
-    """``pattern`` replaced in ``text`` but inside the labels already there."""
-    out, at = [], 0
-    for label in _A_LABEL.finditer(text):
-        out += [pattern.sub(replace, text[at : label.start()]), label[0]]
-        at = label.end()
-    return "".join([*out, pattern.sub(replace, text[at:])])
+def _words(text: str) -> list[str]:
+    """Runs of letters, figures and the marks that complete letters."""
+    out: list[str] = []
+    word = ""
+    for ch in text:
+        if ch.isalnum() or unicodedata.category(ch).startswith("M"):
+            word += ch
+        else:
+            out, word = ([*out, word] if word else out), ""
+    return [*out, word] if word else out
+
+
+def _no_name(text: str, kind: str) -> bool:
+    """A value that names no one: no letter, a placeholder, or (a name) only titles and particles."""
+    words = [w.casefold() for w in _words(text)]
+    if not any(ch.isalpha() for ch in text) or " ".join(words) in _PLACEHOLDERS:
+        return True
+    if all(w in _PLACEHOLDER_WORDS for w in words):
+        return True
+    return kind == "name" and all(w in _NAME_PARTICLES or w in _PLACEHOLDER_WORDS for w in words)
+
+
+def _not_cutting_labels(text: str, pattern: re.Pattern[str], replace: Callable[[re.Match[str]], str]) -> str:
+    """``pattern`` replaced in ``text``, but never where a match would cut into a label already there."""
+    labels = [m.span() for m in _A_LABEL.finditer(text)]
+
+    def whole(match: re.Match[str]) -> str:
+        a, b = match.span()
+        if any(a < end and b > start and not (a <= start and b >= end) for start, end in labels):
+            return match[0]
+        return replace(match)
+
+    return pattern.sub(whole, text)
 
 
 def _always(key: str) -> Callable[[str], str]:
@@ -397,10 +450,9 @@ def _captured(call: CallRecord, arguments: dict[str, list[str]]) -> list[tuple[s
                 kind = names.get(str(key).casefold())
                 if kind is not None and isinstance(inner, str):
                     text = " ".join(inner.split())
-                    placeholder = text.casefold().strip(" .") in _PLACEHOLDERS
                     if (
                         len(text) >= 2
-                        and not placeholder
+                        and not _no_name(text, kind)
                         and not _A_LABEL.fullmatch(text)
                         and (kind, text) not in found
                     ):
@@ -483,18 +535,40 @@ class _Labels:
 
     def capture(self, captured: list[tuple[str, str]]) -> None:
         """Values the agent gave its tools: each replaced as whole words, whatever stands between them, the longest
-        first; a name's words too (not its titles or particles), each with the name's label (the first name's, for a
-        word two names share)."""
+        first, as written and as the patterns and phone numbers leave it (labels in it); a name's words too (not its
+        titles, particles or placeholder words), each with the name's label (the first name's, for a word two names
+        share)."""
         wholes, words = [], []
+        counted = self.count.copy()  # cleaning the values here replaces nothing in the call
         for kind, value in captured:
             key = value.casefold()
-            if tokens := _TOKEN.findall(value):
-                wholes.append((len(value), kind, key, r"[\W_]+".join(map(re.escape, tokens))))
+            for form in dict.fromkeys([value, self._others_out(value)]):
+                pieces = re.split(f"({_A_LABEL.pattern})", form)
+                parts = [
+                    re.escape(p) if _A_LABEL.fullmatch(p) else f"{_BETWEEN}+".join(map(re.escape, _words(p)))
+                    for p in pieces
+                ]
+                body = f"{_BETWEEN}*".join(part for part in parts if part)
+                if body:
+                    wholes.append((len(form), kind, key, body))
             if kind == "name":
-                alone = [w for w in _NAME_WORD.findall(value) if w.casefold() not in _NAME_PARTICLES]
+                alone = [
+                    w
+                    for w in _words(value)
+                    if sum(ch.isalpha() for ch in w) >= 2
+                    and w.casefold() not in _NAME_PARTICLES
+                    and w.casefold() not in _PLACEHOLDER_WORDS
+                ]
                 words += [(len(w), kind, key, re.escape(w)) for w in alone]
+        self.count = counted
         for _, kind, key, pattern in sorted(wholes, key=lambda w: -w[0]) + sorted(words, key=lambda w: -w[0]):
-            self._captured.append((kind, key, re.compile(rf"(?<!\w){pattern}(?!\w)", re.IGNORECASE)))
+            self._captured.append((kind, key, re.compile(rf"(?<!{_IN_WORD}){pattern}(?!{_IN_WORD})", re.IGNORECASE)))
+
+    def _others_out(self, value: str) -> str:
+        """The text with the patterns and phone numbers replaced."""
+        for kind, pattern in self._patterns:
+            value = pattern.sub(self._replacer(kind, lambda t: " ".join(t.casefold().split())), value)
+        return self._phones_out(value) if self._phones else value
 
     def clean(self, value: Any, *, key: bool = False) -> Any:
         if isinstance(value, dict):
@@ -502,13 +576,10 @@ class _Labels:
         if isinstance(value, list):
             return [self.clean(v) for v in value]
         if isinstance(value, str):
-            for kind, pattern in self._patterns:
-                value = pattern.sub(self._replacer(kind, lambda t: " ".join(t.casefold().split())), value)
-            if self._phones:
-                value = self._phones_out(value)
+            value = self._others_out(value)
             if not key:  # last, so a name never takes part of a number or a pattern's text; an argument's name stays
                 for kind, said, pattern in self._captured:
-                    value = _outside_labels(value, pattern, self._replacer(kind, _always(said)))
+                    value = _not_cutting_labels(value, pattern, self._replacer(kind, _always(said)))
             return value
         return value  # a number stays a number: as a label it would change what a test compares
 

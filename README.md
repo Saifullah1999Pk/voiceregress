@@ -342,7 +342,8 @@ passed to a tool or one heard differently from what the tool got ("Sarah" for "S
 caught; nor are a name spelled out ("S-A-R-A"), an email said aloud ("sara at example dot com"), a name written
 without its accents ("Jose" for "José"), or a name only a tool's result or the agent's instructions hold. A word of a
 name that is also a common word ("Will", "May") is replaced wherever it stands, and so is anything a person's argument
-was given that is not a person. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its
+was given that is not a person. A pattern of yours that took part of a name by the words around it ("(?<=my name is
+)sara") can leave that person two labels. Nor is a phone number a tool was given as a plain number (`3001234567`): changing its
 type would change what a test compares. Without a `region`, two phone numbers right next to each other can leave the
 end of the second in the text ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen
 at all ("415 555 0132"). With one, a number the patterns miss, grouped oddly and with other digits next to it

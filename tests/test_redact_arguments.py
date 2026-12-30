@@ -252,3 +252,96 @@ def test_a_kind_that_cannot_work_is_refused(arguments, message):
 
     with pytest.raises(SchemaError, match=message):
         parse(Redaction, {"arguments": arguments})
+
+
+# Second review of Milestone 30.
+@pytest.mark.parametrize(
+    ("arguments", "said", "options", "gone"),
+    [
+        (
+            {"address": "House 12, Street 5, Islamabad, 0300 1234567"},
+            "House 12, Street 5, Islamabad, 0300 1234567.",
+            {"region": "PK"},
+            "Islamabad",
+        ),
+        ({"email": "sara03001234567@gmail.com"}, "It's sara03001234567@gmail.com.", {"region": "PK"}, "gmail"),
+        (
+            {"address": "House 12, Street 5, Islamabad"},
+            "House 12, Street 5, Islamabad.",
+            {"patterns": {"address": [r"house \d+"]}},
+            "Islamabad",
+        ),
+    ],
+)
+def test_a_value_a_phone_or_a_pattern_took_part_of_is_still_replaced_whole(arguments, said, options, gone):
+    call, _, text = imported({3: {"arguments": arguments}, 2: {"text": said}}, **options)
+    assert gone not in text, text
+    kind = next(iter(arguments))
+    label = call.events[2].arguments[kind]
+    assert re.fullmatch(rf"\[{kind}-[A-Z]\]", label) and label in call.events[1].text, call.events[1].text
+    assert call.events[1].text.count("[") == 1, call.events[1].text
+
+
+def test_a_name_a_pattern_took_part_of_leaves_no_trace():
+    """A pattern that looks at the words around (here "my name is") cannot be run on the value alone: the person can
+    get two labels, but none of the name stays."""
+    call, _, _ = imported(
+        {3: {"arguments": {"customer_name": "Sara Malik"}}, 2: {"text": "my name is Sara Malik"}},
+        patterns={"name": ["(?<=my name is )sara"]},
+    )
+    assert re.fullmatch(r"my name is \[name-[A-Z]\]( \[name-[A-Z]\])?", call.events[1].text), call.events[1].text
+
+
+@pytest.mark.parametrize("value", ["Unknown Caller", "not specified", "N.A.", "Anonymous caller"])
+def test_a_near_placeholder_replaces_no_ordinary_word(value):
+    call, _, _ = imported(
+        {3: {"arguments": {"customer_name": value}}, 2: {"text": "The caller is unknown; I have not specified."}}
+    )
+    assert call.events[1].text == "The caller is unknown; I have not specified."
+
+
+@pytest.mark.parametrize("value", ["12 5", "Al", "Dr"])
+def test_a_value_with_no_name_in_it_is_left(value):
+    call, _, _ = imported(
+        {3: {"arguments": {"customer_name": value}}, 2: {"text": "Table 12, 5 people, al fresco, dr."}}
+    )
+    assert call.events[1].text == "Table 12, 5 people, al fresco, dr."
+
+
+def test_a_name_with_vowel_signs_is_one_word():
+    call, _, _ = imported({3: {"arguments": {"customer_name": "राहुल शर्मा"}}, 2: {"text": "मैं राहुल हूँ, रोहिल नहीं। शर्त"}})
+    assert call.events[1].text == "मैं [name-A] हूँ, रोहिल नहीं। शर्त"
+
+
+def test_a_project_kind_cannot_take_a_usual_argument_silently():
+    from voiceregress.schema.base import SchemaError
+
+    with pytest.raises(SchemaError, match="customer_name"):
+        parse(Redaction, {"arguments": {"account": ["customer_name"]}})
+    parse(Redaction, {"arguments": {"account": ["customer_name"]}, "default_arguments": False})
+
+
+def test_checking_the_values_counts_nothing():
+    _, counts, _ = imported(
+        {
+            3: {"arguments": {"address": "House 12, Islamabad, 0300 1234567"}},
+            2: {"text": "House 12, Islamabad, 0300 1234567."},
+        },
+        region="PK",
+    )
+    assert counts == {"phone": 2, "address": 2}
+
+
+def test_a_value_of_placeholder_words_of_any_kind_is_left():
+    call, _, _ = imported({3: {"arguments": {"address": "unknown caller"}}, 2: {"text": "An unknown caller."}})
+    assert call.events[1].text == "An unknown caller."
+
+
+def test_a_names_placeholder_word_is_not_replaced_alone():
+    call, _, _ = imported({3: {"arguments": {"customer_name": "Sara Guest"}}, 2: {"text": "Sara Guest. A guest."}})
+    assert call.events[1].text == "[name-A]. A guest."
+
+
+def test_a_word_is_not_matched_before_the_mark_that_completes_its_last_letter():
+    call, _, _ = imported({3: {"arguments": {"customer_name": "राह शर्मा"}}, 2: {"text": "राहुल"}})
+    assert call.events[1].text == "राहुल"
