@@ -373,3 +373,15 @@ def test_the_warm_up_clock_runs_from_the_agents_first_speech_however_short(call_
     call = timed(call_data, {1: (1000, 1300)})  # a 0.3 s greeting at 1 s
     _, _, _, before = barge_in_window(call, 11)
     assert before == 8700 - 1000  # from the greeting's start to the clip's (8.7 s)
+
+
+def test_a_barge_in_draft_needs_a_livekit_call(call_data):
+    """Its replay runs into a LiveKit session only: a Pipecat call's test could never run."""
+    from voiceregress.regression.draft import DraftError, draft_audio
+    from voiceregress.schema.cases import AudioClip
+
+    call_data["source"]["framework"] = "pipecat"
+    call = timed(call_data, {1: (0, 1000), 5: (800, 1500)})
+    clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=0, to_ms=2000)
+    with pytest.raises(DraftError, match="LiveKit"):
+        draft_audio(call, 5, said="x", heard=None, number=1450, clip=clip, over_agent=True)

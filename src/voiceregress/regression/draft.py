@@ -324,6 +324,10 @@ def draft_audio(
             clip=clip,
         )
     if over_agent:
+        if call.source.framework != "livekit":
+            raise DraftError(
+                f"barge-in tests replay into a LiveKit session; this call was recorded on {call.source.framework}"
+            )
         _, _, spans, before = barge_in_window(call, event_seq)
         return TestCase(
             schema_version=1,

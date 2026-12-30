@@ -1,6 +1,7 @@
 """The Pipecat recorder writes a folder the shared reader imports, and never disturbs the call."""
 
 import asyncio
+import copy
 import json
 
 import pytest
@@ -652,3 +653,503 @@ async def test_only_googles_signatures_with_a_bookmark_are_kept_as_given(tmp_pat
         if "thought_signature" in line
     ]
     assert len(signed) == 1 and '"AnRleHQ="' in signed[0]
+
+
+# Milestone 27: when each turn was spoken, from Pipecat's speaking frames.
+class FixedClock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+async def at(rec, clock, when, frame):
+    clock.now = 1000.0 + when
+    await rec.on_push_frame(pushed(frame))
+
+
+async def show_at(rec, clock, when, *messages):
+    clock.now = 1000.0 + when
+    await show(rec, *messages)
+
+
+def speaking():
+    from pipecat.frames.frames import (
+        BotStartedSpeakingFrame,
+        BotStoppedSpeakingFrame,
+        InterruptionFrame,
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+    )
+
+    return (
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+        BotStartedSpeakingFrame,
+        BotStoppedSpeakingFrame,
+        InterruptionFrame,
+    )
+
+
+USER2 = {"role": "user", "content": "And on Monday?"}
+
+
+async def a_timed_call(tmp_path, cut=False, still_speaking=False):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    user_on, user_off, bot_on, bot_off, interruption = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 10.0, user_on())
+    await at(rec, clock, 12.0, user_off())
+    await show_at(rec, clock, 12.5, SYSTEM, USER)
+    await at(rec, clock, 13.0, bot_on())
+    if cut:
+        await at(rec, clock, 13.9, user_on())
+        await at(rec, clock, 14.0, interruption())
+        await at(rec, clock, 14.1, bot_off())
+        await at(rec, clock, 15.0, user_off())
+    else:
+        if not still_speaking:
+            await at(rec, clock, 15.0, bot_off())
+        await at(rec, clock, 16.0, user_on())
+        await at(rec, clock, 17.0, user_off())
+    await show_at(rec, clock, 17.5, SYSTEM, USER, REPLY, USER2)
+    await rec.cleanup()
+    return RecordingSource().load(rec.folder)
+
+
+def turns(call):
+    return [(e.speaker, e.spoke_from_ms, e.spoke_to_ms, e.interrupted) for e in call.events if e.type == "turn"]
+
+
+async def test_turns_carry_when_they_were_spoken(tmp_path):
+    from voiceregress.evaluation.timing import Reply, replies
+
+    call = await a_timed_call(tmp_path)
+    assert turns(call) == [("caller", 0, 2000, None), ("agent", 3000, 5000, None), ("caller", 6000, 7000, None)]
+    assert replies(call) == [Reply(event_seq=2, after_ms=1000)]
+
+
+async def test_an_agent_the_caller_cut_off_is_marked(tmp_path):
+    from voiceregress.evaluation.timing import CutOff, cut_offs
+
+    call = await a_timed_call(tmp_path, cut=True)
+    assert turns(call)[1] == ("agent", 3000, 4100, True)
+    assert turns(call)[2][3] is None  # the caller's turn is never the one cut off
+    assert cut_offs(call) == [CutOff(event_seq=2, into_ms=900)]
+
+
+async def test_an_agent_still_speaking_when_its_message_is_written_has_only_its_start(tmp_path):
+    call = await a_timed_call(tmp_path, still_speaking=True)
+    assert turns(call)[1] == ("agent", 3000, None, None)
+
+
+async def test_two_replies_in_one_batch_are_left_without_times(tmp_path):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    _, _, bot_on, bot_off, _ = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 1.0, bot_on())
+    await at(rec, clock, 2.0, bot_off())
+    await at(rec, clock, 3.0, bot_on())
+    await at(rec, clock, 4.0, bot_off())
+    await show_at(
+        rec, clock, 5.0, SYSTEM, {"role": "assistant", "content": "Hello."}, {"role": "assistant", "content": "Anyone?"}
+    )
+    await rec.cleanup()
+    assert [t[1:3] for t in turns(RecordingSource().load(rec.folder))] == [(None, None), (None, None)]
+
+
+async def test_an_interruption_while_the_agent_is_silent_marks_nothing(tmp_path):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    _, _, bot_on, bot_off, interruption = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 1.0, bot_on())
+    await at(rec, clock, 2.0, bot_off())
+    await at(rec, clock, 3.0, interruption())
+    await show_at(rec, clock, 4.0, SYSTEM, REPLY)
+    await rec.cleanup()
+    assert turns(RecordingSource().load(rec.folder)) == [("agent", 0, 1000, None)]
+
+
+async def aggregator_call(tmp_path, barge=False, noise=False, speech=0.4):
+    """A Pipecat 1.19 pipeline as an agent builds one, its services faked: the real user aggregator (voice detection
+    starts a turn, a speech timeout ends it), a model, a real TTS service and a real output transport, which pushes the
+    bot's speaking frames upstream, and the real assistant aggregator. Two caller lines; with ``barge`` the second
+    cuts into the first reply; with ``noise`` a cough comes first."""
+    import math
+    import struct
+
+    from pipecat.frames.frames import (
+        LLMFullResponseEndFrame,
+        LLMFullResponseStartFrame,
+        LLMTextFrame,
+        OutputAudioRawFrame,
+        TranscriptionFrame,
+        TTSAudioRawFrame,
+        VADUserStartedSpeakingFrame,
+        VADUserStoppedSpeakingFrame,
+    )
+    from pipecat.pipeline.pipeline import Pipeline
+    from pipecat.pipeline.runner import PipelineRunner
+    from pipecat.pipeline.task import PipelineParams, PipelineTask
+    from pipecat.processors.aggregators.llm_response_universal import (
+        LLMContextAggregatorPair,
+        LLMUserAggregatorParams,
+    )
+    from pipecat.processors.frame_processor import FrameProcessor
+    from pipecat.services.tts_service import TTSService
+    from pipecat.transports.base_output import BaseOutputTransport
+    from pipecat.transports.base_transport import TransportParams
+    from pipecat.turns.user_start.vad_user_turn_start_strategy import VADUserTurnStartStrategy
+    from pipecat.turns.user_stop.speech_timeout_user_turn_stop_strategy import SpeechTimeoutUserTurnStopStrategy
+    from pipecat.turns.user_turn_strategies import UserTurnStrategies
+
+    rate = 16000
+
+    class Model(FrameProcessor):
+        replies = 0
+
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM:
+                if not frame.speculation and frame.context.get_messages()[-1].get("role") == "user":
+                    await asyncio.sleep(0.1)
+                    Model.replies += 1
+                    await self.push_frame(LLMFullResponseStartFrame())
+                    await self.push_frame(LLMTextFrame(f"Reply {Model.replies} first. "))
+                    await self.push_frame(LLMTextFrame(f"Reply {Model.replies} second."))
+                    await self.push_frame(LLMFullResponseEndFrame())
+                return
+            await self.push_frame(frame, direction)
+
+    class Voice(TTSService):
+        def __init__(self, **kw):
+            super().__init__(push_start_frame=True, push_stop_frames=True, sample_rate=rate, **kw)
+
+        def can_generate_metrics(self):
+            return False
+
+        async def run_tts(self, text, context_id):
+            audio = b"".join(struct.pack("<h", int(8000 * math.sin(i / 8))) for i in range(int(rate * speech)))
+            for i in range(0, len(audio), rate // 50 * 2):
+                yield TTSAudioRawFrame(audio[i : i + rate // 50 * 2], rate, 1, context_id=context_id)
+
+    class Output(BaseOutputTransport):
+        async def start(self, frame):
+            await super().start(frame)
+            await self.set_transport_ready(frame)
+
+        async def write_frame(self, frame):
+            if isinstance(frame, OutputAudioRawFrame):
+                await asyncio.sleep(len(frame.audio) / 2 / rate)  # in real time, as a socket paces it
+            return True
+
+    rec = recorder(tmp_path)
+    context = LLMContext(messages=[SYSTEM])
+    pair = LLMContextAggregatorPair(
+        context,
+        user_params=LLMUserAggregatorParams(
+            user_turn_strategies=UserTurnStrategies(
+                start=[VADUserTurnStartStrategy()], stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.2)]
+            )
+        ),
+    )
+    output = Output(TransportParams(audio_out_enabled=True, audio_out_sample_rate=rate))
+    task = PipelineTask(
+        Pipeline([pair.user(), Model(), Voice(), output, pair.assistant()]), params=PipelineParams(), observers=[rec]
+    )
+
+    async def caller():
+        await asyncio.sleep(0.5)
+        if noise:  # voice detection hears it; no words
+            await task.queue_frames([VADUserStartedSpeakingFrame()])
+            await asyncio.sleep(0.3)
+            await task.queue_frames([VADUserStoppedSpeakingFrame()])
+            await asyncio.sleep(6.5)  # past Pipecat's timeout for a turn with no words: its own turn, ended
+        for n, words in enumerate(["A cleaning on Friday.", "Yes please."]):
+            await task.queue_frames([VADUserStartedSpeakingFrame()])
+            await asyncio.sleep(0.8)
+            await task.queue_frames([TranscriptionFrame(words, "u", "now"), VADUserStoppedSpeakingFrame()])
+            await asyncio.sleep(0.4 + speech / 2 if barge and n == 0 else 1.5 + 2 * speech)
+        await asyncio.sleep(0.5)
+        await task.queue_frames([EndFrame()])
+
+    await asyncio.wait_for(asyncio.gather(PipelineRunner(handle_sigint=False).run(task), caller()), 40)
+    return RecordingSource().load(rec.folder)
+
+
+def said(call):
+    return [
+        (e.speaker, e.text.split()[0], e.spoke_from_ms, e.spoke_to_ms, e.interrupted)
+        for e in call.events
+        if e.type == "turn"
+    ]
+
+
+async def test_a_real_pipecat_call_gives_both_speakers_times_and_its_replies(tmp_path):
+    from voiceregress.evaluation.timing import replies
+
+    call = await aggregator_call(tmp_path)
+    turns_ = said(call)
+    assert [t[0] for t in turns_] == ["caller", "agent", "caller", "agent"]
+    assert all(t[2] is not None and t[3] is not None for t in turns_), turns_
+    measured = replies(call)
+    assert len(measured) == 2 and all(200 <= r.after_ms <= 800 for r in measured), measured
+
+
+async def test_a_reply_cut_before_its_words_were_kept_leaves_the_next_reply_its_own_times(tmp_path):
+    call = await aggregator_call(tmp_path, barge=True)
+    turns_ = said(call)
+    caller2 = next(t for t in turns_ if t[1] == "Yes")
+    reply2 = next(t for t in turns_ if t[1] == "Reply" and turns_.index(t) > turns_.index(caller2))
+    assert reply2[2] > caller2[3] and reply2[4] is None, turns_  # after the caller's line, and never cut off
+
+
+async def test_a_cough_before_the_first_line_is_not_its_start(tmp_path):
+    call = await aggregator_call(tmp_path, noise=True)
+    first = next(e for e in call.events if e.type == "turn" and e.speaker == "caller")
+    assert first.offset_ms - first.spoke_from_ms < 2000  # the line's own speech (0.8 s), not the cough 7 s before
+
+
+async def test_a_caller_turn_in_two_stretches_keeps_its_first_start_and_a_stray_stop_changes_nothing(tmp_path):
+    """Changed test (reason): the review found that in Pipecat a turn's stop then a start is a new turn; one turn of
+    two stretches of speech is two voice-detection stretches inside it."""
+    from pipecat.frames.frames import VADUserStartedSpeakingFrame as Heard
+    from pipecat.frames.frames import VADUserStoppedSpeakingFrame as Quiet
+
+    from voiceregress.adapters.pipecat import recorder as module
+
+    user_on, user_off, _, _, _ = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 10.2, Heard(start_secs=0.2, timestamp=1010.2))
+    await at(rec, clock, 10.3, user_on())
+    await at(rec, clock, 11.8, Quiet(stop_secs=0.8, timestamp=1011.8))  # spoke until 11.0
+    await at(rec, clock, 11.7, Heard(start_secs=0.2, timestamp=1011.7))  # again from 11.5
+    await at(rec, clock, 12.8, Quiet(stop_secs=0.8, timestamp=1012.8))  # until 12.0
+    await at(rec, clock, 12.9, Quiet(stop_secs=0.8, timestamp=1012.9))  # a copy of the stop
+    await show_at(rec, clock, 13.0, SYSTEM, USER)  # written before the turn's stop, as Pipecat does
+    await at(rec, clock, 13.0, user_off())
+    await rec.cleanup()
+    assert turns(RecordingSource().load(rec.folder)) == [("caller", 0, 2000, None)]
+
+
+async def test_the_callers_speech_waits_for_its_message_past_a_write_without_one(tmp_path):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    user_on, user_off, bot_on, bot_off, _ = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    opening = {"role": "assistant", "content": "Hello, North Clinic."}
+    await at(rec, clock, 1.0, bot_on())
+    await at(rec, clock, 2.0, bot_off())
+    await at(rec, clock, 3.0, user_on())
+    await at(rec, clock, 4.0, user_off())
+    await show_at(rec, clock, 4.5, SYSTEM, opening)  # the opening alone: the caller's message comes later
+    await show_at(rec, clock, 6.0, SYSTEM, opening, USER)
+    await rec.cleanup()
+    assert turns(RecordingSource().load(rec.folder)) == [("agent", 0, 1000, None), ("caller", 2000, 3000, None)]
+
+
+# Review of Milestone 27: Pipecat 1.19's real frame order (from its source): the caller's message is written before
+# its turn's stop; a broadcast frame comes twice, one each way; a reply cut before its words reached the context, and
+# a caller turn of noise, leave no message.
+from pipecat.frames.frames import BotStartedSpeakingFrame as BotOn  # noqa: E402
+from pipecat.frames.frames import BotStoppedSpeakingFrame as BotOff  # noqa: E402
+from pipecat.frames.frames import InterruptionFrame as Cut  # noqa: E402
+from pipecat.frames.frames import UserStartedSpeakingFrame as UserOn  # noqa: E402
+from pipecat.frames.frames import UserStoppedSpeakingFrame as UserOff  # noqa: E402
+
+from voiceregress.evaluation.timing import replies  # noqa: E402
+
+SYS = {"role": "system", "content": "sys"}
+ORDER_U1 = {"role": "user", "content": "A cleaning on Friday."}
+ORDER_A1 = {"role": "assistant", "content": "Friday is free."}
+ORDER_U2 = {"role": "user", "content": "Yes please."}
+ORDER_A2 = {"role": "assistant", "content": "Booked."}
+
+
+class OrderClock:
+    now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class PipecatOrder:
+    def __init__(self, tmp_path):
+        self.clock = OrderClock()
+        self.rec = CallRecorder(tmp_path, agent_name="x", _clock=self.clock)
+        self.context = LLMContext(messages=[SYS])
+
+    async def at(self, t, *frames, both=False):
+        self.clock.now = 1000.0 + t
+        for f in frames:
+            dirs = [FrameDirection.DOWNSTREAM, FrameDirection.UPSTREAM] if both else [FrameDirection.DOWNSTREAM]
+            for d in dirs:  # a broadcast: two frames, one each way (sibling ids)
+                frame = f if d == dirs[0] else copy.copy(f)  # a broadcast's second frame: a copy
+                await self.rec.on_push_frame(
+                    FramePushed(source=None, destination=None, frame=frame, direction=d, timestamp=0)
+                )
+
+    async def ctx(self, t, *messages):
+        self.clock.now = 1000.0 + t
+        self.context.set_messages([SYS, *messages])
+        await self.rec.on_push_frame(
+            FramePushed(
+                source=None,
+                destination=None,
+                frame=LLMContextFrame(context=self.context),
+                direction=FrameDirection.DOWNSTREAM,
+                timestamp=0,
+            )
+        )
+
+    async def load(self):
+        await self.rec.cleanup()
+        return RecordingSource().load(self.rec.folder)
+
+
+async def test_c1_pipecat_writes_the_callers_message_before_its_stop(tmp_path):
+    """LLMUserAggregator: inference triggered (context pushed) before on_user_turn_stopped (UserStopped)."""
+    c = PipecatOrder(tmp_path)
+    await c.at(10, UserOn(), Cut(), both=True)
+    await c.ctx(12.2, ORDER_U1)  # the user aggregator's context frame
+    await c.at(12.2, UserOff(), both=True)  # then the stop
+    await c.at(13, BotOn(), both=True)
+    await c.at(15, BotOff(), both=True)
+    await c.ctx(15, ORDER_U1, ORDER_A1)
+    call = await c.load()
+    assert turns(call)[0][2] is not None, "the caller's turn has no end"
+    assert replies(call), "no reply measured"
+
+
+async def test_c2_a_reply_cut_before_its_words_were_committed_gives_its_speech_and_cut_to_the_next(tmp_path):
+    c = PipecatOrder(tmp_path)
+    await c.at(10, UserOn(), Cut(), both=True)
+    await c.ctx(12.2, ORDER_U1)
+    await c.at(12.2, UserOff(), both=True)
+    await c.at(13, BotOn(), both=True)  # reply 1, cut in its first sentence: never reaches the context
+    await c.at(13.5, UserOn(), Cut(), both=True)
+    await c.at(13.5, BotOff(), both=True)
+    await c.ctx(15, ORDER_U1, ORDER_U2)
+    await c.at(15, UserOff(), both=True)
+    await c.at(16, BotOn(), both=True)
+    await c.at(17, BotOff(), both=True)
+    await c.ctx(17, ORDER_U1, ORDER_U2, ORDER_A2)
+    call = await c.load()
+    agent = turns(call)[2]
+    assert agent[1] == 16000 - 10000, f"reply 2 began at 16 s, recorded {agent[1]}"
+    assert agent[3] is None, "reply 2 was never cut off"
+
+
+async def test_c3_an_empty_caller_turn_gives_its_start_to_the_next_caller_message(tmp_path):
+    c = PipecatOrder(tmp_path)
+    await c.at(0.6, UserOn(), Cut(), both=True)  # a cough: no transcript
+    await c.at(5.9, UserOff(), both=True)  # the stop timeout ends the empty turn
+    await c.at(7.9, UserOn(), Cut(), both=True)
+    await c.ctx(9.1, ORDER_U1)
+    await c.at(9.1, UserOff(), both=True)
+    call = await c.load()
+    line = next(e for e in call.events if e.type == "turn")
+    assert line.offset_ms - line.spoke_from_ms == 1200  # began 1.2 s before its message (7.9 s), not 8.5 (the cough)
+
+
+async def test_d_siblings_leave_an_open_span_so_a_cut_after_the_stop_marks_the_reply(tmp_path):
+    c = PipecatOrder(tmp_path)
+    await c.at(1, BotOn(), both=True)
+    await c.at(2, BotOff(), both=True)
+    await c.at(3, Cut(), both=True)  # the agent is silent
+    await c.ctx(4, ORDER_A1)
+    call = await c.load()
+    assert turns(call) == [("agent", 0, 1000, None)]
+
+
+async def test_a_failure_giving_times_still_writes_the_messages(tmp_path, monkeypatch):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    rec = module.CallRecorder(tmp_path, agent_name="clinic")
+    monkeypatch.setattr(rec, "_speaking_times", lambda items: 1 / 0)
+    await show(rec, SYSTEM, USER)
+    await rec.cleanup()
+    call = RecordingSource().load(rec.folder)
+    assert [e.type for e in call.events] == ["turn"]
+    assert any("speaking times" in g for g in call.gaps)
+
+
+async def test_a_held_caller_line_is_on_disk_once_its_turn_ends(tmp_path):
+    """With no voice detection the line waits for its turn's stop, and is written then, not at the next reply."""
+    from voiceregress.adapters.pipecat import recorder as module
+
+    user_on, user_off, _, _, _ = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 1.0, user_on())
+    await show_at(rec, clock, 2.0, SYSTEM, USER)  # Pipecat's order: the message before the turn's stop
+    assert [e.type for e in RecordingSource().load(rec.folder).events] == []  # held for the stop
+    await at(rec, clock, 2.1, user_off())
+    held = RecordingSource().load(rec.folder)
+    assert [(e.spoke_from_ms, e.spoke_to_ms) for e in held.events] == [(0, 1100)]
+
+
+# Re-review of Milestone 27.
+from pipecat.frames.frames import VADUserStartedSpeakingFrame as Heard  # noqa: E402
+from pipecat.frames.frames import VADUserStoppedSpeakingFrame as Quiet  # noqa: E402
+
+
+async def test_speech_that_opened_no_turn_is_not_the_next_lines_start(tmp_path):
+    """A backchannel the turn strategy did not take (too few words), during the agent's reply."""
+    c = PipecatOrder(tmp_path)
+    await c.at(2.4, Heard(start_secs=0.2, timestamp=1002.4))
+    await c.at(2.9, Quiet(stop_secs=0.2, timestamp=1002.9))  # "mm-hm", 2.2-2.7: no turn
+    await c.at(8.0, Heard(start_secs=0.2, timestamp=1008.0))  # the line, from 7.8
+    await c.at(8.1, UserOn())
+    await c.at(9.0, Quiet(stop_secs=0.2, timestamp=1009.0))  # until 8.8
+    await c.ctx(9.2, ORDER_U1)
+    await c.at(9.2, UserOff())
+    line = next(e for e in (await c.load()).events if e.type == "turn")
+    assert (line.offset_ms - line.spoke_from_ms, line.offset_ms - line.spoke_to_ms) == (1400, 400)
+
+
+async def test_a_turn_that_ends_before_its_speech_does_is_given_the_speechs_end(tmp_path):
+    """A recogniser that decides the turn while voice detection still hears the caller."""
+    c = PipecatOrder(tmp_path)
+    await c.at(1.2, Heard(start_secs=0.2, timestamp=1001.2))
+    await c.at(1.2, UserOn())
+    await c.ctx(3.0, ORDER_U1)  # the turn ends first
+    await c.at(3.0, UserOff())
+    await c.at(3.6, Quiet(stop_secs=0.3, timestamp=1003.6))  # speech until 3.3
+    line = next(e for e in (await c.load()).events if e.type == "turn")
+    assert line.spoke_to_ms - line.spoke_from_ms == 2300  # 1.0 to 3.3
+
+
+async def test_a_turn_that_ends_with_no_speech_end_falls_back_to_the_turns(tmp_path):
+    c = PipecatOrder(tmp_path)
+    await c.at(1.2, Heard(start_secs=0.2, timestamp=1001.2))
+    await c.at(1.2, UserOn())
+    await c.ctx(3.0, ORDER_U1)
+    await c.at(3.1, UserOff())  # and the voice detection never says it stopped
+    line = next(e for e in (await c.load()).events if e.type == "turn")
+    assert line.spoke_to_ms - line.spoke_from_ms == 2100  # 1.0 to the turn's stop at 3.1
+
+
+async def test_speech_resumed_just_before_the_last_turns_stop_starts_the_next_turn(tmp_path):
+    c = PipecatOrder(tmp_path)
+    await c.at(10.2, Heard(start_secs=0.2, timestamp=1010.2))
+    await c.at(10.2, UserOn())
+    await c.at(11.6, Quiet(stop_secs=0.2, timestamp=1011.6))
+    await c.ctx(12.0, ORDER_U1)
+    await c.at(12.0, UserOff())
+    await c.at(12.1, Heard(start_secs=0.2, timestamp=1012.1))  # began 11.9, before the stop at 12.0
+    await c.at(12.1, UserOn())
+    await c.at(13.2, Quiet(stop_secs=0.2, timestamp=1013.2))
+    await c.ctx(13.6, ORDER_U1, ORDER_U2)
+    await c.at(13.6, UserOff())
+    second = [e for e in (await c.load()).events if e.type == "turn"][1]
+    assert (second.spoke_from_ms, second.spoke_to_ms) is not None and second.spoke_from_ms is not None

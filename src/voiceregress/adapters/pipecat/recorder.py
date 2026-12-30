@@ -24,20 +24,42 @@ import logging
 import re
 import time
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     CancelFrame,
     EndFrame,
     FunctionCallResultFrame,
     InputAudioRawFrame,
+    InterruptionFrame,
     LLMContextFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 
 from voiceregress.adapters.folder import CALLER_WAV
 from voiceregress.adapters.folder_writer import FolderWriter, new_folder
+
+NEIGHBOUR_SECS = 2.0  # speech this recent when a turn begins is that turn's (a strategy waiting for words)
+# a held write: its items, the caller's message, its speech, its turn
+Held = tuple[list[dict[str, Any]], dict[str, Any], list[float | None], list[float | None] | None]
+
+_SPEAKING = (
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    InterruptionFrame,
+)
 
 logger = logging.getLogger("voiceregress.recorder")
 
@@ -97,6 +119,7 @@ class CallRecorder(BaseObserver):
         agent_inputs: dict[str, Any] | None = None,
         agent_version: str | None = None,
         name: str = "call",
+        _clock: Callable[[], float] | None = None,
     ) -> None:
         super().__init__(observe_every_push=False)  # each frame once, however many processors it passes
         self.folder: Path | None = None
@@ -111,6 +134,19 @@ class CallRecorder(BaseObserver):
         self._format: tuple[int, int] | None = None
         self._said: set[str] = set()
         self._finished = False
+        self._clock = _clock or time.time
+        # Milestone 27: speech not yet given to a message, as [began, ended or None]. The caller's from its voice
+        # detection (the real speech) when the pipeline has it, else from its turns; the agent's from its output.
+        self._vad: list[list[float | None]] = []
+        self._turns: list[list[float | None]] = []
+        self._agent: list[list[float | None]] = []
+        self._cuts: list[float] = []  # when the caller cut in
+        self._heard_vad = False
+        self._turn_ended = float("-inf")  # the caller's last turn ended
+        self._turn_began = float("-inf")  # the caller's last turn began
+        # a write held while the caller's speech goes on (Pipecat writes its message before it says the turn ended):
+        # the items, the caller's message, its speech, and its turn
+        self._held: Held | None = None
         try:
             self.folder = new_folder(Path(folder), name)
             self._writer = FolderWriter(
@@ -146,6 +182,8 @@ class CallRecorder(BaseObserver):
                     self._failed.add(str(frame.tool_call_id))
             elif isinstance(frame, InputAudioRawFrame):
                 self._audio(frame)
+            elif isinstance(frame, _SPEAKING):
+                self._speaking(frame)
             elif isinstance(frame, EndFrame | CancelFrame):
                 pass  # the call is ending; its last reply still drains behind this frame (see cleanup)
         except Exception as exc:
@@ -169,7 +207,7 @@ class CallRecorder(BaseObserver):
 
     def _item(self, kind: str, at: float | None = None, **fields: Any) -> dict[str, Any]:
         self._items += 1
-        return {"id": f"item_{self._items}", "type": kind, "created_at": at or time.time(), **fields}
+        return {"id": f"item_{self._items}", "type": kind, "created_at": at or self._clock(), **fields}
 
     def _result(self, call_id: str, output: Any, at: float | None = None, *, failed: bool = False) -> dict[str, Any]:
         text = output if isinstance(output, str) else json.dumps(output, default=str)
@@ -262,8 +300,109 @@ class CallRecorder(BaseObserver):
                 self._once("the model's context was summarised or rewritten during the call: the rewrite was left out")
                 continue
             items += self._items_of(message)
-        if items:
+        self._write_held()
+        try:
+            held = self._speaking_times(items)
+        except Exception as exc:  # the messages matter more than their times
+            self._error("giving the messages their speaking times", exc)
+            held = None
+        if held is not None:
+            self._held = held
+        elif items:
             self._writer.write(items)
+
+    def _speaking(self, frame: Any) -> None:
+        """Pipecat's speaking frames, each possibly twice (a broadcast goes both ways): a start while one is open, or a
+        stop with none open, is a copy."""
+        now = self._clock()
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._heard_vad = True
+            if not (self._vad and self._vad[-1][1] is None):
+                self._vad.append([frame.timestamp - frame.start_secs, None])  # when the speech began
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            ended = frame.timestamp - frame.stop_secs  # when it ended, not when that was decided
+            if self._held is not None and self._held[2][1] is None and self._held[2] is not self._held[3]:
+                self._held[2][1] = ended  # the speech of a line already given to its message, waiting for this
+                self._write_held()
+            elif self._vad and self._vad[-1][1] is None:
+                self._vad[-1][1] = ended
+        elif isinstance(frame, UserStartedSpeakingFrame):
+            if not (self._turns and self._turns[-1][1] is None):
+                # this turn's speech is what is still going on, or just ended (a strategy that waits for words);
+                # older speech opened no turn (a backchannel, noise, speech while muted), or ended one with no message
+                self._vad = [
+                    span
+                    for span in self._vad
+                    if span[1] is None or ((span[0] or 0.0) >= self._turn_ended and span[1] >= now - NEIGHBOUR_SECS)
+                ]
+                self._turns = [[now, None]]
+                self._turn_began = now
+        elif isinstance(frame, UserStoppedSpeakingFrame):
+            if self._turns and self._turns[-1][1] is None:
+                self._turns[-1][1] = now
+                self._turn_ended = now
+            # a line held for its turn is written now; one held for its speech's end waits for that (or, if it never
+            # comes, the next write or the call's end gives it the turn's)
+            if self._held is not None and (self._held[2][1] is not None or self._held[2] is self._held[3]):
+                self._write_held()
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            if not (self._agent and self._agent[-1][1] is None):
+                # speech that began before the caller's last turn was a reply with no message (cut before its words
+                # reached the context): not this one (its cuts come before this speech, so they never mark it)
+                self._agent = [span for span in self._agent if (span[0] or 0.0) >= self._turn_began]
+                self._agent.append([now, None])
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            if self._agent and self._agent[-1][1] is None:
+                self._agent[-1][1] = now
+        elif isinstance(frame, InterruptionFrame):
+            self._cuts.append(now)
+
+    def _write_held(self) -> None:
+        """The held write: the speech's end if it came, else the turn's (when the turn ended first)."""
+        if self._held is None or self._writer is None:
+            return
+        items, message, span, turn = self._held
+        self._held = None
+        end = span[1] if span[1] is not None else (turn[1] if turn is not None else None)
+        if end is not None:
+            message["metrics"]["stopped_speaking_at"] = end
+        self._writer.write(items)
+
+    def _speaking_times(self, items: list[dict[str, Any]]) -> Held | None:
+        """Gives the caller's and the agent's messages being written the speech that began before them, as LiveKit's
+        message metrics: the first start and the last end (a turn still under way: its start only). The agent's is
+        marked cut off when the caller cut in while it spoke. Two messages of one speaker in one write: which speech
+        was whose is not known, so neither has times. Returns the caller's message and turn when the write must wait
+        for the turn's end (a pipeline with no voice detection)."""
+        held = None
+        for role in ("user", "assistant"):
+            mine = [i for i in items if i.get("type") == "message" and i.get("role") == role]
+            if not mine:
+                continue
+            if role == "user":
+                spans = self._vad if self._heard_vad else self._turns
+                self._vad, self._turns = [], [span for span in self._turns if span[1] is None]
+                cuts: list[float] = []
+            else:
+                spans, self._agent = self._agent, []
+                cuts, self._cuts = self._cuts, []
+            if len(mine) != 1 or not spans:
+                continue
+            first, last = spans[0][0], spans[-1][1]
+            metrics: dict[str, float] = {"started_speaking_at": float(first or 0.0)}
+            if last is not None:
+                metrics["stopped_speaking_at"] = last
+            mine[0]["metrics"] = metrics
+            if role == "user" and last is None:  # the speech goes on: wait for its end, or the turn's
+                turn = self._turns[-1] if self._turns and self._turns[-1][1] is None else None
+                held = (items, mine[0], spans[-1], turn)
+            if any(
+                start is not None and start <= cut and (stop is None or cut <= stop)
+                for cut in cuts
+                for start, stop in spans
+            ):
+                mine[0]["interrupted"] = True
+        return held
 
     def _audio(self, frame: InputAudioRawFrame) -> None:
         assert self._writer is not None and self.folder is not None
@@ -300,6 +439,10 @@ class CallRecorder(BaseObserver):
         Called once; later calls do nothing."""
         if self._writer is None or self._finished:
             return
+        try:
+            self._write_held()
+        except Exception as exc:
+            self._error("writing the last caller line", exc)
         if self._context is not None:
             try:
                 self._context_once_more()
