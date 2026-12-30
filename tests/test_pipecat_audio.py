@@ -408,3 +408,50 @@ async def test_a_pipeline_that_fails_could_not_run_at_once(tmp_path, monkeypatch
     seen = await AudioDriver({"t": tmp_path}, timeout=30).run(case_for(clip(tmp_path)), lambda i, s: kind())
     assert "the pipeline broke" in (seen.error or "")
     assert time.monotonic() - started < 5
+
+
+async def test_what_the_recogniser_heard_reaches_the_agents_model(tmp_path):
+    """Milestone 24 on Pipecat: the real audio and transcript drivers, chained as `run` chains them."""
+    from pipecat.frames.frames import LLMContextFrame, LLMFullResponseEndFrame, LLMFullResponseStartFrame, LLMTextFrame
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.services.llm_service import LLMService
+
+    from voiceregress.adapters.pipecat.transcript import ReplayAgent, TranscriptDriver
+    from voiceregress.evaluation.checks import judge
+    from voiceregress.regression.chain import ThenAgentDriver
+
+    class Echo(LLMService):
+        """Says back the caller's last line."""
+
+        seen: list = []
+
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if not isinstance(frame, LLMContextFrame):
+                await self.push_frame(frame, direction)
+                return
+            Echo.seen = frame.context.get_messages()
+            await self.push_frame(LLMFullResponseStartFrame())
+            await self.push_frame(LLMTextFrame(f"One {Echo.seen[-1]['content']}"))
+            await self.push_frame(LLMFullResponseEndFrame())
+
+    data = case_for(clip(tmp_path)).model_dump(mode="json", exclude_none=True)
+    history = [{"type": "turn", "speaker": "agent", "text": "What would you like?"}]
+    case = parse(
+        TestCase,
+        {
+            **data,
+            "mode": "audio_then_agent",
+            "history": history,
+            "expect": [{"check": "not_said", "pattern": "pickup"}],
+        },
+    )
+    context = [{"role": "system", "content": "Take orders."}]
+    agent = lambda i, s: ReplayAgent(llm=Echo(), context=LLMContext(messages=list(context)))  # noqa: E731
+    mishears = lambda i, s: Whisperish("chicken pickup for 600.")  # noqa: E731
+    driver = ThenAgentDriver(AudioDriver({"t": tmp_path}, timeout=10), mishears, TranscriptDriver(timeout=10))
+    assert driver.blockers(case, agent) == []
+    seen = await driver.run(case, agent)
+    assert (seen.heard, seen.said, seen.error) == ("chicken pickup for 600.", "One chicken pickup for 600.", None)
+    assert [m["role"] for m in Echo.seen] == ["system", "assistant", "user"]
+    assert judge(case, seen) == ["after hearing 'chicken pickup for 600.': the agent said 'pickup' and must not"]

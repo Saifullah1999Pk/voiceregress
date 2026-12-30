@@ -244,3 +244,54 @@ def test_approval_needs_someone_who_listened(call):
     assert not is_approved(unheard)
     result = asyncio.run(run_case(unheard, driver=None, target=None))
     assert result.errors == ["not approved: the approval does not say the clip was listened to"]
+
+
+# Drafting
+
+
+def finding_on(call, event_seq=6):
+    from voiceregress.evaluation.rules import ArgumentSaid
+
+    found = [f for f in ArgumentSaid("confirm", "minutes", "minutes").check(call) if f.event_seq == event_seq]
+    assert found
+    return found[0]
+
+
+def test_a_draft_follows_the_line_into_the_agents_reply(call):
+    from voiceregress.regression.draft import draft_audio
+    from voiceregress.schema.cases import AudioClip
+
+    clip = AudioClip(**CLIP)
+    finding = finding_on(call)
+    case = draft_audio(call, 5, said="It's 1,450 rupees.", heard=None, number=None, clip=clip, then=finding)
+    assert (case.mode, case.test_id) == ("audio_then_agent", "call-1-5-then-argument-said-minutes")
+    assert (case.origin.event_seq, case.origin.rule, case.description) == (5, "argument_said", finding.message)
+    assert [s.type for s in case.history] == ["turn", "tool_call", "tool_result", "turn"]  # up to line 4
+    assert case.caller_lines == ["It's 1,450 rupees."]
+    assert case.expect == [finding.expectation]
+    assert (case.agent_inputs, case.started_at, case.clip) == (call.agent_inputs, call.started_at, clip)
+    assert verify(call, case)  # the agent confirmed 45 minutes, which nobody said
+    with_hearing = draft_audio(call, 5, said="It's 1,450 rupees.", heard="1,?450", number=1450, clip=clip, then=finding)
+    assert [c.check for c in with_hearing.expect] == ["heard", "heard_number", "argument_said"]
+
+
+def test_a_draft_refuses_a_finding_that_is_not_the_agents_first_step_after_the_line(call_data):
+    from voiceregress.regression.draft import DraftError, draft_audio
+    from voiceregress.schema.cases import AudioClip
+
+    call = parse(CallRecord, call_data)
+    clip = AudioClip(**CLIP)
+    with pytest.raises(DraftError, match="first step after event 8"):
+        draft_audio(call, 8, said="40 minutes.", heard=None, number=None, clip=clip, then=finding_on(call))
+    with pytest.raises(DraftError, match="went on"):
+        draft_audio(call, 4, said="Let me see.", heard=None, number=None, clip=clip, then=finding_on(call))
+    call_data["events"][5:5] = [
+        {"type": "turn", "seq": 0, "offset_ms": 1000, "speaker": "agent", "text": "Hm."},
+        {"type": "tool_call", "seq": 0, "offset_ms": 1050, "id": "t9", "name": "look_up", "arguments": {}},
+        {"type": "tool_result", "seq": 0, "offset_ms": 1100, "call_id": "t9", "ok": True, "content": "x"},
+    ]
+    for i, event in enumerate(call_data["events"]):
+        event["seq"] = i + 1
+    later = parse(CallRecord, call_data)  # the confirm (now event 9) comes after a tool's result
+    with pytest.raises(DraftError, match="first step after event 5"):
+        draft_audio(later, 5, said="x", heard=None, number=None, clip=clip, then=finding_on(later, 9))

@@ -581,3 +581,66 @@ def test_a_call_id_with_no_phone_number_is_not_pointed_out(project, call_data, c
     configure(project, "redact: {region: US}\n")
     assert run("import", "call.json") == 0
     assert "call id" not in capsys.readouterr().err
+
+
+# Milestone 24: a mishearing followed into the agent's decision.
+THEN = "voice-tests/call-1-5-then-argument-said-minutes.yaml"
+
+
+def then_project(project, capsys, recogniser=True):
+    audio_project(project, capsys, recogniser=recogniser)
+    argv = ["draft-audio", "call-1", "5", "--said", "It's 1,450 rupees.", "--then", "1", "--audio", "call.wav"]
+    assert run(*argv) == 0
+    out = capsys.readouterr().out
+    assert (project / THEN).exists() and (
+        project / "voice-tests/clips/call-1-5-then-argument-said-minutes.wav"
+    ).exists()
+    assert "fails on the original call" in out and "public" in out
+    return argv
+
+
+def test_a_mishearing_followed_into_the_agent_becomes_an_approved_test(project, capsys):
+    argv = then_project(project, capsys)
+    assert "mode: audio_then_agent" in (project / THEN).read_text(encoding="utf-8")
+    assert run(*argv) == 2  # never overwritten
+    assert run("approve", THEN, "--by", "Saif") == 2
+    assert "listen" in capsys.readouterr().err.lower()
+    assert run("approve", THEN, "--by", "Saif", "--listened") == 0
+    capsys.readouterr()
+    assert run("run", "--repeat", "2") == 0
+    out = capsys.readouterr().out
+    before, then = out.split("audio_then_agent tests")
+    assert "call-1-5-then" not in before
+    assert "call-1-5-then-argument-said-minutes  2/2 passed  [fake-1]" in then and "1 of 1 passed" in then
+
+
+def test_an_agent_that_acts_on_what_was_misheard_fails(project, monkeypatch, capsys):
+    from voiceregress.schema.cases import ToolCall
+
+    then_project(project, capsys)
+    assert run("approve", THEN, "--by", "Saif", "--listened") == 0
+    capsys.readouterr()
+    monkeypatch.setattr(FakeAudio, "heard", Observation(heard="It's 45 rupees.", model="fake-nova"))
+    wrong = (ToolCall(id="c", name="confirm", arguments={"total": 45, "minutes": 45}),)
+    monkeypatch.setattr(FakeDriver, "said", Observation(tool_calls=wrong, model="fake-1"))
+    assert run("run", THEN) == 1
+    assert 'after hearing "It\'s 45 rupees.": confirm was called with minutes = 45' in capsys.readouterr().out
+
+
+def test_without_a_recogniser_they_cannot_run_and_the_others_still_do(project, capsys):
+    then_project(project, capsys, recogniser=False)
+    assert run("approve", THEN, "--by", "Saif", "--listened") == 0
+    capsys.readouterr()
+    assert run("run") == 2
+    out = capsys.readouterr().out
+    assert "PASS  call-1-6-argument-said-minutes" in out
+    assert "recogniser:" in out.split("audio_then_agent tests")[1]
+
+
+def test_then_names_a_finding_of_the_agents_reply_to_the_line(project, capsys):
+    audio_project(project, capsys)
+    base = ["draft-audio", "call-1", "4", "--said", "Let me see.", "--audio", "call.wav"]
+    assert run(*base, "--then", "1") == 2
+    assert "went on" in capsys.readouterr().err
+    assert run(*base[:2], "5", *base[3:], "--then", "2") == 2
+    assert "no number 2" in capsys.readouterr().err

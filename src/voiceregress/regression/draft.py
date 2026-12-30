@@ -166,11 +166,27 @@ def clip_bounds(
     return (start if from_ms is None else from_ms), (end if to_ms is None else to_ms)
 
 
+def audio_test_id(call: CallRecord, event_seq: int, then: Finding | None = None) -> str:
+    if then is None:
+        return f"{call.call_id}-{event_seq}-heard"
+    about = getattr(then.expectation, "argument", None)
+    return "-".join([call.call_id, str(event_seq), "then", then.rule, *([about] if about else [])]).replace("_", "-")
+
+
 def draft_audio(
-    call: CallRecord, event_seq: int, *, said: str, heard: str | None, number: int | None, clip: AudioClip
+    call: CallRecord,
+    event_seq: int,
+    *,
+    said: str,
+    heard: str | None,
+    number: int | None,
+    clip: AudioClip,
+    then: Finding | None = None,
 ) -> TestCase:
-    """An audio test from a caller line: ``said`` is what the person heard in the clip, by ear."""
-    _caller_line(call, event_seq)
+    """An audio test from a caller line: ``said`` is what the person heard in the clip, by ear. With ``then``, a
+    finding in the agent's first step after the line, an audio_then_agent test: what was heard goes on to the agent,
+    and its step is judged (ADR-11)."""
+    at = _caller_line(call, event_seq)
     expect: list[Expectation] = []
     if heard:
         try:
@@ -181,13 +197,33 @@ def draft_audio(
             raise DraftError(f"the --heard pattern {heard!r} cannot be used: {reason}") from None
     if number is not None:
         expect.append(HeardNumberCheck(number=number))
-    if not expect:
+    if not expect and then is None:
         raise DraftError("say what must be heard: --heard <pattern>, --number <n>, or both")
     if not said.strip():
         raise DraftError("say what the caller really said (--said), as you hear it in the clip")
+    if then is not None:
+        answer_to(call, event_seq)  # the agent answered this line alone
+        if _step_start(call, then.event_seq) != (at + 1, at + 1):
+            raise DraftError(
+                f"that finding (event {then.event_seq}) is not in the agent's first step after event {event_seq}, "
+                "the step a replay of what was heard judges"
+            )
+        return TestCase(
+            schema_version=1,
+            test_id=audio_test_id(call, event_seq, then),
+            description=then.message,
+            mode="audio_then_agent",
+            origin=Origin(call_id=call.call_id, rule=then.rule, event_seq=event_seq),
+            started_at=call.started_at,
+            agent_inputs=call.agent_inputs,
+            history=[_step(e) for e in call.events[:at]],
+            caller_lines=[said.strip()],
+            expect=[*expect, then.expectation],
+            clip=clip,
+        )
     return TestCase(
         schema_version=1,
-        test_id=f"{call.call_id}-{event_seq}-heard",
+        test_id=audio_test_id(call, event_seq),
         mode="audio",
         origin=Origin(call_id=call.call_id, rule="heard", event_seq=event_seq),
         started_at=call.started_at,
