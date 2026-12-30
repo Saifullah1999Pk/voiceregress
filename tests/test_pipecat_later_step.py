@@ -583,3 +583,19 @@ async def test_an_announcement_seen_twice_is_one_answer(tmp_path):
     got, call = await frames(tmp_path, [SYS, ASK], answer_start(), first, first, [SYS, ASK, c1, r1])
     assert [g[2] for g in got if g[0] == "tool_call"] == [2]
     assert not any("answer" in gap for gap in call.gaps)
+
+
+async def test_a_call_announced_with_no_answer_begun_stops_the_numbering(tmp_path):
+    """OpenAI Live: a fast tool's result goes back before the model announces its next parallel call on its own."""
+    c1, r1, c2, r2 = called("c1"), answered("c1"), called("c2"), answered("c2")
+    got, call = await frames(
+        tmp_path,
+        [SYS, ASK],
+        answer_start(),
+        announced("c1"),
+        [SYS, ASK, c1, r1],
+        announced("c2"),
+        [SYS, ASK, c1, r1, c2, r2],
+    )
+    assert [g[2] for g in got if g[0] == "tool_call"] == [2, None]
+    assert any("answered without a request" in gap for gap in call.gaps)

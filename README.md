@@ -326,9 +326,11 @@ before you publish a test made from it.
   OpenAI Live or Soniox, which also announce parallel calls one by one; a failover that asks again counts too): the
   record then says so and keeps the old rule. Pipecat's context keeps a reply's parallel tool calls as separate
   messages and its words after them; from 0.19 the recorder writes, with each step, the request to the model at which
-  it first was in the context, and `draft` uses that to tell which answer of the model each step was. Words the agent's own code spoke (`TTSSpeakFrame`) take no number, so a later step of
-  their reply keeps the old rule; but if they open a reply, or follow a note, they are still taken for the model's
-  step (as on LiveKit).
+  it first was in the context, and `draft` uses that to tell which answer of the model each step was. Words the
+  agent's own code spoke (`TTSSpeakFrame`) take no number, so a later step of their reply keeps the old rule; but if
+  they open a reply, or follow a note, they are still taken for the model's step (as on LiveKit). With interruptions
+  turned off, a caller's line said while the model was still answering can make that answer's call look like the
+  answer to the caller's line.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 

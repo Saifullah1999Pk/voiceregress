@@ -91,3 +91,18 @@ drafts as the first step and verifies.
 - Minor, not needed here: a later answer using a call id again (servers that number calls from `call_0`). A record
   cannot hold one id twice on any framework (the schema refuses it), so such a call does not load today: a separate
   limit, noted for later.
+
+## Fourth check
+
+0 critical, 1 important, 2 minor. The third check's fix closed both its findings, with no false stop in a normal
+pipeline (OpenAI, Anthropic, Google and AWS announce once per answer, after its start; the push of the results waits
+for every parallel call).
+- **Important, fixed: on OpenAI Live and Soniox a parallel call can be announced after the first call's result went
+  back** (a fast tool), as the first announcement for that request, so it took the next number. An announcement with
+  no answer begun since the request now stops the numbering too. Every non-realtime service begins its answer before
+  announcing its calls, so this stops nothing there; Live and Soniox begin only spoken answers, so a reply of theirs
+  with tool calls is refused, as the README says.
+- Minor, accepted and in the README: with interruptions turned off, the caller's next line can be a request while
+  the model's answer still streams; that answer's call then takes the later number. Catching it would need each
+  answer's end, which an interruption does not give cleanly, so the rule would stop numbering on ordinary barge-ins.
+- Minor, fixed: a README line past the 120-column wrap.

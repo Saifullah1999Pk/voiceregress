@@ -426,7 +426,8 @@ class CallRecorder(BaseObserver):
         both): which answer each step was is not known from here on."""
         if frame.id in self._announced or getattr(frame, "broadcast_sibling_id", None) in self._announced:
             return  # a broadcast's copy names the same calls
-        if self._requests in self._announced.values() and not self._realtime:
+        # one with no answer begun since the request: the model went on alone (Live and Soniox begin only spoken ones)
+        if (self._asked or self._requests in self._announced.values()) and not self._realtime:
             self._realtime = True
             self._once("the model answered without a request: the record cannot say which answer each step was")
         self._announced[frame.id] = self._requests
