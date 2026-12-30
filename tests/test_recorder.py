@@ -627,3 +627,112 @@ def test_signatures_are_found_on_the_sessions_model_once_and_only_as_bytes(tmp_p
     kinds = [line["type"] for line in lines_of(folder)]
     assert kinds.count("thought_signature") == 1
     assert json.loads((folder / "recording.json").read_text(encoding="utf-8"))["errors"] == []
+
+
+# Milestone 25: LiveKit's resampler (soxr) sets up its FFT cache on first use with no lock; two threads doing it at
+# once abort the process ("Assertion failed: LSX_FFT_BR == NULL"). warm_up does it once, before calls.
+def test_warm_up_runs_the_resampler_once_for_each_common_rate():
+    from voiceregress.adapters.livekit.recorder import WARM_RATES, warm_up
+
+    made, pushed = [], []
+
+    class Counting:
+        def __init__(self, source, target, num_channels, quality):
+            made.append((source, target, num_channels))
+            self.pushed = 0
+
+        def push(self, frame):
+            assert frame.sample_rate == made[-1][0] and frame.samples_per_channel == made[-1][0] // 10
+            pushed.append(frame.sample_rate)
+            return []
+
+        def flush(self):
+            return []
+
+    assert warm_up(_resampler=Counting) is True
+    assert set(made) == {(s, t, 1) for s, t in WARM_RATES}
+    assert sorted(pushed) == sorted(s for s, _, _ in made)
+    assert (48000, 16000) in WARM_RATES and (24000, 48000) in WARM_RATES
+
+
+def test_warm_up_with_livekits_own_resampler():
+    from voiceregress.adapters.livekit.recorder import warm_up
+
+    assert warm_up() is True
+
+
+def test_a_warm_up_that_fails_is_logged_and_never_raised(caplog):
+    from voiceregress.adapters.livekit.recorder import warm_up
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("no native library")
+
+    assert warm_up(_resampler=broken) is False
+    assert "no native library" in caplog.text
+
+
+def test_record_warms_the_resampler_before_the_audio(tmp_path):
+    order = []
+
+    class Recorder:
+        def __init__(self, agent_session):
+            order.append("recorder")
+            self.recording_started_at = 1797933501.0
+
+        def record_input(self, audio):
+            return audio
+
+        def record_output(self, audio):
+            return audio
+
+        async def start(self, output_path):
+            output_path.write_bytes(b"OggS")
+
+        async def aclose(self):
+            pass
+
+    session = FakeSession()
+    session.input.audio, session.output.audio = "mic", "speaker"
+    asyncio.run(
+        record(
+            FakeJob(session),
+            session,
+            tmp_path,
+            agent_name="a",
+            _recorder_io=Recorder,
+            _warm=lambda: order.append("warm"),
+        )
+    )
+    assert order == ["warm", "recorder"]
+
+
+def test_a_warm_up_that_raises_does_not_stop_the_recording(tmp_path):
+    def boom():
+        raise RuntimeError("boom")
+
+    session = FakeSession()
+    folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", audio=False, _warm=boom))
+    assert folder is not None and (folder / "recording.json").exists()
+
+
+def test_warm_up_warms_every_quality_and_works_as_livekits_prewarm():
+    from livekit import rtc
+
+    from voiceregress.adapters.livekit.recorder import WARM_RATES, warm_up
+
+    made = []
+
+    class Counting:
+        def __init__(self, source, target, num_channels, quality):
+            made.append((source, target, quality))
+
+        def push(self, frame):
+            return []
+
+        def flush(self):
+            return []
+
+    assert warm_up(object(), _resampler=Counting) is True  # LiveKit calls prewarm_fnc(proc)
+    qualities = {q for _, _, q in made}
+    assert qualities == set(rtc.AudioResamplerQuality)
+    assert len(made) == len(WARM_RATES) * len(qualities)

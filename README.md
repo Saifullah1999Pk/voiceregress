@@ -141,6 +141,24 @@ It writes the same kind of folder (the model's context as it grows, and the call
 `import` and `check` say how a call can be replayed: `transcript` needs the caller's lines, `audio` needs the caller's
 audio (and so does `audio_then_agent`, below).
 
+## Timing and interruptions
+
+```console
+voiceregress show 20261230-060933
+```
+
+`show` lists a stored call's events with when each was spoken, how long after the caller stopped the agent began, and
+where the agent was cut off and how far into its turn the caller began. `check` adds one line: the replies measured, the
+slowest, and the turns cut off. The times come from LiveKit's session report, so recordings made with the LiveKit
+recorder have them, except that with a realtime model the caller's turns have only a start, so its replies are not
+measured. Other records are shown without times.
+
+On a LiveKit agent, call `voiceregress.adapters.livekit.recorder.warm_up(proc)` in your worker's prewarm or setup
+function (`prewarm_fnc`, or `AgentServer(setup_fnc=...)`), before it loads anything else; pass `warm_up` itself only if
+you have none. LiveKit's resampler sets up a shared table on first use with no lock, and two audio streams starting
+together as a call begins can abort the process ([research](specs/025-show-timing/research.md)). `record` calls it too,
+but only after the session has started, which can be too late.
+
 ## Audio tests: when the agent misheard
 
 A transcript test starts from the words that were heard, so it cannot catch a mishearing. An audio test can: it plays
@@ -266,7 +284,8 @@ before you publish a test made from it.
 
 ## What it does not do yet
 
-- Show interruptions or timing: an audio test plays one clip into the recogniser and judges the words.
+- Replay interruptions or timing. `show` shows them for LiveKit calls; Pipecat records have no times yet. An audio test
+  plays one clip into the recogniser with no agent speaking, so words lost when a caller talks over the agent pass.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
   reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;

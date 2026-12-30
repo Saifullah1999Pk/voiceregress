@@ -15,6 +15,7 @@ from pathlib import Path
 
 from voiceregress.adapters.folder import RecordingSource
 from voiceregress.cli.config import Config, ConfigError, load_config, load_target
+from voiceregress.evaluation.timing import cut_offs, replies
 from voiceregress.regression.approval import ApprovalError, approve, verify
 from voiceregress.regression.chain import ThenAgentDriver
 from voiceregress.regression.draft import (
@@ -111,11 +112,78 @@ def _describe(event: Event) -> str:
     return f"tool call: {event.name}" if isinstance(event, ToolCallEvent) else f"tool result: {event.content}"
 
 
+def _secs(ms: int) -> str:
+    """Seconds, with a second decimal below a tenth so a short time does not read as none."""
+    return f"{ms / 1000:.1f}" if abs(ms) >= 100 else f"{ms / 1000:.2f}"
+
+
+def _when(event: Event) -> str:
+    """When it was spoken, if the record says; otherwise when it was added."""
+    if isinstance(event, TurnEvent) and event.spoke_from_ms is not None:
+        if event.spoke_to_ms is not None:
+            return f"{event.spoke_from_ms / 1000:.1f}-{event.spoke_to_ms / 1000:.1f} s"
+        return f"from {event.spoke_from_ms / 1000:.1f} s"
+    return f"{event.offset_ms / 1000:.1f} s"
+
+
+def _timing_notes(call: CallRecord) -> dict[int, list[str]]:
+    notes: dict[int, list[str]] = {}
+    for reply in replies(call):
+        seconds = _secs(abs(reply.after_ms))
+        text = (
+            f"replied {seconds} s after the caller stopped"
+            if reply.after_ms >= 0
+            else f"began {seconds} s before the caller stopped"
+        )
+        notes.setdefault(reply.event_seq, []).append(text)
+    for cutoff in cut_offs(call):
+        into = cutoff.into_ms
+        text = "cut off" if into is None else f"cut off: the caller began {_secs(into)} s in"
+        notes.setdefault(cutoff.event_seq, []).append(text)
+    return notes
+
+
+def _show(config: Config, args: argparse.Namespace) -> int:
+    call = FileCallStore(config.store).get(args.call_id)
+    notes = _timing_notes(call)
+    print(f"{call.call_id}: {len(call.events)} event{'' if len(call.events) == 1 else 's'}")
+    width = max((len(_when(e)) for e in call.events), default=0)
+    for event in call.events:
+        said = f"  [{'; '.join(notes[event.seq])}]" if event.seq in notes else ""
+        text = " ".join(_describe(event).split())  # one line per event
+        print(f"{event.seq:>4}  {_when(event):<{width}}  {text}{said}")
+    return 0
+
+
+def _timing_line(call: CallRecord) -> str | None:
+    """One line on the call's timing, when its turns have times (Milestone 25)."""
+    if not any(isinstance(e, TurnEvent) and e.spoke_from_ms is not None for e in call.events):
+        return None
+    parts = []
+    if measured := replies(call):
+        slowest = max(measured, key=lambda r: r.after_ms)
+        many = "reply" if len(measured) == 1 else "replies"
+        wait = (
+            f"{_secs(slowest.after_ms)} s"
+            if slowest.after_ms >= 0
+            else f"began {_secs(-slowest.after_ms)} s before the caller stopped"
+        )
+        parts.append(f"{len(measured)} {many} measured, slowest {wait} (event {slowest.event_seq})")
+    else:
+        parts.append("no reply could be measured")
+    if cuts := cut_offs(call):
+        which = ", ".join(str(c.event_seq) for c in cuts)
+        parts.append(f"the agent was cut off at event{'' if len(cuts) == 1 else 's'} {which}")
+    return f"  timing: {'; '.join(parts)}" if parts else None
+
+
 def _check(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
     findings = _findings(config, call)
     print(f"{call.call_id}: {len(findings)} finding{'' if len(findings) == 1 else 's'}")
     print(f"  replay: {describe(replay_modes(call))}")
+    if timing := _timing_line(call):
+        print(timing)
     lines = {e.seq: _describe(e) for e in call.events}
     if not any(isinstance(e, TurnEvent) and e.speaker == "caller" for e in call.events):
         print("  the record has no caller lines, so little can be checked")
@@ -312,6 +380,7 @@ def _parser() -> argparse.ArgumentParser:
         "import", _import, "check a call record (a JSON file or a LiveKit recording folder) and store it"
     ).add_argument("file")
     command("check", _check, "find problems in a stored call").add_argument("call_id")
+    command("show", _show, "list a stored call's events, with when they were spoken").add_argument("call_id")
     sub = command("draft", _draft, "write a draft test from a finding")
     sub.add_argument("call_id")
     sub.add_argument("finding", type=int, help="its number in the list 'check' prints")

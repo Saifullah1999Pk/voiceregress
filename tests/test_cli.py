@@ -690,3 +690,216 @@ def test_the_recogniser_hears_and_the_agent_answers(project, monkeypatch, capsys
     capsys.readouterr()
     assert run("run", THEN) == 0
     assert built == [("recogniser", "stt"), ("agent", None)]
+
+
+# Milestone 25: show a call with its timing.
+def timed_call(project, call_data):
+    events = call_data["events"]
+    events[0].update(spoke_from_ms=0, spoke_to_ms=1000, interrupted=True)  # the agent's first line, cut off
+    events[3].update(spoke_from_ms=500, spoke_to_ms=900)  # the caller cut in 0.5 s into it
+    events[7].update(spoke_from_ms=1900, spoke_to_ms=2000)
+    events.append(
+        {
+            "type": "turn",
+            "seq": 10,
+            "offset_ms": 2600,
+            "speaker": "agent",
+            "text": "Okay.",
+            "spoke_from_ms": 2600,
+            "spoke_to_ms": 3000,
+        }
+    )
+    (project / "timed.json").write_text(json.dumps({**call_data, "call_id": "call-t"}), encoding="utf-8")
+    assert run("import", "timed.json") == 0
+
+
+def test_show_lists_every_event_with_its_timing(project, call_data, capsys):
+    timed_call(project, call_data)
+    capsys.readouterr()
+    assert run("show", "call-t") == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0] == "call-t: 10 events"
+    assert "   1  0.0-1.0 s  agent: What is the total and the time?  [cut off: the caller began 0.5 s in]" in lines
+    assert "   2  0.0 s      tool call: look_up" in lines  # padded to "0.0-1.0 s", the widest time
+    assert "  10  2.6-3.0 s  agent: Okay.  [replied 0.6 s after the caller stopped]" in lines
+
+
+def test_show_says_when_the_agent_began_before_the_caller_stopped(project, call_data, capsys):
+    call_data["events"][7].update(spoke_from_ms=1900, spoke_to_ms=2800)
+    call_data["events"].append(
+        {
+            "type": "turn",
+            "seq": 10,
+            "offset_ms": 2600,
+            "speaker": "agent",
+            "text": "Okay.",
+            "spoke_from_ms": 2600,
+            "spoke_to_ms": 3000,
+        }
+    )
+    (project / "over.json").write_text(json.dumps({**call_data, "call_id": "call-o"}), encoding="utf-8")
+    assert run("import", "over.json") == 0
+    capsys.readouterr()
+    assert run("show", "call-o") == 0
+    assert "agent: Okay.  [began 0.2 s before the caller stopped]" in capsys.readouterr().out
+
+
+def test_check_sums_up_the_timing(project, call_data, capsys):
+    timed_call(project, call_data)
+    capsys.readouterr()
+    assert run("check", "call-t") == 0
+    out = capsys.readouterr().out
+    assert "  timing: 1 reply measured, slowest 0.6 s (event 10); the agent was cut off at event 1" in out.splitlines()
+
+
+def test_a_call_without_times_shows_no_timing(project, capsys):
+    assert run("import", "call.json") == 0
+    capsys.readouterr()
+    assert run("show", "call-1") == 0
+    out = capsys.readouterr().out
+    assert "  10" not in out and "[" not in out and "   5  0.99 s" not in out
+    # Changed test (reason): the time column fits the widest time of the call (review: rows out of line)
+    assert "   5  1.0 s  caller: It’s 1,750 rupees." in out.splitlines()
+    assert run("check", "call-1") == 0
+    assert "timing" not in capsys.readouterr().out
+
+
+def test_check_names_the_slowest_of_several_replies(project, call_data, capsys):
+    call_data["events"] = [
+        {
+            "type": "turn",
+            "seq": 1,
+            "offset_ms": 1000,
+            "speaker": "caller",
+            "text": "Hi",
+            "spoke_from_ms": 0,
+            "spoke_to_ms": 1000,
+        },
+        {
+            "type": "turn",
+            "seq": 2,
+            "offset_ms": 1500,
+            "speaker": "agent",
+            "text": "Hello",
+            "spoke_from_ms": 1500,
+            "spoke_to_ms": 2000,
+        },
+        {
+            "type": "turn",
+            "seq": 3,
+            "offset_ms": 4000,
+            "speaker": "caller",
+            "text": "Price?",
+            "spoke_from_ms": 3000,
+            "spoke_to_ms": 4000,
+        },
+        {
+            "type": "turn",
+            "seq": 4,
+            "offset_ms": 6000,
+            "speaker": "agent",
+            "text": "600.",
+            "spoke_from_ms": 6000,
+            "spoke_to_ms": 7000,
+        },
+    ]
+    (project / "two.json").write_text(json.dumps({**call_data, "call_id": "call-2"}), encoding="utf-8")
+    assert run("import", "two.json") == 0
+    capsys.readouterr()
+    assert run("check", "call-2") == 0
+    assert "  timing: 2 replies measured, slowest 2.0 s (event 4)" in capsys.readouterr().out.splitlines()
+
+
+def test_a_cut_off_without_times_gives_no_timing_line(project, call_data, capsys):
+    call_data["events"][0]["interrupted"] = True
+    (project / "flag.json").write_text(json.dumps({**call_data, "call_id": "call-f"}), encoding="utf-8")
+    assert run("import", "flag.json") == 0
+    capsys.readouterr()
+    assert run("check", "call-f") == 0
+    assert "timing" not in capsys.readouterr().out
+    assert run("show", "call-f") == 0
+    assert "[cut off]" in capsys.readouterr().out
+
+
+def test_show_keeps_its_columns_in_line_and_each_event_on_one_line(project, call_data, capsys):
+    call_data["events"][5]["arguments"] = {"note": "two\nlines"}
+    call_data["events"][6]["content"] = "refused\nfor now"
+    call_data["events"][3].update(spoke_from_ms=123400, spoke_to_ms=130000)
+    call_data["events"][4]["spoke_from_ms"] = 131000  # a start without an end
+    (project / "cols.json").write_text(json.dumps({**call_data, "call_id": "call-c"}), encoding="utf-8")
+    assert run("import", "cols.json") == 0
+    capsys.readouterr()
+    assert run("show", "call-c") == 0
+    lines = capsys.readouterr().out.splitlines()[1:]
+    assert len(lines) == len(call_data["events"])
+    kinds = ("agent:", "caller:", "tool call:", "tool result:", "note")
+    col = next(i for i in range(len(lines[0])) if lines[0][i:].startswith(kinds))
+    assert all(line[col:].startswith(kinds) for line in lines)  # the text column starts at one place on every line
+    assert any("123.4-130.0 s" in line for line in lines) and any("from 131.0 s" in line for line in lines)
+    assert any("tool result: refused for now" in line for line in lines)
+
+
+def test_check_says_when_nothing_could_be_measured_and_reads_small_and_early_replies(project, call_data, capsys):
+    call_data["events"] = [
+        {
+            "type": "turn",
+            "seq": 1,
+            "offset_ms": 0,
+            "speaker": "agent",
+            "text": "Hi",
+            "spoke_from_ms": 0,
+            "spoke_to_ms": 500,
+        },
+    ]
+    (project / "none.json").write_text(json.dumps({**call_data, "call_id": "call-n"}), encoding="utf-8")
+    assert run("import", "none.json") == 0
+    capsys.readouterr()
+    assert run("check", "call-n") == 0
+    assert "  timing: no reply could be measured" in capsys.readouterr().out.splitlines()
+    call_data["events"] = [
+        {
+            "type": "turn",
+            "seq": 1,
+            "offset_ms": 0,
+            "speaker": "caller",
+            "text": "Hi",
+            "spoke_from_ms": 0,
+            "spoke_to_ms": 1000,
+        },
+        {
+            "type": "turn",
+            "seq": 2,
+            "offset_ms": 0,
+            "speaker": "agent",
+            "text": "Hello",
+            "spoke_from_ms": 600,
+            "spoke_to_ms": 1500,
+        },
+        {
+            "type": "turn",
+            "seq": 3,
+            "offset_ms": 0,
+            "speaker": "caller",
+            "text": "Ok",
+            "spoke_from_ms": 2000,
+            "spoke_to_ms": 2500,
+        },
+        {
+            "type": "turn",
+            "seq": 4,
+            "offset_ms": 0,
+            "speaker": "agent",
+            "text": "Yes",
+            "spoke_from_ms": 2530,
+            "spoke_to_ms": 3000,
+        },
+    ]
+    (project / "early.json").write_text(json.dumps({**call_data, "call_id": "call-e"}), encoding="utf-8")
+    assert run("import", "early.json") == 0
+    capsys.readouterr()
+    assert run("check", "call-e") == 0
+    assert "  timing: 2 replies measured, slowest 0.03 s (event 4)" in capsys.readouterr().out.splitlines()
+    assert run("show", "call-e") == 0
+    out = capsys.readouterr().out
+    assert "[began 0.4 s before the caller stopped]" in out and "[replied 0.03 s after the caller stopped]" in out

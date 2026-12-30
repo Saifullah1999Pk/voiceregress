@@ -341,6 +341,34 @@
           "default": null,
           "description": "The model's opaque state for this step (Gemini's thought signature), base64",
           "title": "Signature"
+        },
+        "spoke_from_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When the speaker began speaking, in ms from the start of the call",
+          "title": "Spoke From Ms"
+        },
+        "spoke_to_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When the speaker stopped speaking, in ms from the start of the call",
+          "title": "Spoke To Ms"
         }
       },
       "required": [

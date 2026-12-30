@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import wave
 from datetime import UTC, datetime
 from pathlib import Path
@@ -127,6 +128,31 @@ def _time(item: dict[str, Any], default: float) -> float:
         return default
 
 
+def _seconds(value: Any) -> float | None:
+    if not isinstance(value, int | float) or isinstance(value, bool) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _spoke(item: dict[str, Any]) -> tuple[float, float | None] | None:
+    """When a caller's or agent's message was spoken (LiveKit's message metrics): its start, and its end when given
+    (a realtime model gives the caller's only a start). None when not usable."""
+    metrics = item.get("metrics")
+    if item.get("type") != "message" or item.get("role") not in ("user", "assistant") or not isinstance(metrics, dict):
+        return None
+    began = _seconds(metrics.get("started_speaking_at"))
+    if began is None:
+        return None
+    if metrics.get("stopped_speaking_at") is None:
+        return began, None
+    stopped = _seconds(metrics.get("stopped_speaking_at"))
+    return (began, stopped) if stopped is not None and stopped >= began else None
+
+
+# A speaking time this far before the call's first item, or after its last, is on another clock: left out.
+BEFORE_SECS, AFTER_SECS = 600.0, 3600.0
+
+
 def _report(folder: Path) -> tuple[dict[str, Any] | None, str | None]:
     """LiveKit's report, or why it cannot be used."""
     path = folder / "session_report.json"
@@ -230,7 +256,18 @@ class RecordingSource:
         if unreadable:
             gaps.append(f"{len(unreadable)} conversation item(s) could not be read and were left out")
         # lines said before the recorder was attached come before its start time: the call starts at the first
-        started = min([meta.started_at, *(_time(i, meta.started_at) for i in items)])
+        first = min([meta.started_at, *(_time(i, meta.started_at) for i in items)])
+        last = max([meta.started_at, *(_time(i, meta.started_at) for i in items)])
+
+        def on_the_clock(times: tuple[float, float | None]) -> bool:
+            return first - BEFORE_SECS <= times[0] and (times[1] or times[0]) <= last + AFTER_SECS
+
+        spoken = {id(i): s for i in items if (s := _spoke(i)) is not None}
+        if off := [k for k, s in spoken.items() if not on_the_clock(s)]:
+            gaps.append(f"{len(off)} speaking time(s) far from the call's own clock were left out")
+            for key in off:
+                del spoken[key]
+        started = min([first, *(s[0] for s in spoken.values())])
         ended = meta.started_at
         if report is not None:
             with contextlib.suppress(TypeError, ValueError):
@@ -257,7 +294,16 @@ class RecordingSource:
             if kind == "message" and item.get("role") in ("user", "assistant"):
                 text = " ".join(part for part in item.get("content", []) if isinstance(part, str))
                 speaker = "caller" if item["role"] == "user" else "agent"
-                add("turn", item, speaker=speaker, text=text, interrupted=bool(item.get("interrupted")) or None)
+                times = spoken.get(id(item))
+                add(
+                    "turn",
+                    item,
+                    speaker=speaker,
+                    text=text,
+                    interrupted=bool(item.get("interrupted")) or None,
+                    spoke_from_ms=None if times is None else round((times[0] - started) * 1000),
+                    spoke_to_ms=None if times is None or times[1] is None else round((times[1] - started) * 1000),
+                )
                 signed = next(
                     (w for w in waiting_text if speaker == "agent" and _same_text(text, _bookmark(w)["text"])), None
                 )
@@ -288,7 +334,7 @@ class RecordingSource:
             ):
                 at = max(0.0, when(item) - started)
                 gaps.append(f"the agent's instructions or tools changed during the call, at {at:.1f} s: not recorded")
-            ended = max(ended, _time(item, ended))
+            ended = max(ended, _time(item, ended), *[t for t in spoken.get(id(item), ()) if t is not None])
         _attach_call_signatures(events, items)
         audio = []
         if meta.audio_started_at is not None and (folder / AUDIO).exists() and (folder / AUDIO).stat().st_size:

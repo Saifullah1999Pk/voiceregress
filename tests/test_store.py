@@ -62,3 +62,25 @@ def test_a_case_with_an_impossible_date_is_refused(tmp_path):
     file.write_text("started_at: 2026-13-45T00:00:00Z", encoding="utf-8")
     with pytest.raises(SchemaError, match=r"t\.yaml"):
         load_case(file)
+
+
+def test_a_call_stored_by_an_older_release_is_the_same_call(tmp_path, call_data):
+    """Milestone 25 review: a new optional field (null) made a re-import of the same folder 'different content'."""
+    call = parse(CallRecord, call_data)
+    store = FileCallStore(tmp_path)
+    store.put(call)
+    path = tmp_path / "call-1.json"
+    older = json.loads(path.read_text(encoding="utf-8"))
+    for event in older["events"]:
+        event.pop("spoke_from_ms", None)
+        event.pop("spoke_to_ms", None)
+    path.write_text(json.dumps(older, indent=2) + "\n", encoding="utf-8")
+    store.put(call)  # no error: only fields this release leaves empty differ
+
+
+def test_a_different_call_with_the_same_id_says_how_to_replace_it(tmp_path, call_data):
+    store = FileCallStore(tmp_path)
+    store.put(parse(CallRecord, call_data))
+    call_data["events"][0]["spoke_from_ms"] = 0
+    with pytest.raises(StoreError, match=r"delete .*call-1\.json"):
+        store.put(parse(CallRecord, call_data))
