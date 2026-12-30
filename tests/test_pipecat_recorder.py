@@ -736,6 +736,7 @@ async def test_an_agent_the_caller_cut_off_is_marked(tmp_path):
 
     call = await a_timed_call(tmp_path, cut=True)
     assert turns(call)[1] == ("agent", 3000, 4100, True)
+    assert turns(call)[2][3] is None  # the caller's turn is never the one cut off
     assert cut_offs(call) == [CutOff(event_seq=2, into_ms=900)]
 
 
@@ -816,3 +817,36 @@ async def test_a_real_pipeline_gives_the_speaking_times_both_ways(tmp_path):
     assert times == [("caller", True, True), ("agent", True, True)]
     agent = [e for e in call.events if e.type == "turn"][1]
     assert 200 <= agent.spoke_to_ms - agent.spoke_from_ms <= 600
+
+
+async def test_a_caller_turn_in_two_stretches_keeps_its_first_start_and_a_stray_stop_changes_nothing(tmp_path):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    user_on, user_off, _, _, _ = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 10.0, user_on())
+    await at(rec, clock, 11.0, user_off())
+    await at(rec, clock, 11.5, user_on())
+    await at(rec, clock, 12.0, user_off())
+    await at(rec, clock, 13.0, user_off())  # a second stop for the same stretch
+    await show_at(rec, clock, 13.5, SYSTEM, USER)
+    await rec.cleanup()
+    assert turns(RecordingSource().load(rec.folder)) == [("caller", 0, 2000, None)]
+
+
+async def test_the_callers_speech_waits_for_its_message_past_a_write_without_one(tmp_path):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    user_on, user_off, bot_on, bot_off, _ = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    opening = {"role": "assistant", "content": "Hello, North Clinic."}
+    await at(rec, clock, 1.0, bot_on())
+    await at(rec, clock, 2.0, bot_off())
+    await at(rec, clock, 3.0, user_on())
+    await at(rec, clock, 4.0, user_off())
+    await show_at(rec, clock, 4.5, SYSTEM, opening)  # the opening alone: the caller's message comes later
+    await show_at(rec, clock, 6.0, SYSTEM, opening, USER)
+    await rec.cleanup()
+    assert turns(RecordingSource().load(rec.folder)) == [("agent", 0, 1000, None), ("caller", 2000, 3000, None)]

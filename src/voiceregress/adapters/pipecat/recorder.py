@@ -118,7 +118,7 @@ class CallRecorder(BaseObserver):
         self._format: tuple[int, int] | None = None
         self._said: set[str] = set()
         self._finished = False
-        self._clock = _clock or (lambda: time.time())
+        self._clock = _clock or time.time
         # when the caller's turns and the agent's speech began and ended, not yet given to a message (Milestone 27)
         self._spans: dict[str, list[list[float | None]]] = {"user": [], "assistant": []}
         self._cuts: list[float] = []  # when the caller cut in
