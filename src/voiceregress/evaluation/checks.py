@@ -20,6 +20,7 @@ from voiceregress.schema.cases import (
     Note,
     NotSaidCheck,
     TestCase,
+    ToolAcceptedCheck,
     ToolCall,
     ToolCalledCheck,
     ToolResult,
@@ -79,6 +80,17 @@ def _judge(expected: Expectation, seen: Observation, caller: list[str], told: li
         words = found(expected.pattern, seen.said)
         return [] if words is None else [f"the agent said {words!r} and must not"]
     calls = [c for c in seen.tool_calls if c.name == expected.tool]
+    if isinstance(expected, ToolAcceptedCheck):
+        if not calls:
+            got = "; ".join(f"{c.name} {c.arguments}" for c in seen.tool_calls) or "no tool call"
+            return [f"expected {expected.tool}, got {got}"]
+        if expected.tool not in seen.checked:  # nothing judged it: it must never count as passed (ADR-07)
+            return [f"the project's check of {expected.tool} was not run"]
+        return [
+            f"the agent's check refused {expected.tool} {seen.tool_calls[i].arguments}: {reason}"
+            for i, reason in seen.refusals
+            if seen.tool_calls[i].name == expected.tool
+        ]
     if isinstance(expected, ArgumentSaidCheck):
         given = caller + told if expected.from_tools else caller
         return [reason for c in calls if (reason := _argument_said(expected, c, given))]

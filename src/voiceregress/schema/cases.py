@@ -77,6 +77,14 @@ class ToolNotCalledCheck(Model):
     tool: str
 
 
+class ToolAcceptedCheck(Model):
+    """``tool`` is called, and the project's check of it (``tool_checks``, the agent's own) accepts every call of it:
+    the model asked for something the agent's code takes. No tool is run (ADR-03, ADR-13)."""
+
+    check: Literal["tool_accepted"] = "tool_accepted"
+    tool: str
+
+
 class NotSaidCheck(Model):
     """The agent's words do not match ``pattern``, a regular expression."""
 
@@ -99,7 +107,13 @@ class HeardNumberCheck(Model):
 
 
 Expectation = Annotated[
-    ArgumentSaidCheck | ToolCalledCheck | ToolNotCalledCheck | NotSaidCheck | HeardCheck | HeardNumberCheck,
+    ArgumentSaidCheck
+    | ToolCalledCheck
+    | ToolNotCalledCheck
+    | ToolAcceptedCheck
+    | NotSaidCheck
+    | HeardCheck
+    | HeardNumberCheck,
     Field(discriminator="check"),
 ]
 HEARING = ("heard", "heard_number")  # the checks of audio tests; the others judge what the agent did

@@ -6,6 +6,7 @@ from datetime import datetime
 
 from voiceregress.evaluation.checks import judge, judge_decision
 from voiceregress.regression.draft import DraftError, answer_to, recorded_response, recorded_steps
+from voiceregress.regression.tool_checks import ToolCheckError, ToolChecks, check_tools
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.calls import CallRecord, TurnEvent
 from voiceregress.schema.cases import (
@@ -25,8 +26,16 @@ class ApprovalError(ValueError):
     """The test cannot be verified or approved; the message says why."""
 
 
-def verify(call: CallRecord, case: TestCase) -> list[str]:
-    """Why the test fails on what the agent did on the original call. Empty: it does not detect the problem."""
+def verify(call: CallRecord, case: TestCase, tool_checks: ToolChecks | None = None) -> list[str]:
+    """Why the test fails on what the agent did on the original call. Empty: it does not detect the problem. The
+    project's checks of its tools judge the call's own tool calls, as they will judge a replay's."""
+    try:
+        return _verify(call, case, tool_checks)
+    except ToolCheckError as exc:
+        raise ApprovalError(str(exc)) from exc
+
+
+def _verify(call: CallRecord, case: TestCase, tool_checks: ToolChecks | None) -> list[str]:
     if case.origin.call_id != call.call_id:
         raise ApprovalError(f"the test comes from call {case.origin.call_id}, not {call.call_id}")
     if case.mode in CLIP_MODES:
@@ -39,7 +48,12 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
             done = answer_to(call, case.origin.event_seq)
         except DraftError as exc:
             raise ApprovalError(str(exc)) from exc
-        seen = Observation(heard=line.text, said=done.said, tool_calls=done.tool_calls)
+        seen = check_tools(
+            case,
+            Observation(heard=line.text, said=done.said, tool_calls=done.tool_calls),
+            tool_checks,
+            call.agent_inputs,
+        )
         decision = judge_decision(case, seen)
         if not decision:
             return []  # only the hearing failed on the call: that is an audio test, not a decision's (ADR-08)
@@ -53,7 +67,9 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
                 f"already_done does not hold the agent's steps before event {case.origin.event_seq} of the call "
                 f"({len(recorded or [])} of them): the replay would judge another step than the one that failed"
             )
-        return judge(case, recorded_response(call, case.origin.event_seq))
+        return judge(
+            case, check_tools(case, recorded_response(call, case.origin.event_seq), tool_checks, call.agent_inputs)
+        )
     except DraftError as exc:
         raise ApprovalError(str(exc)) from exc
 
@@ -67,10 +83,18 @@ def _which(steps: list[Step] | None) -> list[tuple[str, str]]:
     return named
 
 
-def approve(call: CallRecord, case: TestCase, by: str, at: datetime, *, listened: bool = False) -> TestCase:
+def approve(
+    call: CallRecord,
+    case: TestCase,
+    by: str,
+    at: datetime,
+    *,
+    listened: bool = False,
+    tool_checks: ToolChecks | None = None,
+) -> TestCase:
     if unknown := unknown_fields(case):
         raise ApprovalError(f"the test has a field this version does not know: {', '.join(unknown)}")
-    if not verify(call, case):
+    if not verify(call, case, tool_checks):
         raise ApprovalError("the test passes on the original call, so it does not detect the problem")
     if not by.strip():
         raise ApprovalError("an approval needs the approver's name")

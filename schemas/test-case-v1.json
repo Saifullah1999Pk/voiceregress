@@ -271,6 +271,27 @@
       "title": "Span",
       "type": "object"
     },
+    "ToolAcceptedCheck": {
+      "additionalProperties": true,
+      "description": "``tool`` is called, and the project's check of it (``tool_checks``, the agent's own) accepts every call of it:\nthe model asked for something the agent's code takes. No tool is run (ADR-03, ADR-13).",
+      "properties": {
+        "check": {
+          "const": "tool_accepted",
+          "default": "tool_accepted",
+          "title": "Check",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "ToolAcceptedCheck",
+      "type": "object"
+    },
     "ToolCall": {
       "additionalProperties": true,
       "properties": {
@@ -552,6 +573,7 @@
             "heard": "#/$defs/HeardCheck",
             "heard_number": "#/$defs/HeardNumberCheck",
             "not_said": "#/$defs/NotSaidCheck",
+            "tool_accepted": "#/$defs/ToolAcceptedCheck",
             "tool_called": "#/$defs/ToolCalledCheck",
             "tool_not_called": "#/$defs/ToolNotCalledCheck"
           },
@@ -566,6 +588,9 @@
           },
           {
             "$ref": "#/$defs/ToolNotCalledCheck"
+          },
+          {
+            "$ref": "#/$defs/ToolAcceptedCheck"
           },
           {
             "$ref": "#/$defs/NotSaidCheck"
