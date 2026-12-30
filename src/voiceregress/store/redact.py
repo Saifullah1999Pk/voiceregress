@@ -575,12 +575,14 @@ class _Labels:
                     for w in _words(value)
                     if sum(ch.isalpha() for ch in w) >= 2
                     and w.casefold() not in _NOT_ALONE
-                    and w.casefold() not in _PLACEHOLDER_WORDS
+                    and w.casefold() not in _PLACEHOLDER_WORDS - _FILLER  # "An", "My": given names too
                 ]
                 words += [(len(w), kind, key, re.escape(w)) for w in alone]
                 titles = "|".join(sorted(_TITLES))
-                # a surname that is a particle ("Thi Le") is said after a title ("Ms Le"); one inside a name is not
-                particles = [w for w in _words(value)[-1:] if w.casefold() in _NAME_PARTICLES]
+                # a surname that is a particle, last or first ("Thi Le", "Le Thi Hoa"), is said after a title ("Ms Le");
+                # one inside a name is not
+                ends = dict.fromkeys(_words(value)[:1] + _words(value)[-1:])
+                particles = [w for w in ends if w.casefold() in _NAME_PARTICLES]
                 words += [(len(w) + 3, kind, key, rf"(?:{titles})\.?{_BETWEEN}+{re.escape(w)}") for w in particles]
         self.count = counted
         for _, kind, key, pattern in sorted(wholes, key=lambda w: -w[0]) + sorted(words, key=lambda w: -w[0]):

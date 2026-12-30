@@ -417,3 +417,15 @@ def test_a_particle_of_a_name_after_a_title_is_replaced():
 def test_a_name_that_is_also_a_filler_word_is_replaced(value):
     call, _, _ = imported({3: {"arguments": {"first_name": value}}, 2: {"text": f"This is {value}."}})
     assert call.events[1].text == "This is [name-A].", call.events[1].text
+
+
+# Fifth check of Milestone 30.
+def test_a_given_name_that_is_also_a_filler_word_is_replaced_alone():
+    call, _, _ = imported({3: {"arguments": {"customer_name": "An Nguyen"}}, 2: {"text": "Thanks, An. Ms An."}})
+    assert call.events[1].text == "Thanks, [name-A]. Ms [name-A]."
+
+
+@pytest.mark.parametrize("value", ["Le Thi Hoa", "Mr Le"])
+def test_a_particle_surname_first_or_after_a_title_is_replaced_after_a_title(value):
+    call, _, _ = imported({3: {"arguments": {"customer_name": value}}, 2: {"text": "Ms Le here; le monde."}})
+    assert call.events[1].text == "[name-A] here; le monde."

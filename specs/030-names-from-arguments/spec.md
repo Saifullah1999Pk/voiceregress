@@ -84,3 +84,9 @@ only with two words around them (a value such as "Tel 0300 1234567" took another
 form still applies; values of filler and placeholder words ("the caller") are left; a surname that is a particle is
 replaced after a title ("Ms Le"). Documented: values with a number in them can share a label with another of the same
 kind; a one-word particle name is replaced wherever it stands; label letters follow the captured values' order.
+
+Fifth check: 0 critical, 0 important, 3 minor. Fixed: a given name that is also a filler word ("An" of "An Nguyen")
+is replaced alone; a particle surname first in a name ("Le Thi Hoa") is replaced after a title. Accepted and in the
+README: a value with only one word besides its label keeps the exact form only, so where the call labels its number
+otherwise that word can stay (the alternative merged different people's labels); a value of only filler words is
+replaced wherever it stands.
