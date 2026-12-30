@@ -36,8 +36,7 @@ the words and never runs the agent. On the 18 December call Deepgram heard "chic
 - 20 mutations of the new code, each caught by a test. One (the CLI swapping the two targets) first survived: the
   CLI fakes ignored their targets; a test now checks which target each side gets.
 
-Not measured: a run on a real agent with a real recogniser. It needs a model and a recogniser (keys or local
-models), so it waits for the project owner.
+A run on the real agent is measured below (2026-12-30, after the release of 0.15.0).
 
 An older release refuses the mode: 0.14.0, installed from its tag, ran an approved `audio_then_agent` test as "could
 not run" ("mode: Input should be 'transcript' or 'audio'") and exited 2.
@@ -78,3 +77,20 @@ not run" ("mode: Input should be 'transcript' or 'audio'") and exited 2.
 
 Final check of these fixes: 0 critical, 0 important, 2 minor (the unanswered-call refusal above, removed; `verify` of
 an empty line now also says why the agent's step failed).
+
+## On the real agent
+
+Measured 2026-12-30 with 0.15.0 on order-agent's LiveKit replay target (the job's real prompt and tools, Gemini
+`gemini-3.5-flash-lite`) and its recogniser (Deepgram `nova-3` through LiveKit's gateway), on Saif's approved
+18 December clip: the restaurant saying "the chicken tikka was for 600 rupees", event 16. The chain ran one at a
+time, 8 s apart; the same step was replayed with the true line as a transcript test. Six runs of each:
+
+| The agent was given | Asked for the total, no tool | `set_price` chicken karahi 1450 | `set_price` chicken tikka 600 |
+| --- | --- | --- | --- |
+| What Deepgram heard ("chicken pickup", 6 of 6) | 5 | 0 | 1 |
+| The true line | 1 | 4 | 1 |
+
+On the call itself the agent heard "pickup" and set the karahi's price. What Deepgram heard reached the model every
+time, and the mishearing changes the agent's step: after "pickup" it mostly moves on without a price, after the true
+line it mostly records one. The model is not steady on this line, so a test of it needs `--repeat`. No rule of the
+project flags this step, so `--then` drafts nothing here; a check would be written by hand.
