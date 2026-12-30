@@ -225,3 +225,141 @@ async def test_a_later_step_of_a_recorded_pipecat_call_drafts_and_verifies(tmp_p
     assert verify(call, case)
     parallel = draft(call, NOTE.check(call)[0])
     assert parallel.already_done is None and verify(call, parallel)
+
+
+# The recorder's numbering, frame by frame.
+async def frames(tmp_path, *steps):
+    """``steps``: frames to show the recorder, or lists of messages (a context passing)."""
+    from pipecat.frames.frames import LLMContextFrame
+    from pipecat.observers.base_observer import FramePushed
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.frame_processor import FrameDirection
+
+    from voiceregress.adapters.folder import RecordingSource
+    from voiceregress.adapters.pipecat.recorder import CallRecorder
+
+    rec = CallRecorder(tmp_path, agent_name="clinic")
+    context = LLMContext(messages=[])
+    for step in steps:
+        if isinstance(step, list):
+            context.set_messages(step)
+            step = LLMContextFrame(context=context)
+        await rec.on_push_frame(FramePushed(None, None, step, FrameDirection.DOWNSTREAM, 0))
+    await rec.cleanup()
+    return [
+        (e.type, getattr(e, "id", None) or getattr(e, "text", None), getattr(e, "response", None))
+        for e in RecordingSource().load(rec.folder).events
+    ]
+
+
+SYS = {"role": "system", "content": "Book cleanings."}
+ASK = {"role": "user", "content": "Friday at 3."}
+
+
+def start():
+    from pipecat.frames.frames import LLMFullResponseStartFrame
+
+    return LLMFullResponseStartFrame()
+
+
+def words(text):
+    from pipecat.frames.frames import LLMTextFrame
+
+    return LLMTextFrame(text)
+
+
+def in_progress(call_id):
+    from pipecat.frames.frames import FunctionCallInProgressFrame
+
+    return FunctionCallInProgressFrame(function_name="check", tool_call_id=call_id, arguments={})
+
+
+def said(text):
+    return {"role": "assistant", "content": text}
+
+
+def called(call_id):
+    return {
+        "role": "assistant",
+        "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "check", "arguments": "{}"}}],
+    }
+
+
+async def test_a_broadcasts_copy_of_a_response_start_counts_once(tmp_path):
+    first = start()
+    copy = start()
+    copy.broadcast_sibling_id = first.id
+    got = await frames(tmp_path, first, copy, words("Hello."), [SYS, ASK, said("Hello.")])
+    assert got[-1] == ("turn", "Hello.", 1)
+
+
+async def test_words_no_response_spoke_have_no_number(tmp_path):
+    got = await frames(tmp_path, start(), words("Let me check."), [SYS, ASK, said("Please hold.")])
+    assert got[-1] == ("turn", "Please hold.", None)  # said by the agent's code, not the model
+
+
+async def test_words_a_response_spoke_but_never_kept_are_not_a_later_ones(tmp_path):
+    booked, okay = said("Booked."), said("Okay.")  # Pipecat's context keeps its message objects
+    got = await frames(
+        tmp_path,
+        start(),
+        words("Okay."),  # response 1, cut before its words were kept
+        start(),
+        words("Booked."),
+        [SYS, ASK, booked],
+        start(),
+        words("Okay."),
+        [SYS, ASK, booked, okay],
+    )
+    assert got[-2:] == [("turn", "Booked.", 2), ("turn", "Okay.", 3)]
+
+
+async def test_a_call_keeps_the_response_it_ran_in(tmp_path):
+    got = await frames(
+        tmp_path,
+        start(),
+        in_progress("c1"),
+        start(),
+        in_progress("c1"),  # a copy of its in-progress frame, later
+        [SYS, ASK, called("c1")],
+    )
+    assert got[-1] == ("tool_call", "c1", 1)
+
+
+def test_a_records_response_that_is_not_a_count_is_left_out(tmp_path):
+    import json
+
+    from voiceregress.adapters.folder import RecordingSource
+    from voiceregress.adapters.pipecat.recorder import CallRecorder
+
+    rec = CallRecorder(tmp_path, agent_name="clinic")
+    path = rec.folder
+    import asyncio
+
+    asyncio.run(rec.cleanup())
+    lines = [
+        {
+            "id": f"i{n}",
+            "type": "message",
+            "role": "assistant",
+            "content": [f"line {n}"],
+            "created_at": 1797933500.0 + n,
+            "response": value,
+        }
+        for n, value in enumerate([0, "2", True, 2.0, 3])
+    ]
+    (path / "events.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    events = RecordingSource().load(path).events
+    assert [e.response for e in events] == [None, None, None, None, 3]
+
+
+def test_a_note_between_responses_is_in_what_the_model_had_read():
+    note = {"type": "note", "offset_ms": 1650, "role": "developer", "text": "Tell the caller the price."}
+    call = pipecat_call()
+    data = call.model_dump(mode="json", exclude_none=True)
+    data["events"].insert(6, {**note, "seq": 0})  # after both results, before response 2's words
+    for i, e in enumerate(data["events"], 1):
+        e["seq"] = i
+    noted = parse(CallRecord, data)
+    case = draft(noted, BOOK.check(noted)[0])
+    assert [s.type for s in case.already_done or []][-1] == "note"
