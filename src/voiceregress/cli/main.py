@@ -337,7 +337,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--then",
         action="store_true",
-        help="go on to the agent: the problems the rules find in its first step after this line, with the line as said",
+        help="go on to the agent: the problems the rules find in its first step after it (numbers against --said)",
     )
     sub = command("run", _run, "replay approved tests; exits 0 passed, 1 failed, 2 could not run")
     sub.add_argument("tests", nargs="*", help="test files (default: every one in the tests folder)")
