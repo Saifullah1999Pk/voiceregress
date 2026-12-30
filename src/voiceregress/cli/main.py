@@ -246,7 +246,7 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     if args.over_agent:
         if args.then or args.from_ms is not None or args.to_ms is not None:
             raise DraftError("--over-agent sets its own clip, and cannot go with --then, --from-ms or --to-ms")
-        start, end, _ = barge_in_window(call, args.event)
+        start, end, _, _ = barge_in_window(call, args.event)
     else:
         start, end = clip_bounds(call, args.event, from_ms=args.from_ms, to_ms=args.to_ms)
     audio = _read_audio(source, track)

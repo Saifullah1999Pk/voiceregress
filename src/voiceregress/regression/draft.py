@@ -217,36 +217,42 @@ def audio_test_id(call: CallRecord, event_seq: int, then: bool = False, over_age
 LEAD_MS, TAIL_MS = 300, 500  # before the first speech, so the session is listening; after the line, to end the turn
 
 
-def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span]]:
-    """Where a barge-in test's clip runs in the call, and when the agent spoke in it (ms from the clip's start): from
-    just before the agent's turns that overlap the line, or the line, to just after the line (ADR-12)."""
-    line = call.events[_caller_line(call, event_seq)]
+def _spoken(event: Event) -> tuple[int, int] | None:
+    """An agent turn's speaking times, when it has them and spoke for some time."""
+    if not isinstance(event, TurnEvent) or event.speaker != "agent":
+        return None
+    if event.spoke_from_ms is None or event.spoke_to_ms is None or event.spoke_to_ms <= event.spoke_from_ms:
+        return None
+    return event.spoke_from_ms, event.spoke_to_ms
+
+
+def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span], bool]:
+    """Where a barge-in test's clip runs in the call, when the agent spoke in it (ms from the clip's start), and
+    whether the agent had spoken before it: the clip runs from just before the agent's turns that overlap the line, or
+    the line, to just after the line (ADR-12)."""
+    at = _caller_line(call, event_seq)
+    line = call.events[at]
     assert isinstance(line, TurnEvent)
     if line.spoke_from_ms is None or line.spoke_to_ms is None:
         raise DraftError(
             f"event {event_seq} has no speaking times: a barge-in test needs a LiveKit recording imported by "
             "voiceregress 0.16 or later"
         )
-    over = [
-        e
-        for e in call.events
-        if isinstance(e, TurnEvent)
-        and e.speaker == "agent"
-        and e.spoke_from_ms is not None
-        and e.spoke_to_ms is not None
-        and e.spoke_from_ms < line.spoke_to_ms
-        and e.spoke_to_ms > line.spoke_from_ms
-    ]
+    timed = [(n, times) for n, e in enumerate(call.events) if (times := _spoken(e)) is not None]
+    over = [t for _, t in timed if t[0] < line.spoke_to_ms and t[1] > line.spoke_from_ms]
     if not over:
         raise DraftError(f"the agent was not speaking during event {event_seq}: an audio test is enough")
-    start = max(0, min(line.spoke_from_ms, *(e.spoke_from_ms for e in over if e.spoke_from_ms is not None)) - LEAD_MS)
+    start = max(0, min(line.spoke_from_ms, *(t[0] for t in over)) - LEAD_MS)
     end = line.spoke_to_ms + TAIL_MS
+    inside = [(n, t) for n, t in timed if t[0] < end and t[1] > start]  # also the agent's speech in the lead and tail
     spans = [
-        Span(from_ms=max(0, e.spoke_from_ms - start), to_ms=min(end, e.spoke_to_ms) - start)
-        for e in over
-        if e.spoke_from_ms is not None and e.spoke_to_ms is not None
+        Span(from_ms=max(0, a - start), to_ms=min(end, b) - start) for _, (a, b) in sorted(inside, key=lambda x: x[1])
     ]
-    return start, end, spans
+    shown = {n for n, _ in inside}
+    before = any(
+        isinstance(e, TurnEvent) and e.speaker == "agent" and n not in shown for n, e in enumerate(call.events[:at])
+    )
+    return start, end, spans, before
 
 
 def draft_audio(
@@ -310,7 +316,7 @@ def draft_audio(
             clip=clip,
         )
     if over_agent:
-        _, _, spans = barge_in_window(call, event_seq)
+        _, _, spans, before = barge_in_window(call, event_seq)
         return TestCase(
             schema_version=1,
             test_id=audio_test_id(call, event_seq, over_agent=True),
@@ -322,6 +328,7 @@ def draft_audio(
             expect=expect,
             clip=clip,
             agent_speech=spans,
+            agent_spoke_before=True if before else None,
         )
     return TestCase(
         schema_version=1,

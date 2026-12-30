@@ -183,6 +183,11 @@ class TestCase(Model):
         default=None,
         description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
     )
+    agent_spoke_before: bool | None = Field(
+        default=None,
+        description="A barge_in test's: the agent had spoken earlier in the call, so LiveKit's echo-cancellation "
+        "warm-up (the caller's audio dropped during the agent's first seconds of speech) was over",
+    )
     already_done: list[Step] | None = Field(
         default=None,
         description="What the agent had already done after the caller's lines, in the same reply, ending with a "
@@ -197,19 +202,25 @@ class TestCase(Model):
             raise ValueError(f"an {self.mode} test needs a clip")
         if not clip and self.clip is not None:
             raise ValueError("a transcript test takes no clip")
+        article = "an" if self.mode[0] in "aeiou" else "a"
         if self.mode in ("audio_then_agent", "barge_in") and len(self.caller_lines) != 1:
-            raise ValueError(f"an {self.mode} test holds one caller line: the one in its clip")
-        if self.mode == "barge_in" and not self.agent_speech:
-            raise ValueError("a barge_in test needs agent_speech: when the agent spoke during the clip")
-        if self.mode != "barge_in" and self.agent_speech is not None:
-            raise ValueError("only a barge_in test takes agent_speech")
+            raise ValueError(f"{article} {self.mode} test holds one caller line: the one in its clip")
+        if self.mode == "barge_in":
+            if not self.agent_speech:
+                raise ValueError("a barge_in test needs agent_speech: when the agent spoke during the clip")
+            for before, after in zip(self.agent_speech, self.agent_speech[1:], strict=False):
+                if after.from_ms < before.to_ms:
+                    raise ValueError("agent_speech: the spans overlap or are out of order")
+        else:
+            for name in ("agent_speech", "agent_spoke_before"):
+                if getattr(self, name) is not None:
+                    raise ValueError(f"only a barge_in test takes {name}")
         if self.mode == "audio_then_agent":
             if all(check.check in HEARING for check in self.expect):
                 raise ValueError("an audio_then_agent test needs a check of what the agent did (else: mode audio)")
         else:
             for check in self.expect:
                 if (check.check in HEARING) != (self.mode in HEARING_MODES):
-                    article = "a" if self.mode == "transcript" else "an"
                     raise ValueError(f"the check {check.check} does not belong in {article} {self.mode} test")
         if self.already_done is not None:
             if clip:
