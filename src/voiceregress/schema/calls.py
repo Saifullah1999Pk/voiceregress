@@ -34,6 +34,18 @@ class TurnEvent(CallEvent):
     signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
+    spoke_from_ms: int | None = Field(
+        default=None, ge=0, description="When the speaker began speaking, in ms from the start of the call"
+    )
+    spoke_to_ms: int | None = Field(
+        default=None, ge=0, description="When the speaker stopped speaking, in ms from the start of the call"
+    )
+
+    @model_validator(mode="after")
+    def _spoken_in_order(self) -> Self:
+        if self.spoke_from_ms is not None and self.spoke_to_ms is not None and self.spoke_to_ms < self.spoke_from_ms:
+            raise ValueError("spoke_to_ms is before spoke_from_ms")
+        return self
 
 
 class ToolCallEvent(CallEvent):

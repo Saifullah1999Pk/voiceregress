@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import wave
 from datetime import UTC, datetime
 from pathlib import Path
@@ -127,6 +128,21 @@ def _time(item: dict[str, Any], default: float) -> float:
         return default
 
 
+def _spoke(item: dict[str, Any]) -> tuple[float, float] | None:
+    """When a message's speaker began and stopped speaking (LiveKit's message metrics), or None if not usable."""
+    metrics = item.get("metrics")
+    if item.get("type") != "message" or not isinstance(metrics, dict):
+        return None
+    times: list[float] = []
+    for key in ("started_speaking_at", "stopped_speaking_at"):
+        value = metrics.get(key)
+        if not isinstance(value, int | float) or isinstance(value, bool) or not math.isfinite(value):
+            return None
+        times.append(float(value))
+    began, stopped = times
+    return (began, stopped) if stopped >= began else None
+
+
 def _report(folder: Path) -> tuple[dict[str, Any] | None, str | None]:
     """LiveKit's report, or why it cannot be used."""
     path = folder / "session_report.json"
@@ -230,7 +246,8 @@ class RecordingSource:
         if unreadable:
             gaps.append(f"{len(unreadable)} conversation item(s) could not be read and were left out")
         # lines said before the recorder was attached come before its start time: the call starts at the first
-        started = min([meta.started_at, *(_time(i, meta.started_at) for i in items)])
+        spoken = [s for i in items if (s := _spoke(i)) is not None]
+        started = min([meta.started_at, *(_time(i, meta.started_at) for i in items), *(s[0] for s in spoken)])
         ended = meta.started_at
         if report is not None:
             with contextlib.suppress(TypeError, ValueError):
@@ -257,7 +274,16 @@ class RecordingSource:
             if kind == "message" and item.get("role") in ("user", "assistant"):
                 text = " ".join(part for part in item.get("content", []) if isinstance(part, str))
                 speaker = "caller" if item["role"] == "user" else "agent"
-                add("turn", item, speaker=speaker, text=text, interrupted=bool(item.get("interrupted")) or None)
+                times = _spoke(item)
+                add(
+                    "turn",
+                    item,
+                    speaker=speaker,
+                    text=text,
+                    interrupted=bool(item.get("interrupted")) or None,
+                    spoke_from_ms=None if times is None else round((times[0] - started) * 1000),
+                    spoke_to_ms=None if times is None else round((times[1] - started) * 1000),
+                )
                 signed = next(
                     (w for w in waiting_text if speaker == "agent" and _same_text(text, _bookmark(w)["text"])), None
                 )

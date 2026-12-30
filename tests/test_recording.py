@@ -442,3 +442,70 @@ def test_a_signature_that_is_not_text_and_a_message_in_another_role_are_left_out
     call = RecordingSource().load(folder(report=False, events=lines))
     assert [e.signature for e in call.events if e.type == "tool_call"] == [None]
     assert not [e for e in call.events if e.type == "note"]
+
+
+# Milestone 25: when each speaker spoke, from LiveKit's message metrics.
+def spoken(text_role, frm, to, **metrics):
+    return {"started_speaking_at": T0 + frm, "stopped_speaking_at": T0 + to, **metrics}
+
+
+def timed(items, times):
+    """``times``: message text -> metrics."""
+    out = []
+    for i in items:
+        text = (i.get("content") or [None])[0]
+        out.append({**i, "metrics": times[text]} if text in times else i)
+    return out
+
+
+def write_timed(folder, times, **recording):
+    path = folder(**recording)
+    items = timed(ITEMS, times)
+    body = {"room": "room-1", "timestamp": T0 + 9, "chat_history": {"items": items}, "events": []}
+    (path / "session_report.json").write_text(json.dumps(body), encoding="utf-8")
+    (path / "events.jsonl").write_text("".join(json.dumps(i) + "\n" for i in items), encoding="utf-8")
+    return path
+
+
+def test_each_turn_keeps_when_it_was_spoken(folder):
+    times = {
+        "Bundu Khan, hello.": spoken("user", 0.8, 2.0, transcription_delay=0.3),
+        "I'd like to order.": spoken("assistant", 3.5, 4.0, e2e_latency=1.5),
+    }
+    call = RecordingSource().load(write_timed(folder, times))
+    turns = [e for e in call.events if isinstance(e, TurnEvent)]
+    assert [(t.spoke_from_ms, t.spoke_to_ms) for t in turns] == [(800, 2000), (3500, 4000), (None, None)]
+    assert turns[0].offset_ms == 2500 and call.started_at.timestamp() == pytest.approx(T0, abs=0.001)
+
+
+def test_speech_before_the_first_item_moves_the_start_of_the_call(folder):
+    call = RecordingSource().load(write_timed(folder, {"Bundu Khan, hello.": spoken("user", -1.0, 2.0)}))
+    turns = [e for e in call.events if isinstance(e, TurnEvent)]
+    assert (turns[0].spoke_from_ms, turns[0].spoke_to_ms, turns[0].offset_ms) == (0, 3000, 3500)
+    assert call.started_at.timestamp() == pytest.approx(T0 - 1, abs=0.001)
+
+
+@pytest.mark.parametrize(
+    "metrics",
+    [
+        {"started_speaking_at": "soon", "stopped_speaking_at": T0 + 2},
+        {"started_speaking_at": T0 + 2, "stopped_speaking_at": T0 + 1},
+        {"started_speaking_at": None, "stopped_speaking_at": None},
+        {"started_speaking_at": T0 + 1},
+        {},
+        "not metrics",
+        {"started_speaking_at": float("nan"), "stopped_speaking_at": T0 + 2},
+        {"started_speaking_at": True, "stopped_speaking_at": T0 + 2},
+    ],
+)
+def test_times_that_cannot_be_used_are_left_out(folder, metrics):
+    call = RecordingSource().load(write_timed(folder, {"Bundu Khan, hello.": metrics}))
+    first = call.events[0]
+    assert (first.spoke_from_ms, first.spoke_to_ms) == (None, None)
+    assert call.started_at.timestamp() == pytest.approx(T0, abs=0.001)
+
+
+def test_a_record_without_times_is_unchanged(folder):
+    call = RecordingSource().load(folder())
+    assert all(getattr(e, "spoke_from_ms", None) is None for e in call.events)
+    assert "spoke_from_ms" not in call.model_dump_json(exclude_none=True)

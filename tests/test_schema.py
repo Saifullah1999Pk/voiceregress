@@ -345,3 +345,21 @@ def test_audio_and_transcript_cases_keep_their_rules():
         parse(TestCase, {**AUDIO, "expect": THEN["expect"]})
     with pytest.raises(SchemaError, match="heard does not belong in a transcript test"):
         parse(TestCase, {**CASE, "expect": THEN["expect"]})
+
+
+# Milestone 25: when a turn was spoken.
+@pytest.mark.parametrize(
+    ("times", "message"),
+    [({"spoke_from_ms": -1, "spoke_to_ms": 5}, "spoke_from_ms"), ({"spoke_from_ms": 9, "spoke_to_ms": 5}, "before")],
+)
+def test_a_turns_speaking_times_are_checked(call_data, times, message):
+    call_data["events"][0].update(times)
+    with pytest.raises(SchemaError, match=message):
+        parse(CallRecord, call_data)
+
+
+def test_a_turn_keeps_its_speaking_times(call_data):
+    call_data["events"][0].update(spoke_from_ms=100, spoke_to_ms=900)
+    call = parse(CallRecord, call_data)
+    assert (call.events[0].spoke_from_ms, call.events[0].spoke_to_ms) == (100, 900)
+    assert parse(CallRecord, json.loads(call.model_dump_json())) == call
