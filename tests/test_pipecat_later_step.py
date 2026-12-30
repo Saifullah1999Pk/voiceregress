@@ -260,6 +260,10 @@ async def test_a_later_step_of_a_recorded_pipecat_call_drafts_and_verifies(tmp_p
 
 
 # The recorder's numbering, frame by frame.
+class Passed(list):
+    """Messages passed on downstream by the assistant's aggregator: a write, not a request."""
+
+
 async def frames(tmp_path, *steps):
     """``steps``: frames to show the recorder, or lists of messages (a context passing)."""
     from pipecat.frames.frames import LLMContextFrame
@@ -273,10 +277,13 @@ async def frames(tmp_path, *steps):
     rec = CallRecorder(tmp_path, agent_name="clinic")
     context = LLMContext(messages=[])
     for step in steps:
+        ends = (None, None)
         if isinstance(step, list):
-            context.set_messages(step)
+            if isinstance(step, Passed):
+                ends = (object(), object())  # the assistant's aggregator passing it on: no request
+            context.set_messages(list(step))
             step = LLMContextFrame(context=context)
-        await rec.on_push_frame(FramePushed(None, None, step, FrameDirection.DOWNSTREAM, 0))
+        await rec.on_push_frame(FramePushed(*ends, step, FrameDirection.DOWNSTREAM, 0))
     await rec.cleanup()
     call = RecordingSource().load(rec.folder)
     return [(e.type, getattr(e, "id", None) or getattr(e, "text", None), e.seen_at) for e in call.events], call
@@ -523,3 +530,56 @@ async def test_a_filler_takes_only_the_message_that_said_it(tmp_path):
         [SYS, ASK, filler, c1, r1, again],
     )
     assert got[1] == ("turn", "One moment.", None) and got[-1] == ("turn", "One moment.", 3)
+
+
+# Third check of Milestone 28: which request each announcement answered.
+async def test_a_second_answer_after_a_write_between_stops_the_numbering(tmp_path):
+    """OpenAI Live: the turn's end writes the first call and its result; the model then calls again, unasked."""
+    c1, r1, c2, r2 = called("c1"), answered("c1"), called("c2"), answered("c2")
+    got, call = await frames(
+        tmp_path,
+        [SYS, ASK],
+        answer_start(),
+        announced("c1"),
+        Passed([SYS, ASK, c1, r1]),
+        announced("c2"),
+        Passed([SYS, ASK, c1, r1, c2, r2]),
+    )
+    assert [g[2] for g in got if g[0] == "tool_call"] == [2, None]
+    assert any("answered without a request" in gap for gap in call.gaps)
+
+
+async def test_a_call_written_after_a_later_request_stops_the_numbering(tmp_path):
+    """Its number would say it answered the later request."""
+    ask2, c1, r1 = {"role": "user", "content": "And Monday?"}, called("c1"), answered("c1")
+    got, call = await frames(
+        tmp_path, [SYS, ASK], answer_start(), announced("c1"), [SYS, ASK, ask2], [SYS, ASK, ask2, c1, r1]
+    )
+    assert [g[2] for g in got if g[0] == "tool_call"] == [None]
+    assert any("which answer each step was" in gap for gap in call.gaps)
+
+
+async def test_a_broadcasts_copy_of_an_announcement_is_one_answer(tmp_path):
+    c1, r1 = called("c1"), answered("c1")
+    first = announced("c1")
+    copy = announced("c1")
+    copy.broadcast_sibling_id = first.id
+    got, call = await frames(tmp_path, [SYS, ASK], answer_start(), first, copy, [SYS, ASK, c1, r1])
+    assert [g[2] for g in got if g[0] == "tool_call"] == [2]
+    assert not any("answer" in gap for gap in call.gaps)
+
+
+async def test_a_filler_written_with_the_callers_next_line_is_still_the_codes(tmp_path):
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    filler, ask2 = said("One moment."), {"role": "user", "content": "And Monday?"}
+    got, _ = await frames(tmp_path, [SYS, ASK], answer_start(), TTSSpeakFrame("One moment."), [SYS, ASK, filler, ask2])
+    assert got[1] == ("turn", "One moment.", None)
+
+
+async def test_an_announcement_seen_twice_is_one_answer(tmp_path):
+    c1, r1 = called("c1"), answered("c1")
+    first = announced("c1")
+    got, call = await frames(tmp_path, [SYS, ASK], answer_start(), first, first, [SYS, ASK, c1, r1])
+    assert [g[2] for g in got if g[0] == "tool_call"] == [2]
+    assert not any("answer" in gap for gap in call.gaps)

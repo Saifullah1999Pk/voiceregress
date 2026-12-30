@@ -63,7 +63,7 @@ drafts as the first step and verifies.
   result (answered with no new context) still shared the earlier call's number. Now the recorder keeps which
   announcement (`FunctionCallsStartedFrame`, which Pipecat sends for each answer's calls together) each call came in:
   a write holding calls of two announcements means two answers with no request between, and numbering stops, with a
-  note. Parallel calls of one answer stay numbered.
+  note. (The third check found this incomplete; see below.)
 - **Important: code words that open a reply** (a filler before the model's first words) are still taken for the
   model's first step. This was so before the milestone and is so on LiveKit; marking such turns in the record is a
   change for both frameworks, so the README now says it plainly instead of claiming otherwise.
@@ -72,3 +72,22 @@ drafts as the first step and verifies.
 - Minor, accepted (each refuses, never drafts a wrong step, or needs identical text from code and model): a failover's
   retry or a speculative answer start stops the numbering; the model saying exactly the filler's words before the
   filler's own message is written swaps the two; a request never answered leaves the next answer counted as asked.
+
+## Third check
+
+0 critical, 2 important, 3 minor.
+- **Important: the two answers' calls can be in different writes.** The assistant's aggregator writes the context at
+  a turn's end without a request, so the first call and its result could be written, and the second answer's call
+  later, both numbered as one answer. Checking inside one write was not enough.
+- **Important: OpenAI Live and Soniox announce each call alone**, so one announcement is not one answer on exactly
+  those services; and a call written after a later request took that request's number.
+- Both fixed with one rule: each announcement records the request it answered. A second announcement for the same
+  request (two answers with no request between, or calls announced one by one) stops the numbering, across writes; a
+  call written after a later request than its announcement's stops it too. Each says so in a note. On OpenAI Live and
+  Soniox, a reply with parallel calls is therefore refused: safe, never a wrong step.
+- Minor, fixed: pending code words are cleared after the write is numbered, so a filler written with the caller's next
+  line stays the code's; the README says a filler puts its reply's later steps on the old rule, and that one after a
+  note is taken for the model's.
+- Minor, not needed here: a later answer using a call id again (servers that number calls from `call_0`). A record
+  cannot hold one id twice on any framework (the schema refuses it), so such a call does not load today: a separate
+  limit, noted for later.

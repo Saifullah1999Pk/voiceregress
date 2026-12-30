@@ -172,9 +172,9 @@ class CallRecorder(BaseObserver):
         self._asked = False  # a request the model has not begun to answer
         self._starts: set[int] = set()  # answers begun (a broadcast's copy is the same answer)
         self._code_words: list[str] = []  # what the agent's own code had spoken (TTSSpeakFrame), not yet in a message
-        self._groups: dict[
-            str, int
-        ] = {}  # each tool call's announcement: the calls of one answer are announced together
+        # an answer's tool calls are announced before they run: the request each announcement answered, and each call's
+        self._announced: dict[int, int] = {}
+        self._call_asked: dict[str, int] = {}
         try:
             self.folder = new_folder(Path(folder), name)
             self._writer = FolderWriter(
@@ -338,17 +338,17 @@ class CallRecorder(BaseObserver):
                 self._once("the model's context was summarised or rewritten during the call: the rewrite was left out")
                 continue
             items += self._items_of(message)
-        if any(i.get("type") == "message" and i.get("role") == "user" for i in items):
-            self._code_words.clear()  # the caller spoke again: a filler not in a message by now was cut before a word
-        groups = {self._groups.get(i.get("call_id")) for i in items if i.get("type") == "function_call"} - {None}
-        if len(groups) > 1 and not self._realtime:  # two answers' calls, with no request between them
-            self._realtime = True
-            self._once("the model answered without a request: the record cannot say which answer each step was")
+        late = [i for i in items if self._call_asked.get(i.get("call_id"), self._requests) != self._requests]
+        if not self._realtime and any(i.get("type") == "function_call" for i in late):
+            self._realtime = True  # its number would say it answered a later request than the one it did
+            self._once("a tool call reached the context after a later request: which answer each step was is not known")
         # what is written now is first read by the model at the next request: this one, if it goes to the model
         if not self._realtime:
             for item in items:
                 if not self._spoken_by_code(item):
                     item["seen_at"] = self._requests + 1
+        if any(i.get("type") == "message" and i.get("role") == "user" for i in items):
+            self._code_words.clear()  # the caller spoke again: a filler not in a message by now was cut before a word
         if request:
             self._requests += 1
             self._asked = True
@@ -421,9 +421,17 @@ class CallRecorder(BaseObserver):
         self._asked = False
 
     def _announce(self, frame: Any) -> None:
-        """The tool calls of one answer, announced together (a broadcast's copy names the same calls)."""
+        """Tool calls of the answer to the latest request. A second announcement for one request: the model answered
+        twice with no request between, or its service announces an answer's calls one by one (OpenAI Live and Soniox do
+        both): which answer each step was is not known from here on."""
+        if frame.id in self._announced or getattr(frame, "broadcast_sibling_id", None) in self._announced:
+            return  # a broadcast's copy names the same calls
+        if self._requests in self._announced.values() and not self._realtime:
+            self._realtime = True
+            self._once("the model answered without a request: the record cannot say which answer each step was")
+        self._announced[frame.id] = self._requests
         for call in getattr(frame, "function_calls", None) or []:
-            self._groups.setdefault(str(call.tool_call_id), frame.id)
+            self._call_asked[str(call.tool_call_id)] = self._requests
 
     def _spoken_by_code(self, item: dict[str, Any]) -> bool:
         """Words the agent's own code had spoken (a filler said with TTSSpeakFrame): no answer of the model's."""
