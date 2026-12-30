@@ -1092,3 +1092,74 @@ async def test_an_openai_reply_cut_off_at_the_length_limit_could_not_run():
     llm = _openai_streaming(_chunk(role="assistant", content="Let me"), end)
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(llm))
     assert seen.error is not None and "length" in seen.error
+
+
+# Milestone 23: an interaction whose stream stops before saying how it ended (no interaction.completed) was judged.
+@pytest.mark.parametrize("open_call", [True, False])
+async def test_an_interaction_whose_stream_never_says_it_ended_could_not_run(open_call):
+    from types import SimpleNamespace as NS
+
+    if open_call:
+        events = [
+            NS(
+                event_type="step.start",
+                index=0,
+                step=NS(type="function_call", id="t1", name="book_appointment", arguments=None),
+            ),
+            NS(event_type="step.delta", index=0, delta=NS(type="arguments_delta", arguments='{"day": "Fri')),
+        ]
+    else:
+        events = [
+            NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+            NS(event_type="step.delta", index=0, delta=NS(type="text", text="Booking it")),
+        ]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is not None and "ended without saying" in seen.error
+
+
+async def test_an_interaction_that_stopped_on_an_error_says_the_error():
+    from types import SimpleNamespace as NS
+
+    events = [
+        NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+        NS(event_type="error", error=NS(message="quota exceeded")),
+    ]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is not None and "quota exceeded" in seen.error and "ended without" not in seen.error
+
+
+@pytest.mark.parametrize("kind", ["empty", "status only", "step stopped"])
+async def test_an_interaction_stream_with_no_end_could_not_run_however_it_stops(kind):
+    # The review: an empty stream was judged as "said nothing"; status updates and a stopped step are no end either.
+    from types import SimpleNamespace as NS
+
+    events = {
+        "empty": [],
+        "status only": [
+            NS(event_type="interaction.created"),
+            NS(event_type="interaction.status_update", status="in_progress"),
+        ],
+        "step stopped": [
+            NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+            NS(event_type="step.delta", index=0, delta=NS(type="text", text="Booking it")),
+            NS(event_type="step.stop", index=0),
+        ],
+    }[kind]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is not None and "ended without saying" in seen.error
+
+
+async def test_a_continued_interaction_is_judged_by_its_last_end():
+    # The review: the SDK continues an interaction over several hops, each ending; only the last says how it ended.
+    from types import SimpleNamespace as NS
+
+    def words(text):
+        return [
+            NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+            NS(event_type="step.delta", index=0, delta=NS(type="text", text=text)),
+            NS(event_type="step.stop", index=0),
+        ]
+
+    events = [*words("Booking "), _completed("requires_continuation"), *words("it now."), _completed("completed")]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is None, seen.error

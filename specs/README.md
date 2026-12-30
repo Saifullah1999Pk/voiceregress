@@ -28,10 +28,11 @@ Decisions that outlive a milestone are in [`docs/decisions/`](../docs/decisions/
 | 20 | [Digits inside a UUID are no phone number](020-hex-ids/) | 0.2.0's pattern no longer finds a number inside a UUID; a number written right after one is still replaced | Found testing 0.10.0 on ai-receptionist (a call id warned about); after two reviews that found leaks in looser rules, the reviewer's sweeps of numbers joined to ids by every separator: no phone number left; order-agent's texts unchanged | 0.11.0 |
 | 21 | [A tool call's invalid arguments kept as written](021-arguments-as-written/) | On Pipecat's OpenAI Responses (and Perplexity) and Google interactions services, invalid arguments are kept as written instead of `{}` | Pipecat's real Responses service with `{"day": "Fri`: before `{}`, now kept; Google interactions' own conversion the same; the last tool-call limit in the README gone | 0.12.0 |
 | 22 | [A reply the model never finished could not run](022-unfinished-replies/) | On Pipecat, a reply cut off at a limit (every service), a Gemini stop other than a normal or withheld one, an unfinished Google interaction, or a broken stream is "could not run" instead of being judged with no call | Pipecat's real Gemini, interactions, Anthropic, Bedrock and OpenAI services: before, judged (a `tool_not_called` test passed); now could not run, naming the reason; normal and withheld replies judged as before | 0.13.0 |
+| 23 | [An interaction whose stream never says it ended could not run](023-interaction-without-end/) | On Pipecat's Google interactions service, a stream that stops before `interaction.completed` could not run instead of being judged as what arrived | Pipecat's real interactions service: an open call or words with no end, before judged (a call not seen); now could not run; a completed interaction judged; an error says the error | not released |
 
 Milestones 0-5 are the engineering plan's; 6-8 came from what the proofs showed: 6 because `draft` refused real
 failures, 7 because 6's failures did not come back in replay, 8 because audio tests ran only on LiveKit, 9 to close
-Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit, 12 for Milestone 10's last minor, 13 for a hole Milestone 12's review found, 14 for one found while testing 13, 15 for a limit the README listed since Milestone 5, 16 for one Milestone 15's review found, 17 for a limit 16 wrote down, 18 for the last tool-call limit of 15, 19 for a hole of 0.2.0, 20 for one found testing 0.10.0 end to end, 21 for the last tool-call limit, 22 for one its review found.
+Milestone 2's redaction holes, 10 for the holes Milestone 9 left, 11 for Milestone 4's open limit, 12 for Milestone 10's last minor, 13 for a hole Milestone 12's review found, 14 for one found while testing 13, 15 for a limit the README listed since Milestone 5, 16 for one Milestone 15's review found, 17 for a limit 16 wrote down, 18 for the last tool-call limit of 15, 19 for a hole of 0.2.0, 20 for one found testing 0.10.0 end to end, 21 for the last tool-call limit, 22 for one its review found, 23 for the limit 22 left.
 
 After 0.2.0 each of Milestones 1-8 was checked again: every requirement and edge case given code and a test that
 fails when it breaks, then an independent review that broke behaviours on purpose (each milestone's `tasks.md`, the
@@ -39,4 +40,4 @@ converge tasks, and `research.md`). The fixes they found are in 0.3.0.
 
 ## Next
 
-Not started. A new milestone begins as `023-...` here, with its spec before any code.
+Not started. A new milestone begins as `024-...` here, with its spec before any code.
