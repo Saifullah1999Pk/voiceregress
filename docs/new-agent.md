@@ -30,7 +30,7 @@ them as in a call; nothing behind them is reached.
 
 For audio tests, `recogniser` names a function with the same arguments that returns the recogniser your calls use
 (a LiveKit `stt.STT`, or with `driver: pipecat` a Pipecat `STTService`), without any fallback that would hide its
-failures.
+failures. An `audio_then_agent` test uses both: what the recogniser heard goes to the agent your `target` builds.
 
 ## 3. Name your tools in rules
 

@@ -180,6 +180,27 @@ Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on t
 with the call's settings and with today's; local Whisper heard it right 10 of 10
 ([research](specs/004-audio-replay/research.md)).
 
+## Following a mishearing into the agent's decision
+
+An audio test stops at the recogniser. To see what the agent then did, name a finding `check` lists in the agent's
+reply to that line:
+
+```console
+voiceregress draft-audio 20261218-154424 16 --said "Yeah, the chicken tikka was for 600 rupees." --then 2
+voiceregress approve voice-tests/20261218-154424-16-then-argument-said-price.yaml --by "Your name" --listened
+```
+
+The test, in mode `audio_then_agent`, plays the clip into your recogniser, gives what it heard to your agent as the
+caller's line, after the conversation before it, and judges the agent's first step. Its checks are judged against what
+the caller really said (`--said`): an agent that confirms a price it misheard fails, one that asks again passes. Add
+`--heard` or `--number` to judge the hearing as well; a reason about the agent's step starts with what was heard. It
+needs both `target` and `recogniser`.
+
+If the recogniser hears nothing, the test fails and the agent is not run; if the recogniser or the agent cannot run, the
+test could not run, and the message says which. `--then` takes a finding in the agent's first step after this line, so
+the line must be the caller's last before the agent answered. `verify` judges the line as the call heard it and the
+agent's reply on the call. These tests run one at a time, like audio tests, and `run` reports them in their own group.
+
 ## Personal data
 
 `import` replaces phone numbers with `[phone-A]`, `[phone-B]` and so on before anything is stored, also when they were
@@ -243,7 +264,6 @@ before you publish a test made from it.
 ## What it does not do yet
 
 - Show interruptions or timing: an audio test plays one clip into the recogniser and judges the words.
-- Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
   reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;
