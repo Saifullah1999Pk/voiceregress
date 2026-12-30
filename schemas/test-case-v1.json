@@ -607,7 +607,7 @@
         }
       ],
       "default": null,
-      "description": "A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
+      "description": "A barge_in test's: when the agent spoke on the call, in ms from the start of the clip; a span may run past the clip's end (the agent went on speaking)",
       "title": "Agent Speech"
     },
     "agent_first_spoke_before_ms": {

@@ -73,5 +73,5 @@ model, voice or assistant aggregator it writes the same caller messages.
 - Minor, fixed: voice-activity frames are watched in both directions (a detector in front of the recogniser); the
   agent's first "still speaking" frame comes at once; a test pins verify on a Pipecat barge-in test; the README's
   recordings sentence names Pipecat; the plan describes the code. Accepted: the processors are built once to check
-  them and once to run (as on LiveKit); a pipeline that does not stop is an error and may leave its tasks; default
+  them and once to run (as on LiveKit); a pipeline that does not stop is an error and may leave its runner's tasks; default
   pipeline settings; Pipecat's deprecated `PipelineTask` (as the audio driver; it works through 1.x).

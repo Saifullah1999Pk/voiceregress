@@ -181,7 +181,8 @@ class TestCase(Model):
     )
     agent_speech: list[Span] | None = Field(
         default=None,
-        description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
+        description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip; a span "
+        "may run past the clip's end (the agent went on speaking)",
     )
     agent_first_spoke_before_ms: int | None = Field(
         default=None,

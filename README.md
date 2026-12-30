@@ -248,7 +248,7 @@ Friday morning.", a mute until the agent's first speech ended lost the whole lin
 nothing when it came before, and the recogniser alone heard the whole line every time
 ([research](specs/029-pipecat-barge-in/research.md)). Mutes during tool calls are not replayed, and the Pipecat
 recorder keeps one stretch of speech per agent turn, so a pause inside a turn is replayed as speech: a mute while the
-agent speaks holds through it.
+agent speaks holds through it, and the agent's first speech ends only at its turn's end.
 
 ## Following a mishearing into the agent's decision
 

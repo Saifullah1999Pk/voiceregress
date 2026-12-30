@@ -261,6 +261,7 @@ def audio_test_id(call: CallRecord, event_seq: int, then: bool = False, over_age
 
 
 LEAD_MS, TAIL_MS = 300, 500  # before the first speech, so the session is listening; after the line, to end the turn
+PAST_CLIP_MS = 30000  # the agent's speech kept past the clip: well within a run's time limit (45 s by default)
 UNTIMED_SPEECH_MS = 60_000  # the agent's first turn has no times: taken as long before the clip
 
 
@@ -294,7 +295,7 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
     inside = [(n, t) for n, t in timed if t[0] < end and t[1] > start]  # also the agent's speech in the lead and tail
     merged: list[list[int]] = []  # recorded turns that overlap are one span
     # the agent's speech keeps its length past the clip: a mute while it speaks holds until it stops
-    for a, b in sorted((max(0, a - start), b - start) for _, (a, b) in inside):
+    for a, b in sorted((max(0, a - start), min(b, end + PAST_CLIP_MS) - start) for _, (a, b) in inside):
         if merged and a <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], b)
         else:

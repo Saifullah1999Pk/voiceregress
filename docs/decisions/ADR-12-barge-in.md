@@ -39,6 +39,7 @@ first when it had spoken before the clip: Pipecat's strategies keep a state (the
 the run, read before the pipeline is cancelled (a cancel writes a turn left open). Spans are spoken in order from
 one clock, touching ones as one stretch, and keep their recorded length past the clip's end (on both frameworks): a
 mute while the agent speaks holds until it stops, also for words a recogniser gives late. Tool calls are not
-replayed, so a mute during them never starts; a pause inside one recorded agent turn is replayed as speech. Why a pipeline of the call's processors and
-not the whole pipeline: the model, voice and output transport would answer and speak differently each time, as on
-LiveKit.
+replayed, so a mute during them never starts; a pause inside one recorded agent turn is replayed as speech. Why a
+pipeline of the call's processors and not the whole pipeline: the model, voice and output transport would answer and
+speak differently each time, as on LiveKit. The agent's speech is kept at most 30 s past the clip, well within a run's
+time limit.

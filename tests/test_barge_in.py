@@ -416,3 +416,12 @@ def test_a_pipecat_barge_in_test_verifies_against_the_call(call_data):
     clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=0, to_ms=2000)
     case = draft_audio(call, 5, said="It's 1,450 rupees.", heard=None, number=1450, clip=clip, over_agent=True)
     assert verify(call, case)  # the call heard 1,750
+
+
+def test_the_agents_speech_past_the_clip_is_cut_well_before_the_time_limit(call_data):
+    """A turn that ran on for minutes would hold the run past the time limit: 30 s past the clip is enough."""
+    from voiceregress.regression.draft import barge_in_window
+
+    call = timed(call_data, {1: (100, 200000), 5: (1000, 1500)})
+    _, end, spans, _ = barge_in_window(call, 5)
+    assert [(s.from_ms, s.to_ms) for s in spans] == [(100, end + 30000)]

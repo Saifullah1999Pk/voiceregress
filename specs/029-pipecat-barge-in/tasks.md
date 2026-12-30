@@ -12,4 +12,4 @@
 - [x] T006 Mutation checks of the new code.
 - [x] T007 Measure with Whisper on the spoken line (free, offline): research.md.
 - [x] T008 README, ADR-12 amendment, schema description, `specs/README.md` row (not released).
-- [ ] T009 Independent review; fixes; scoped re-review.
+- [x] T009 Independent review; fixes; scoped re-review.
