@@ -316,6 +316,8 @@ before you publish a test made from it.
 ## What it does not do yet
 
 - Barge-in tests on Pipecat: its records have speaking times, but the replay into a session is built for LiveKit only.
+- Time agent speech that never enters the model's context on Pipecat (a filler said with `append_to_context=False`):
+  it is counted as part of the next reply.
 - Replay a whole call's timing. A barge-in test replays one caller line into the session while the agent speaks; how
   long the agent takes to answer is shown, not tested.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.

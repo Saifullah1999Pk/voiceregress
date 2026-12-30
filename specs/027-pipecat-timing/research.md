@@ -40,4 +40,16 @@ speech (any interruption source counts: a key press too).
   Kept: the caller's times from its turns end a little after the speech (the README says so); any interruption source
   counts as the caller cutting in.
 
-Barge-in replay into a Pipecat pipeline is not built; a Pipecat barge-in test could not run.
+## Re-review of the fixes
+
+0 critical, 2 important, 3 minor; fixed test-first (the reviewer's pipeline in each mode, then fake-clock tests):
+- **Speech that opened no turn** (a backchannel under a strategy that waits for words, speech while muted) became the
+  next line's start (2.4 s instead of 7.6 s). At a turn's start only speech still going on, or that ended in the last
+  2 s, is kept.
+- **A turn that ends before its speech does** (a recogniser that decides turns while voice detection still hears the
+  caller): the line had no end. The write now waits for the speech's end, and falls back to the turn's.
+- Minor: speech resumed just before the last turn's stop kept for the next turn; a barge-in draft from a Pipecat call
+  refused (it could not run); agent speech never put in the context (Pipecat Flows' `append_to_context=False`) is
+  counted as part of the next reply, as the README says.
+
+Barge-in replay into a Pipecat pipeline is not built: a barge-in test cannot be drafted from a Pipecat call.

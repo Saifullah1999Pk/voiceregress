@@ -47,6 +47,10 @@ from pipecat.observers.base_observer import BaseObserver, FramePushed
 from voiceregress.adapters.folder import CALLER_WAV
 from voiceregress.adapters.folder_writer import FolderWriter, new_folder
 
+NEIGHBOUR_SECS = 2.0  # speech this recent when a turn begins is that turn's (a strategy waiting for words)
+# a held write: its items, the caller's message, its speech, its turn
+Held = tuple[list[dict[str, Any]], dict[str, Any], list[float | None], list[float | None] | None]
+
 _SPEAKING = (
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
@@ -140,8 +144,9 @@ class CallRecorder(BaseObserver):
         self._heard_vad = False
         self._turn_ended = float("-inf")  # the caller's last turn ended
         self._turn_began = float("-inf")  # the caller's last turn began
-        # a write held for the caller's turn to end: Pipecat writes its message just before it says the turn ended
-        self._held: tuple[list[dict[str, Any]], dict[str, Any], list[float | None]] | None = None
+        # a write held while the caller's speech goes on (Pipecat writes its message before it says the turn ended):
+        # the items, the caller's message, its speech, and its turn
+        self._held: Held | None = None
         try:
             self.folder = new_folder(Path(folder), name)
             self._writer = FolderWriter(
@@ -302,7 +307,7 @@ class CallRecorder(BaseObserver):
             self._error("giving the messages their speaking times", exc)
             held = None
         if held is not None:
-            self._held = (items, *held)
+            self._held = held
         elif items:
             self._writer.write(items)
 
@@ -315,19 +320,31 @@ class CallRecorder(BaseObserver):
             if not (self._vad and self._vad[-1][1] is None):
                 self._vad.append([frame.timestamp - frame.start_secs, None])  # when the speech began
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
-            if self._vad and self._vad[-1][1] is None:
-                self._vad[-1][1] = frame.timestamp - frame.stop_secs  # when it ended, not when that was decided
+            ended = frame.timestamp - frame.stop_secs  # when it ended, not when that was decided
+            if self._held is not None and self._held[2][1] is None and self._held[2] is not self._held[3]:
+                self._held[2][1] = ended  # the speech of a line already given to its message, waiting for this
+                self._write_held()
+            elif self._vad and self._vad[-1][1] is None:
+                self._vad[-1][1] = ended
         elif isinstance(frame, UserStartedSpeakingFrame):
             if not (self._turns and self._turns[-1][1] is None):
-                # speech from before the last turn ended was a turn with no message (noise): not this one
-                self._vad = [span for span in self._vad if (span[0] or 0.0) >= self._turn_ended]
+                # this turn's speech is what is still going on, or just ended (a strategy that waits for words);
+                # older speech opened no turn (a backchannel, noise, speech while muted), or ended one with no message
+                self._vad = [
+                    span
+                    for span in self._vad
+                    if span[1] is None or ((span[0] or 0.0) >= self._turn_ended and span[1] >= now - NEIGHBOUR_SECS)
+                ]
                 self._turns = [[now, None]]
                 self._turn_began = now
         elif isinstance(frame, UserStoppedSpeakingFrame):
             if self._turns and self._turns[-1][1] is None:
                 self._turns[-1][1] = now
                 self._turn_ended = now
-            self._write_held()
+            # a line held for its turn is written now; one held for its speech's end waits for that (or, if it never
+            # comes, the next write or the call's end gives it the turn's)
+            if self._held is not None and (self._held[2][1] is not None or self._held[2] is self._held[3]):
+                self._write_held()
         elif isinstance(frame, BotStartedSpeakingFrame):
             if not (self._agent and self._agent[-1][1] is None):
                 # speech that began before the caller's last turn was a reply with no message (cut before its words
@@ -341,15 +358,17 @@ class CallRecorder(BaseObserver):
             self._cuts.append(now)
 
     def _write_held(self) -> None:
+        """The held write: the speech's end if it came, else the turn's (when the turn ended first)."""
         if self._held is None or self._writer is None:
             return
-        items, message, span = self._held
+        items, message, span, turn = self._held
         self._held = None
-        if span[1] is not None:
-            message["metrics"]["stopped_speaking_at"] = span[1]
+        end = span[1] if span[1] is not None else (turn[1] if turn is not None else None)
+        if end is not None:
+            message["metrics"]["stopped_speaking_at"] = end
         self._writer.write(items)
 
-    def _speaking_times(self, items: list[dict[str, Any]]) -> tuple[dict[str, Any], list[float | None]] | None:
+    def _speaking_times(self, items: list[dict[str, Any]]) -> Held | None:
         """Gives the caller's and the agent's messages being written the speech that began before them, as LiveKit's
         message metrics: the first start and the last end (a turn still under way: its start only). The agent's is
         marked cut off when the caller cut in while it spoke. Two messages of one speaker in one write: which speech
@@ -374,8 +393,9 @@ class CallRecorder(BaseObserver):
             if last is not None:
                 metrics["stopped_speaking_at"] = last
             mine[0]["metrics"] = metrics
-            if role == "user" and last is None and not self._heard_vad:
-                held = (mine[0], spans[-1])
+            if role == "user" and last is None:  # the speech goes on: wait for its end, or the turn's
+                turn = self._turns[-1] if self._turns and self._turns[-1][1] is None else None
+                held = (items, mine[0], spans[-1], turn)
             if any(
                 start is not None and start <= cut and (stop is None or cut <= stop)
                 for cut in cuts

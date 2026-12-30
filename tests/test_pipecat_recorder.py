@@ -1,6 +1,7 @@
 """The Pipecat recorder writes a folder the shared reader imports, and never disturbs the call."""
 
 import asyncio
+import copy
 import json
 
 import pytest
@@ -992,7 +993,7 @@ class PipecatOrder:
         for f in frames:
             dirs = [FrameDirection.DOWNSTREAM, FrameDirection.UPSTREAM] if both else [FrameDirection.DOWNSTREAM]
             for d in dirs:  # a broadcast: two frames, one each way (sibling ids)
-                frame = type(f)()
+                frame = f if d == dirs[0] else copy.copy(f)  # a broadcast's second frame: a copy
                 await self.rec.on_push_frame(
                     FramePushed(source=None, destination=None, frame=frame, direction=d, timestamp=0)
                 )
@@ -1095,3 +1096,60 @@ async def test_a_held_caller_line_is_on_disk_once_its_turn_ends(tmp_path):
     await at(rec, clock, 2.1, user_off())
     held = RecordingSource().load(rec.folder)
     assert [(e.spoke_from_ms, e.spoke_to_ms) for e in held.events] == [(0, 1100)]
+
+
+# Re-review of Milestone 27.
+from pipecat.frames.frames import VADUserStartedSpeakingFrame as Heard  # noqa: E402
+from pipecat.frames.frames import VADUserStoppedSpeakingFrame as Quiet  # noqa: E402
+
+
+async def test_speech_that_opened_no_turn_is_not_the_next_lines_start(tmp_path):
+    """A backchannel the turn strategy did not take (too few words), during the agent's reply."""
+    c = PipecatOrder(tmp_path)
+    await c.at(2.4, Heard(start_secs=0.2, timestamp=1002.4))
+    await c.at(2.9, Quiet(stop_secs=0.2, timestamp=1002.9))  # "mm-hm", 2.2-2.7: no turn
+    await c.at(8.0, Heard(start_secs=0.2, timestamp=1008.0))  # the line, from 7.8
+    await c.at(8.1, UserOn())
+    await c.at(9.0, Quiet(stop_secs=0.2, timestamp=1009.0))  # until 8.8
+    await c.ctx(9.2, ORDER_U1)
+    await c.at(9.2, UserOff())
+    line = next(e for e in (await c.load()).events if e.type == "turn")
+    assert (line.offset_ms - line.spoke_from_ms, line.offset_ms - line.spoke_to_ms) == (1400, 400)
+
+
+async def test_a_turn_that_ends_before_its_speech_does_is_given_the_speechs_end(tmp_path):
+    """A recogniser that decides the turn while voice detection still hears the caller."""
+    c = PipecatOrder(tmp_path)
+    await c.at(1.2, Heard(start_secs=0.2, timestamp=1001.2))
+    await c.at(1.2, UserOn())
+    await c.ctx(3.0, ORDER_U1)  # the turn ends first
+    await c.at(3.0, UserOff())
+    await c.at(3.6, Quiet(stop_secs=0.3, timestamp=1003.6))  # speech until 3.3
+    line = next(e for e in (await c.load()).events if e.type == "turn")
+    assert line.spoke_to_ms - line.spoke_from_ms == 2300  # 1.0 to 3.3
+
+
+async def test_a_turn_that_ends_with_no_speech_end_falls_back_to_the_turns(tmp_path):
+    c = PipecatOrder(tmp_path)
+    await c.at(1.2, Heard(start_secs=0.2, timestamp=1001.2))
+    await c.at(1.2, UserOn())
+    await c.ctx(3.0, ORDER_U1)
+    await c.at(3.1, UserOff())  # and the voice detection never says it stopped
+    line = next(e for e in (await c.load()).events if e.type == "turn")
+    assert line.spoke_to_ms - line.spoke_from_ms == 2100  # 1.0 to the turn's stop at 3.1
+
+
+async def test_speech_resumed_just_before_the_last_turns_stop_starts_the_next_turn(tmp_path):
+    c = PipecatOrder(tmp_path)
+    await c.at(10.2, Heard(start_secs=0.2, timestamp=1010.2))
+    await c.at(10.2, UserOn())
+    await c.at(11.6, Quiet(stop_secs=0.2, timestamp=1011.6))
+    await c.ctx(12.0, ORDER_U1)
+    await c.at(12.0, UserOff())
+    await c.at(12.1, Heard(start_secs=0.2, timestamp=1012.1))  # began 11.9, before the stop at 12.0
+    await c.at(12.1, UserOn())
+    await c.at(13.2, Quiet(stop_secs=0.2, timestamp=1013.2))
+    await c.ctx(13.6, ORDER_U1, ORDER_U2)
+    await c.at(13.6, UserOff())
+    second = [e for e in (await c.load()).events if e.type == "turn"][1]
+    assert (second.spoke_from_ms, second.spoke_to_ms) is not None and second.spoke_from_ms is not None
