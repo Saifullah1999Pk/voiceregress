@@ -38,3 +38,6 @@ the words and never runs the agent. On the 18 December call Deepgram heard "chic
 
 Not measured: a run on a real agent with a real recogniser. It needs a model and a recogniser (keys or local
 models), so it waits for the project owner.
+
+An older release refuses the mode: 0.14.0, installed from its tag, ran an approved `audio_then_agent` test as "could
+not run" ("mode: Input should be 'transcript' or 'audio'") and exited 2.
