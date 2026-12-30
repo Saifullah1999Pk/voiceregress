@@ -24,15 +24,21 @@ import logging
 import re
 import time
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     CancelFrame,
     EndFrame,
     FunctionCallResultFrame,
     InputAudioRawFrame,
+    InterruptionFrame,
     LLMContextFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 
@@ -97,6 +103,7 @@ class CallRecorder(BaseObserver):
         agent_inputs: dict[str, Any] | None = None,
         agent_version: str | None = None,
         name: str = "call",
+        _clock: Callable[[], float] | None = None,
     ) -> None:
         super().__init__(observe_every_push=False)  # each frame once, however many processors it passes
         self.folder: Path | None = None
@@ -111,6 +118,10 @@ class CallRecorder(BaseObserver):
         self._format: tuple[int, int] | None = None
         self._said: set[str] = set()
         self._finished = False
+        self._clock = _clock or (lambda: time.time())
+        # when the caller's turns and the agent's speech began and ended, not yet given to a message (Milestone 27)
+        self._spans: dict[str, list[list[float | None]]] = {"user": [], "assistant": []}
+        self._cuts: list[float] = []  # when the caller cut in
         try:
             self.folder = new_folder(Path(folder), name)
             self._writer = FolderWriter(
@@ -146,6 +157,15 @@ class CallRecorder(BaseObserver):
                     self._failed.add(str(frame.tool_call_id))
             elif isinstance(frame, InputAudioRawFrame):
                 self._audio(frame)
+            elif isinstance(frame, UserStartedSpeakingFrame | BotStartedSpeakingFrame):
+                who = "user" if isinstance(frame, UserStartedSpeakingFrame) else "assistant"
+                self._spans[who].append([self._clock(), None])
+            elif isinstance(frame, UserStoppedSpeakingFrame | BotStoppedSpeakingFrame):
+                who = "user" if isinstance(frame, UserStoppedSpeakingFrame) else "assistant"
+                if self._spans[who] and self._spans[who][-1][1] is None:
+                    self._spans[who][-1][1] = self._clock()
+            elif isinstance(frame, InterruptionFrame):
+                self._cuts.append(self._clock())
             elif isinstance(frame, EndFrame | CancelFrame):
                 pass  # the call is ending; its last reply still drains behind this frame (see cleanup)
         except Exception as exc:
@@ -169,7 +189,7 @@ class CallRecorder(BaseObserver):
 
     def _item(self, kind: str, at: float | None = None, **fields: Any) -> dict[str, Any]:
         self._items += 1
-        return {"id": f"item_{self._items}", "type": kind, "created_at": at or time.time(), **fields}
+        return {"id": f"item_{self._items}", "type": kind, "created_at": at or self._clock(), **fields}
 
     def _result(self, call_id: str, output: Any, at: float | None = None, *, failed: bool = False) -> dict[str, Any]:
         text = output if isinstance(output, str) else json.dumps(output, default=str)
@@ -262,8 +282,36 @@ class CallRecorder(BaseObserver):
                 self._once("the model's context was summarised or rewritten during the call: the rewrite was left out")
                 continue
             items += self._items_of(message)
+        self._speaking_times(items)
         if items:
             self._writer.write(items)
+
+    def _speaking_times(self, items: list[dict[str, Any]]) -> None:
+        """Gives the caller's and the agent's messages being written the speech that began before them, as LiveKit's
+        message metrics: the first start and the last stop (a turn still under way: its start only). The agent's is
+        marked cut off when the caller cut in while it spoke. Speech waits for the next message of its speaker; two of
+        them at once: which speech was which is not known, so neither has times."""
+        for role in ("user", "assistant"):
+            mine = [i for i in items if i.get("type") == "message" and i.get("role") == role]
+            if not mine:
+                continue
+            spans, self._spans[role] = self._spans[role], []
+            cuts = self._cuts if role == "assistant" else []
+            if role == "assistant":
+                self._cuts = []
+            if len(mine) != 1 or not spans:
+                continue
+            first, last = spans[0][0], spans[-1][1]
+            metrics: dict[str, float] = {"started_speaking_at": float(first or 0.0)}
+            if last is not None:
+                metrics["stopped_speaking_at"] = last
+            mine[0]["metrics"] = metrics
+            if any(
+                start is not None and start <= cut and (stop is None or cut <= stop)
+                for cut in cuts
+                for start, stop in spans
+            ):
+                mine[0]["interrupted"] = True
 
     def _audio(self, frame: InputAudioRawFrame) -> None:
         assert self._writer is not None and self.folder is not None

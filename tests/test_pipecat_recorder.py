@@ -652,3 +652,167 @@ async def test_only_googles_signatures_with_a_bookmark_are_kept_as_given(tmp_pat
         if "thought_signature" in line
     ]
     assert len(signed) == 1 and '"AnRleHQ="' in signed[0]
+
+
+# Milestone 27: when each turn was spoken, from Pipecat's speaking frames.
+class FixedClock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+async def at(rec, clock, when, frame):
+    clock.now = 1000.0 + when
+    await rec.on_push_frame(pushed(frame))
+
+
+async def show_at(rec, clock, when, *messages):
+    clock.now = 1000.0 + when
+    await show(rec, *messages)
+
+
+def speaking():
+    from pipecat.frames.frames import (
+        BotStartedSpeakingFrame,
+        BotStoppedSpeakingFrame,
+        InterruptionFrame,
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+    )
+
+    return (
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+        BotStartedSpeakingFrame,
+        BotStoppedSpeakingFrame,
+        InterruptionFrame,
+    )
+
+
+USER2 = {"role": "user", "content": "And on Monday?"}
+
+
+async def a_timed_call(tmp_path, cut=False, still_speaking=False):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    user_on, user_off, bot_on, bot_off, interruption = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 10.0, user_on())
+    await at(rec, clock, 12.0, user_off())
+    await show_at(rec, clock, 12.5, SYSTEM, USER)
+    await at(rec, clock, 13.0, bot_on())
+    if cut:
+        await at(rec, clock, 13.9, user_on())
+        await at(rec, clock, 14.0, interruption())
+        await at(rec, clock, 14.1, bot_off())
+        await at(rec, clock, 15.0, user_off())
+    else:
+        if not still_speaking:
+            await at(rec, clock, 15.0, bot_off())
+        await at(rec, clock, 16.0, user_on())
+        await at(rec, clock, 17.0, user_off())
+    await show_at(rec, clock, 17.5, SYSTEM, USER, REPLY, USER2)
+    await rec.cleanup()
+    return RecordingSource().load(rec.folder)
+
+
+def turns(call):
+    return [(e.speaker, e.spoke_from_ms, e.spoke_to_ms, e.interrupted) for e in call.events if e.type == "turn"]
+
+
+async def test_turns_carry_when_they_were_spoken(tmp_path):
+    from voiceregress.evaluation.timing import Reply, replies
+
+    call = await a_timed_call(tmp_path)
+    assert turns(call) == [("caller", 0, 2000, None), ("agent", 3000, 5000, None), ("caller", 6000, 7000, None)]
+    assert replies(call) == [Reply(event_seq=2, after_ms=1000)]
+
+
+async def test_an_agent_the_caller_cut_off_is_marked(tmp_path):
+    from voiceregress.evaluation.timing import CutOff, cut_offs
+
+    call = await a_timed_call(tmp_path, cut=True)
+    assert turns(call)[1] == ("agent", 3000, 4100, True)
+    assert cut_offs(call) == [CutOff(event_seq=2, into_ms=900)]
+
+
+async def test_an_agent_still_speaking_when_its_message_is_written_has_only_its_start(tmp_path):
+    call = await a_timed_call(tmp_path, still_speaking=True)
+    assert turns(call)[1] == ("agent", 3000, None, None)
+
+
+async def test_two_replies_in_one_batch_are_left_without_times(tmp_path):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    _, _, bot_on, bot_off, _ = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 1.0, bot_on())
+    await at(rec, clock, 2.0, bot_off())
+    await at(rec, clock, 3.0, bot_on())
+    await at(rec, clock, 4.0, bot_off())
+    await show_at(
+        rec, clock, 5.0, SYSTEM, {"role": "assistant", "content": "Hello."}, {"role": "assistant", "content": "Anyone?"}
+    )
+    await rec.cleanup()
+    assert [t[1:3] for t in turns(RecordingSource().load(rec.folder))] == [(None, None), (None, None)]
+
+
+async def test_an_interruption_while_the_agent_is_silent_marks_nothing(tmp_path):
+    from voiceregress.adapters.pipecat import recorder as module
+
+    _, _, bot_on, bot_off, interruption = speaking()
+    clock = FixedClock()
+    rec = module.CallRecorder(tmp_path, agent_name="clinic", _clock=clock)
+    await at(rec, clock, 1.0, bot_on())
+    await at(rec, clock, 2.0, bot_off())
+    await at(rec, clock, 3.0, interruption())
+    await show_at(rec, clock, 4.0, SYSTEM, REPLY)
+    await rec.cleanup()
+    assert turns(RecordingSource().load(rec.folder)) == [("agent", 0, 1000, None)]
+
+
+async def test_a_real_pipeline_gives_the_speaking_times_both_ways(tmp_path):
+    """The output transport pushes the bot's speaking frames upstream; the observer sees them as it sees the rest."""
+    from pipecat.frames.frames import TextFrame
+    from pipecat.pipeline.pipeline import Pipeline
+    from pipecat.pipeline.runner import PipelineRunner
+    from pipecat.pipeline.task import PipelineTask
+    from pipecat.processors.filters.identity_filter import IdentityFilter
+    from pipecat.processors.frame_processor import FrameProcessor
+
+    user_on, user_off, bot_on, bot_off, _ = speaking()
+
+    class Output(FrameProcessor):
+        """Plays the agent's words as an output transport does: its speaking frames go back upstream."""
+
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if isinstance(frame, TextFrame) and frame.text == "speak":
+                await self.push_frame(bot_on(), FrameDirection.UPSTREAM)
+                await asyncio.sleep(0.3)
+                await self.push_frame(bot_off(), FrameDirection.UPSTREAM)
+                return
+            await self.push_frame(frame, direction)
+
+    rec = recorder(tmp_path)
+    context = LLMContext(messages=[SYSTEM, USER])
+    task = PipelineTask(Pipeline([IdentityFilter(), Output()]), observers=[rec])
+    await task.queue_frames([user_on(), user_off(), LLMContextFrame(context=context), TextFrame("speak")])
+
+    async def later():
+        await asyncio.sleep(0.8)
+        context.set_messages([SYSTEM, USER, REPLY])
+        await task.queue_frames([LLMContextFrame(context=context), EndFrame()])
+
+    await asyncio.gather(asyncio.wait_for(PipelineRunner(handle_sigint=False).run(task), 10), later())
+    call = RecordingSource().load(rec.folder)
+    times = [
+        (e.speaker, e.spoke_from_ms is not None, e.spoke_to_ms is not None) for e in call.events if e.type == "turn"
+    ]
+    assert times == [("caller", True, True), ("agent", True, True)]
+    agent = [e for e in call.events if e.type == "turn"][1]
+    assert 200 <= agent.spoke_to_ms - agent.spoke_from_ms <= 600

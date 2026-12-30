@@ -149,9 +149,9 @@ voiceregress show 20261230-060933
 
 `show` lists a stored call's events with when each was spoken, how long after the caller stopped the agent began, and
 where the agent was cut off and how far into its turn the caller began. `check` adds one line: the replies measured, the
-slowest, and the turns cut off. The times come from LiveKit's session report, so recordings made with the LiveKit
-recorder have them, except that with a realtime model the caller's turns have only a start, so its replies are not
-measured. Other records are shown without times.
+slowest, and the turns cut off. Recordings made with the LiveKit recorder have the times (from LiveKit's session report;
+with a realtime model the caller's turns have only a start, so its replies are not measured), and so do those made with
+the Pipecat recorder from this release (from Pipecat's speaking frames). Other records are shown without times.
 
 On a LiveKit agent, call `voiceregress.adapters.livekit.recorder.warm_up(proc)` in your worker's prewarm or setup
 function (`prewarm_fnc`, or `AgentServer(setup_fnc=...)`), before it loads anything else; pass `warm_up` itself only if
@@ -313,7 +313,7 @@ before you publish a test made from it.
 
 ## What it does not do yet
 
-- Timing on Pipecat: its records have no speaking times yet, so `show` gives none and barge-in tests cannot run there.
+- Barge-in tests on Pipecat: its records have speaking times, but the replay into a session is built for LiveKit only.
 - Replay a whole call's timing. A barge-in test replays one caller line into the session while the agent speaks; how
   long the agent takes to answer is shown, not tested.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
