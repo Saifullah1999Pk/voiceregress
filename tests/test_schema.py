@@ -296,3 +296,52 @@ def test_a_signature_must_be_strict_base64():
     assert TypeAdapter(Signature).validate_python("AnRleHQ=") == "AnRleHQ="
     with pytest.raises(ValidationError, match="not base64"):
         TypeAdapter(Signature).validate_python("An$Rle:HQ=")
+
+
+# Milestone 24: the clip goes through the recogniser, what it heard to the agent, and the agent's step is judged.
+THEN: dict[str, Any] = {
+    **AUDIO,
+    "test_id": "then",
+    "mode": "audio_then_agent",
+    "history": [{"type": "turn", "speaker": "agent", "text": "What would you like?"}],
+    "caller_lines": ["One chicken tikka, please."],
+    "expect": [
+        {"check": "heard", "pattern": "tikka"},
+        {"check": "tool_called", "tool": "add_item", "arguments": {"item": "chicken tikka"}},
+    ],
+}
+
+
+def test_an_audio_then_agent_case_survives_a_save_and_reload():
+    case = parse(TestCase, THEN)
+    assert parse(TestCase, json.loads(case.model_dump_json())) == case
+    assert case.mode == "audio_then_agent" and case.clip is not None
+    assert content_hash(case) != content_hash(parse(TestCase, {**THEN, "mode": "audio", "expect": THEN["expect"][:1]}))
+
+
+def test_an_audio_then_agent_case_needs_no_hearing_check():
+    assert parse(TestCase, {**THEN, "expect": THEN["expect"][1:]}).expect[0].check == "tool_called"
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda d: d.pop("clip"), "needs a clip"),
+        (lambda d: d.update(expect=d["expect"][:1]), "a check of what the agent did"),
+        (lambda d: d.update(caller_lines=["One.", "Two."]), "one caller line"),
+        (lambda d: d.update(already_done=DONE), "already_done"),
+    ],
+)
+def test_a_bad_audio_then_agent_case_is_refused(change, message):
+    data = json.loads(json.dumps(THEN))
+    change(data)
+    with pytest.raises(SchemaError, match=message):
+        parse(TestCase, data)
+
+
+def test_audio_and_transcript_cases_keep_their_rules():
+    """Unchanged by Milestone 24: an audio test still takes only hearing checks, a transcript test none."""
+    with pytest.raises(SchemaError, match="tool_called does not belong in an audio test"):
+        parse(TestCase, {**AUDIO, "expect": THEN["expect"]})
+    with pytest.raises(SchemaError, match="heard does not belong in a transcript test"):
+        parse(TestCase, {**CASE, "expect": THEN["expect"]})

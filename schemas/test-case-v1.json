@@ -460,7 +460,8 @@
     "mode": {
       "enum": [
         "transcript",
-        "audio"
+        "audio",
+        "audio_then_agent"
       ],
       "title": "Mode",
       "type": "string"
@@ -520,7 +521,7 @@
       "type": "array"
     },
     "expect": {
-      "description": "Audio tests take only heard and heard_number; transcript tests take the others",
+      "description": "Audio tests take only heard and heard_number; transcript tests the others; audio_then_agent tests both, with at least one of the others",
       "items": {
         "discriminator": {
           "mapping": {
@@ -568,7 +569,7 @@
         }
       ],
       "default": null,
-      "description": "Required in an audio test, refused in a transcript test"
+      "description": "Required in a test that plays a clip, refused in a transcript test"
     },
     "already_done": {
       "anyOf": [

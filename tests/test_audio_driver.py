@@ -499,3 +499,49 @@ class ClosesOnAFrameSTT(FakeSTT):
 async def test_a_recogniser_that_closes_as_a_frame_goes_in_stopped_listening(tmp_path):
     seen = await driver(tmp_path).run(a_test(tmp_path, samples=16000 * 5), lambda i, s: ClosesOnAFrameSTT())
     assert seen.error is not None and "before the clip ended" in seen.error
+
+
+async def test_what_the_recogniser_heard_reaches_the_agents_model(tmp_path):
+    """Milestone 24 on LiveKit: the real audio and transcript drivers, chained as `run` chains them."""
+    from typing import Any
+
+    from livekit.agents import Agent, llm
+
+    from voiceregress.adapters.livekit.transcript import TranscriptDriver
+    from voiceregress.evaluation.checks import judge
+    from voiceregress.regression.chain import ThenAgentDriver
+
+    class Echo(llm.LLM):
+        """Says back the caller's last line."""
+
+        asked: Any = None
+
+        @property
+        def model(self) -> str:
+            return "echo-1"
+
+        def chat(self, *, chat_ctx, tools=None, conn_options=None, **_: Any):
+            Echo.asked = chat_ctx
+
+            class Stream(llm.LLMStream):
+                async def _run(self) -> None:
+                    line = chat_ctx.items[-1].text_content
+                    self._event_ch.send_nowait(llm.ChatChunk(id="1", delta=llm.ChoiceDelta(content=f"One {line}")))
+
+            return Stream(self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options)
+
+    data = a_test(tmp_path).model_dump(mode="json", exclude_none=True)
+    case = parse(TestCase, {**data, "mode": "audio_then_agent", "expect": [{"check": "not_said", "pattern": "kadai"}]})
+    agent = lambda i, s: Agent(instructions="Take orders.", llm=Echo())  # noqa: E731
+    mishears = lambda i, s: FakeSTT(texts=["chicken kadai", "for 1450"])  # noqa: E731
+    chain = ThenAgentDriver(driver(tmp_path), mishears, TranscriptDriver())
+    assert chain.blockers(case, agent) == []
+    seen = await chain.run(case, agent)
+    assert (seen.heard, seen.said, seen.model, seen.error) == (
+        "chicken kadai for 1450",
+        "One chicken kadai for 1450",
+        "fake-nova -> echo-1",  # changed in review: the recogniser's model, then the agent's
+        None,
+    )
+    assert Echo.asked.items[-1].text_content == "chicken kadai for 1450"
+    assert judge(case, seen) == ["after hearing 'chicken kadai for 1450': the agent said 'kadai' and must not"]

@@ -16,7 +16,16 @@ from pathlib import Path
 from voiceregress.adapters.folder import RecordingSource
 from voiceregress.cli.config import Config, ConfigError, load_config, load_target
 from voiceregress.regression.approval import ApprovalError, approve, verify
-from voiceregress.regression.draft import DraftError, caller_audio, clip_bounds, draft, draft_audio
+from voiceregress.regression.chain import ThenAgentDriver
+from voiceregress.regression.draft import (
+    DraftError,
+    audio_test_id,
+    caller_audio,
+    clip_bounds,
+    draft,
+    draft_audio,
+    follow_findings,
+)
 from voiceregress.regression.modes import describe, replay_modes
 from voiceregress.regression.run import exit_code, run_case
 from voiceregress.schema.base import SchemaError, unknown_fields
@@ -31,7 +40,7 @@ _ID = re.compile(r"\b(request_id|id)=[^,\s]+")  # differs on every attempt, so i
 PROBLEMS = (SchemaError, StoreError, DraftError, ApprovalError, ConfigError, AudioError, OSError)
 
 
-MODES = ("transcript", "audio")
+MODES = ("transcript", "audio", "audio_then_agent")
 
 
 def build_driver(config: Config, mode: str, folders: dict[str, Path]) -> ReplayDriver:
@@ -144,6 +153,12 @@ def _read_audio(path: Path, track: int | None) -> Audio:
 
 def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
+    # the rules see the line as the caller said it: on the call, an agent that did what it misheard looks right
+    then = None
+    if args.then:
+        if not config.rules:
+            raise ConfigError("the configuration has no rules")
+        then = follow_findings(call, args.event, args.said, config.rules)
     if args.audio:
         source, at, track = Path(args.audio), args.audio_at_ms, None
     else:
@@ -161,12 +176,12 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
             f"{at} to {at + audio.ms} ms; give --from-ms and --to-ms ({exc})"
         ) from exc
     data = wav_bytes(clip)
-    test_id = f"{call.call_id}-{args.event}-heard"
+    test_id = audio_test_id(call, args.event, then=args.then)
     file = f"clips/{test_id}.wav"
     found = AudioClip(
         file=file, sha256=hashlib.sha256(data).hexdigest(), sample_rate=clip.rate, from_ms=start, to_ms=end
     )
-    case = draft_audio(call, args.event, said=args.said, heard=args.heard, number=args.number, clip=found)
+    case = draft_audio(call, args.event, said=args.said, heard=args.heard, number=args.number, clip=found, then=then)
     path, clip_path = config.tests / f"{case.test_id}.yaml", config.tests / file
     for existing in (path, clip_path):
         if existing.exists():
@@ -184,7 +199,12 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     if reasons:
         print(f"Good: the test fails on the original call: {'; '.join(reasons)}")
     else:
-        print("Not useful yet: the test passes on what the call heard, so it does not detect the mishearing.")
+        if args.then:
+            print(
+                "Not useful yet: the agent's step passes on the original call, so it does not detect a wrong decision."
+            )
+        else:
+            print("Not useful yet: the test passes on what the call heard, so it does not detect the mishearing.")
     return 0
 
 
@@ -242,8 +262,16 @@ def _run(config: Config, args: argparse.Namespace) -> int:
             continue
         print(f"{mode} tests")
         try:
-            target = load_target(config, "target" if mode == "transcript" else "recogniser")
-            done = asyncio.run(replay(group, build_driver(config, mode, folders), target))
+            if mode == "audio_then_agent":  # the recogniser's words go on to the agent (ADR-11)
+                listen = build_driver(config, "audio", folders)
+                driver: ReplayDriver = ThenAgentDriver(
+                    listen, load_target(config, "recogniser"), build_driver(config, "transcript", folders)
+                )
+                target = load_target(config, "target")
+            else:
+                target = load_target(config, "target" if mode == "transcript" else "recogniser")
+                driver = build_driver(config, mode, folders)
+            done = asyncio.run(replay(group, driver, target))
         except ConfigError as exc:  # one mode's agent or recogniser does not stop the other mode
             done = [CaseResult(case.test_id, errors=[str(exc)]) for case in group]
         for result in done:
@@ -291,8 +319,12 @@ def _parser() -> argparse.ArgumentParser:
     sub = command("approve", _approve, "record who approved a test, and exactly what they approved")
     sub.add_argument("test")
     sub.add_argument("--by", required=True, help="the approver's name")
-    sub.add_argument("--listened", action="store_true", help="audio tests: you listened to the clip")
-    sub = command("draft-audio", _draft_audio, "write a draft audio test from a caller line the agent misheard")
+    sub.add_argument("--listened", action="store_true", help="tests with a clip: you listened to it")
+    sub = command(
+        "draft-audio",
+        _draft_audio,
+        "write a draft audio test from a caller line the agent misheard (--then: and follow it into the agent's reply)",
+    )
     sub.add_argument("call_id")
     sub.add_argument("event", type=int, help="the caller line's event number")
     sub.add_argument("--said", required=True, help="what the caller really said, as you hear it in the clip")
@@ -302,6 +334,11 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--to-ms", type=int, help="where it ends (default: when the line was heard)")
     sub.add_argument("--audio", help="the caller's audio, for a call whose record has none")
     sub.add_argument("--audio-at-ms", type=int, default=0, help="where that audio starts in the call")
+    sub.add_argument(
+        "--then",
+        action="store_true",
+        help="go on to the agent: the problems the rules find in its first step after this line, with the line as said",
+    )
     sub = command("run", _run, "replay approved tests; exits 0 passed, 1 failed, 2 could not run")
     sub.add_argument("tests", nargs="*", help="test files (default: every one in the tests folder)")
     sub.add_argument("--repeat", type=_positive, default=1, help="replays of each test")

@@ -103,6 +103,9 @@ Expectation = Annotated[
     Field(discriminator="check"),
 ]
 HEARING = ("heard", "heard_number")  # the checks of audio tests; the others judge what the agent did
+# audio_then_agent: the clip goes through the recogniser, what it heard to the agent, and both are judged (ADR-11).
+Mode = Literal["transcript", "audio", "audio_then_agent"]
+CLIP_MODES = ("audio", "audio_then_agent")  # tests that play a clip of the caller
 
 
 class AudioClip(Model):
@@ -147,16 +150,20 @@ class TestCase(Model):
     schema_version: Literal[1]
     test_id: SafeId
     description: str | None = None
-    mode: Literal["transcript", "audio"]
+    mode: Mode
     origin: Origin
     started_at: AwareDatetime = Field(description="When the original call started; an agent may depend on it")
     agent_inputs: dict[str, Any] = {}
     history: list[Step] = []
     caller_lines: list[str] = Field(min_length=1, description="What the caller says next; the agent answers all of it")
     expect: list[Expectation] = Field(
-        min_length=1, description="Audio tests take only heard and heard_number; transcript tests take the others"
+        min_length=1,
+        description="Audio tests take only heard and heard_number; transcript tests the others; audio_then_agent "
+        "tests both, with at least one of the others",
     )
-    clip: AudioClip | None = Field(default=None, description="Required in an audio test, refused in a transcript test")
+    clip: AudioClip | None = Field(
+        default=None, description="Required in a test that plays a clip, refused in a transcript test"
+    )
     already_done: list[Step] | None = Field(
         default=None,
         description="What the agent had already done after the caller's lines, in the same reply, ending with a "
@@ -166,17 +173,24 @@ class TestCase(Model):
 
     @model_validator(mode="after")
     def _fits_its_mode(self) -> TestCase:
-        audio = self.mode == "audio"
-        if audio and self.clip is None:
-            raise ValueError("an audio test needs a clip")
-        if not audio and self.clip is not None:
+        clip = self.mode in CLIP_MODES
+        if clip and self.clip is None:
+            raise ValueError(f"an {self.mode} test needs a clip")
+        if not clip and self.clip is not None:
             raise ValueError("a transcript test takes no clip")
-        for check in self.expect:
-            if (check.check in HEARING) != audio:
-                raise ValueError(f"the check {check.check} does not belong in a {self.mode} test")
+        if self.mode == "audio_then_agent":
+            if len(self.caller_lines) != 1:
+                raise ValueError("an audio_then_agent test holds one caller line: the one in its clip")
+            if all(check.check in HEARING for check in self.expect):
+                raise ValueError("an audio_then_agent test needs a check of what the agent did (else: mode audio)")
+        else:
+            for check in self.expect:
+                if (check.check in HEARING) != (self.mode == "audio"):
+                    article = "an" if self.mode == "audio" else "a"
+                    raise ValueError(f"the check {check.check} does not belong in {article} {self.mode} test")
         if self.already_done is not None:
-            if audio:
-                raise ValueError("an audio test takes no already_done")
+            if clip:
+                raise ValueError(f"an {self.mode} test takes no already_done")
             _check_already_done(self.already_done)
         return self
 

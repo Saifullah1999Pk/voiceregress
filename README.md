@@ -139,7 +139,7 @@ task = PipelineTask(pipeline, observers=[CallRecorder(Path("recordings"), agent_
 It writes the same kind of folder (the model's context as it grows, and the caller's audio), so `import` reads both.
 
 `import` and `check` say how a call can be replayed: `transcript` needs the caller's lines, `audio` needs the caller's
-audio.
+audio (and so does `audio_then_agent`, below).
 
 ## Audio tests: when the agent misheard
 
@@ -179,6 +179,30 @@ has ended: a clip pushed in at once lost the later lines of recognisers that tra
 Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on the call, and again in 10 of 10 replays
 with the call's settings and with today's; local Whisper heard it right 10 of 10
 ([research](specs/004-audio-replay/research.md)).
+
+## Following a mishearing into the agent's decision
+
+An audio test stops at the recogniser. `--then` follows the line into what the agent did next:
+
+```console
+voiceregress draft-audio 20261218-154424 16 --said "Yeah, the chicken tikka was for 600 rupees." --then
+voiceregress approve voice-tests/20261218-154424-16-then.yaml --by "Your name" --listened
+```
+
+`argument_said` rules check the numbers the agent used against the line as the caller said it (`--said`), so an agent
+that did exactly what it misheard is found too; the other rules check the call as it went, so asking again after a
+mishearing is no problem. What they find in the agent's first step after the line becomes the test's checks. The line
+must be the caller's last before the agent answered.
+
+The test, in mode `audio_then_agent`, plays the clip into your recogniser, gives what it heard to your agent as the
+caller's line, after the conversation before it, and judges the agent's first step against what the caller really said:
+an agent that confirms a price it misheard fails, one that asks again passes. Add `--heard` or `--number` to judge the
+hearing as well; a reason about the agent's step starts with what was heard. It needs both `target` and `recogniser`.
+
+If the recogniser hears nothing, the test fails and the agent is not run; if the recogniser or the agent cannot run, the
+test could not run, and the message says which. `verify` judges the line as the call heard it and the agent's reply on
+the call, and the agent's step must fail there: a test that only misheard is an audio test. These tests run one at a
+time, like audio tests, and `run` reports them in their own group.
 
 ## Personal data
 
@@ -243,7 +267,6 @@ before you publish a test made from it.
 ## What it does not do yet
 
 - Show interruptions or timing: an audio test plays one clip into the recogniser and judges the words.
-- Follow a mishearing into the agent's decision: an audio test judges what was heard, a transcript test what was done.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
   reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;

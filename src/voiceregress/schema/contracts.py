@@ -7,10 +7,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from voiceregress.schema.calls import CallRecord
-from voiceregress.schema.cases import Expectation, TestCase, ToolCall
+from voiceregress.schema.cases import Expectation, Mode, TestCase, ToolCall
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ class ReplayDriver(Protocol):
     """Runs one test once. Never runs the agent's real tools."""
 
     @property
-    def mode(self) -> Literal["transcript", "audio"]: ...
+    def mode(self) -> Mode: ...
     def blockers(self, case: TestCase, target: Target) -> list[str]:
         """Every reason this test cannot run, found before anything runs."""
         ...
