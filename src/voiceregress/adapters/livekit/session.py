@@ -1,7 +1,10 @@
 """Barge-in replay on LiveKit (Milestone 26, ADR-12): a test's clip into the agent's own session, at the speed of
 speech, while the agent speaks (silence of the recorded length) when it spoke on the call. What the session heard is
-its final transcripts of the caller. The session's model, voice and tools are never used: an agent of voiceregress's
-listens and never answers."""
+its final transcripts of the caller. The session's model, voice and tools are never used: an agent of voiceregress's,
+with none of its own, listens and never answers.
+
+The session starts as the call was at the clip: when the agent had spoken earlier in the call, LiveKit's
+echo-cancellation warm-up (it drops the caller's audio during the agent's first seconds of speech) is used up first."""
 
 from __future__ import annotations
 
@@ -9,12 +12,12 @@ import asyncio
 import contextlib
 import hashlib
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
 
 from livekit import rtc
-from livekit.agents import Agent, AgentSession, StopResponse, utils
+from livekit.agents import Agent, AgentSession, StopResponse, stt, utils
 from livekit.agents.voice import io
 
 from voiceregress.adapters.livekit.audio import FRAME_MS, _reason
@@ -24,42 +27,55 @@ from voiceregress.store.audio import Audio, AudioError, read_wav
 
 SETTLE_SECS = 0.8  # after the clip, for the session's last turn to end
 AGENT_RATE = 24000  # the agent's silence; any rate does
+WARM_MARGIN_SECS = 0.3  # more agent speech than the warm-up, so it is surely over
 
 
 class _Listener(Agent):
-    """Hears the caller and never answers: no model is asked, nothing is said but the recorded agent's silence."""
+    """Hears the caller and never answers: no model of its own (a session's realtime model is never opened), no
+    voice, no tools; each finished turn is reported, and stopped."""
 
-    def __init__(self) -> None:
-        super().__init__(instructions="Listen.")
+    def __init__(self, on_turn: Callable[[], None]) -> None:
+        super().__init__(instructions="Listen.", llm=None, tts=None, tools=[])
+        self._on_turn = on_turn
 
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
+        self._on_turn()
         raise StopResponse()
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> AsyncIterator[str]:
-        """Nothing reaches the model, also from a reply LiveKit starts before the turn ends (preemptive)."""
+        """Nothing reaches a model, also from a reply LiveKit starts before the turn ends (preemptive)."""
         return
         yield
 
 
 class _Clip(io.AudioInput):
-    """The clip, a frame every 20 ms from its first read, then silence: the session listens as on a call."""
+    """Silence until ``begin``, then the clip, a frame every 20 ms, then silence: the session listens as on a call."""
 
     def __init__(self, audio: Audio) -> None:
         super().__init__(label="voiceregress clip")
-        self._audio, self._n = audio, 0
+        self._audio, self._n, self._waiting = audio, 0, 0
         self._size = audio.rate * FRAME_MS // 1000
-        self.started = asyncio.Event()
+        self._began: float | None = None
+        self._first = 0.0
+        self.reading = asyncio.Event()
         self.t0 = 0.0
 
     @property
     def seconds(self) -> float:
         return len(self._audio.samples) / self._audio.rate
 
+    def begin(self) -> None:
+        self._began = self.t0 = time.monotonic()
+
     async def __anext__(self) -> rtc.AudioFrame:
-        if not self.started.is_set():
-            self.t0 = time.monotonic()
-            self.started.set()
-        await asyncio.sleep(max(0.0, self.t0 + self._n * FRAME_MS / 1000 - time.monotonic()))
+        if not self.reading.is_set():
+            self._first = time.monotonic()
+            self.reading.set()
+        if self._began is None:  # silence, paced, until the clip begins
+            await asyncio.sleep(max(0.0, self._first + self._waiting * FRAME_MS / 1000 - time.monotonic()))
+            self._waiting += 1
+            return rtc.AudioFrame(bytes(2 * self._size), self._audio.rate, 1, self._size)
+        await asyncio.sleep(max(0.0, self._began + self._n * FRAME_MS / 1000 - time.monotonic()))
         lo = self._n * self._size
         chunk = self._audio.samples[lo : lo + self._size]
         data = chunk.tobytes() + bytes(2 * (self._size - len(chunk)))
@@ -68,18 +84,19 @@ class _Clip(io.AudioInput):
 
 
 class _Silent(io.AudioOutput):
-    """Plays the agent's audio nowhere, in real time, and says when it was cut, as a room's output does."""
+    """Plays the agent's audio nowhere, in real time; it can be cut, paused and resumed, as a room's output can (LiveKit
+    resumes the agent after a false interruption only with an output that can pause)."""
 
     def __init__(self) -> None:
-        super().__init__(label="voiceregress silence", capabilities=io.AudioOutputCapabilities(pause=False))
-        self._pushed, self._began = 0.0, 0.0
+        super().__init__(label="voiceregress silence", capabilities=io.AudioOutputCapabilities(pause=True))
+        self._pushed = 0.0
         self._cut = asyncio.Event()
+        self._paused = False
         self._playing: asyncio.Task[None] | None = None
 
     async def capture_frame(self, frame: rtc.AudioFrame) -> None:
         await super().capture_frame(frame)
         if not self._pushed:
-            self._began = time.monotonic()
             self.on_playback_started(created_at=time.time())
         self._pushed += frame.duration
 
@@ -87,22 +104,28 @@ class _Silent(io.AudioOutput):
         super().flush()
         if self._pushed:
             self._cut.clear()
-            self._playing = asyncio.ensure_future(self._play())
+            pushed, self._pushed = self._pushed, 0.0
+            self._playing = asyncio.ensure_future(self._play(pushed))
 
     def clear_buffer(self) -> None:
-        if self._pushed:
-            self._cut.set()
+        self._cut.set()
 
-    async def _play(self) -> None:
-        left = self._pushed - (time.monotonic() - self._began)
-        try:
-            await asyncio.wait_for(self._cut.wait(), max(0.0, left))
-            cut = True
-        except TimeoutError:
-            cut = False
-        played = min(self._pushed, time.monotonic() - self._began)
-        self._pushed = 0.0
-        self.on_playback_finished(playback_position=played, interrupted=cut)
+    def pause(self) -> None:
+        self._paused = True
+
+    def resume(self) -> None:
+        self._paused = False
+
+    async def _play(self, seconds: float) -> None:
+        played, last = 0.0, time.monotonic()
+        while played < seconds and not self._cut.is_set():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._cut.wait(), min(0.02, seconds - played))
+            now = time.monotonic()
+            if not self._paused:
+                played += now - last
+            last = now
+        self.on_playback_finished(playback_position=min(played, seconds), interrupted=played < seconds)
 
 
 async def _silence(seconds: float) -> AsyncIterator[rtc.AudioFrame]:
@@ -140,49 +163,67 @@ class SessionDriver:
             return [f"the session could not be built: {_reason(exc)}"]
         if not isinstance(session, AgentSession):
             return [f"the session target returned {type(session).__name__}, not a LiveKit AgentSession"]
+        if getattr(session, "_started", False):
+            return ["the session target returned a session already started: build a new one on each call"]
         if session.stt is None:
             return ["the session has no recogniser (AgentSession.stt)"]
         return []
 
     async def run(self, case: TestCase, target: Target) -> Observation:
         session: Any = None
-        try:
-            async with utils.http_context.open():  # LiveKit's gateway takes its HTTP session from here
+        async with utils.http_context.open():  # LiveKit's gateway takes its HTTP session from here
+            try:
                 session = target(case.agent_inputs, case.started_at)
                 return await self._replay(case, session)
-        except (Exception, SystemExit) as exc:
-            return Observation(error=f"the session: {_reason(exc)}", model=_model(session))
-        finally:
-            if session is not None:
-                with contextlib.suppress(Exception):
-                    await session.aclose()
+            except (Exception, SystemExit) as exc:
+                return Observation(error=f"the session: {_reason(exc)}", model=_model(session))
+            finally:
+                if session is not None:
+                    with contextlib.suppress(Exception):
+                        await session.aclose()
 
     async def _replay(self, case: TestCase, session: Any) -> Observation:
         finals: list[str] = []
         pending: list[str] = []  # words heard but not yet final
         errors: list[str] = []
-        speaking = {"caller": False}
+        state = {"speaking": False, "uncommitted": False}  # the caller is speaking; has spoken since the last turn
 
         def transcribed(ev: Any) -> None:
             if ev.is_final:
                 pending.clear()
                 if ev.transcript.strip():
                     finals.append(ev.transcript.strip())
-            else:
+            elif ev.transcript.strip():
                 pending[:] = [ev.transcript]
 
         def failed(ev: Any) -> None:
             if getattr(ev.error, "recoverable", False) is False:
-                errors.append(f"the recogniser: {_reason(getattr(ev.error, 'error', None) or ev.error)}")
+                who = "the recogniser" if isinstance(ev.source, stt.STT) else "the session"
+                errors.append(f"{who}: {_reason(getattr(ev.error, 'error', None) or ev.error)}")
+
+        def caller(ev: Any) -> None:
+            state["speaking"] = ev.new_state == "speaking"
+            if state["speaking"]:
+                state["uncommitted"] = True
+
+        def committed() -> None:
+            state["uncommitted"] = False
 
         session.on("user_input_transcribed", transcribed)
         session.on("error", failed)
-        session.on("user_state_changed", lambda ev: speaking.update(caller=ev.new_state == "speaking"))
+        session.on("user_state_changed", caller)
         clip = _Clip(read_wav(self._clip(case)))
         session.input.audio = clip
         session.output.audio = _Silent()
-        await session.start(_Listener())
-        await clip.started.wait()
+        await session.start(_Listener(committed))
+        await clip.reading.wait()
+        if case.agent_spoke_before and (warm := getattr(session.options, "aec_warmup_duration", None)):
+            # the call's agent had spoken before the clip: its echo-cancellation warm-up was over
+            handle = session.say(
+                "(earlier in the call)", audio=_silence(warm + WARM_MARGIN_SECS), add_to_chat_ctx=False
+            )
+            await handle.wait_for_playout()
+        clip.begin()
 
         async def speak(begin: float, seconds: float) -> None:
             await asyncio.sleep(max(0.0, clip.t0 + begin - time.monotonic()))
@@ -199,20 +240,20 @@ class SessionDriver:
             while time.monotonic() < deadline:
                 if errors:
                     return Observation(error=errors[0], model=_model(session))
-                if time.monotonic() >= settled and not pending and not speaking["caller"]:
+                done = not pending and not state["speaking"] and not state["uncommitted"]
+                if time.monotonic() >= settled and done:
                     return Observation(heard=" ".join(finals), model=_model(session))
                 await asyncio.sleep(0.05)
             if errors:
                 return Observation(error=errors[0], model=_model(session))
+            words = f" (heard so far: {pending[0]!r})" if pending else ""
             return Observation(
-                error=f"no final transcript within {self._timeout:g} s after the clip (heard so far: {pending[0]!r})"
-                if pending
-                else f"the caller's turn did not end within {self._timeout:g} s after the clip",
-                model=_model(session),
+                error=f"no final transcript within {self._timeout:g} s after the clip{words}", model=_model(session)
             )
         finally:
             for task in spoken:
                 task.cancel()
+            await asyncio.gather(*spoken, return_exceptions=True)
 
 
 def _model(session: Any) -> str | None:

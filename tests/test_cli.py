@@ -980,3 +980,22 @@ def test_barge_in_replay_is_livekit_only_for_now(tmp_path):
     )
     with pytest.raises(ConfigError, match="LiveKit"):
         REAL_DRIVER(load_config(tmp_path / "voiceregress.yaml"), "barge_in", {})
+
+
+def test_over_agent_with_then_is_refused_before_any_rule_runs(project, call_data, monkeypatch, capsys):
+    barge_project(project, call_data, monkeypatch)
+    monkeypatch.setattr(cli, "follow_findings", lambda *a, **k: (_ for _ in ()).throw(AssertionError("rules ran")))
+    capsys.readouterr()
+    assert run(*OVER, "--over-agent", "--then") == 2
+    assert "--over-agent" in capsys.readouterr().err
+
+
+def test_a_barge_in_window_outside_the_audio_says_so(project, call_data, monkeypatch, capsys):
+    barge_project(project, call_data, monkeypatch)  # the audio is 2 s long
+    call_data["events"][4].update(spoke_from_ms=800, spoke_to_ms=9000)
+    (project / "long.json").write_text(json.dumps({**call_data, "call_id": "call-w"}), encoding="utf-8")
+    assert run("import", "long.json") == 0
+    capsys.readouterr()
+    assert run("draft-audio", "call-w", *OVER[2:], "--over-agent") == 2
+    err = capsys.readouterr().err
+    assert "needs the caller's audio for all of it" in err and "--from-ms" not in err

@@ -231,6 +231,8 @@ def _read_audio(path: Path, track: int | None) -> Audio:
 def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
     # the rules see the line as the caller said it: on the call, an agent that did what it misheard looks right
+    if args.over_agent and (args.then or args.from_ms is not None or args.to_ms is not None):
+        raise DraftError("--over-agent sets its own clip, and cannot go with --then, --from-ms or --to-ms")
     then = None
     if args.then:
         if not config.rules:
@@ -244,8 +246,6 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
         if hashlib.sha256(source.read_bytes()).hexdigest() != ref.sha256:
             raise DraftError(f"{source} has changed since the call was imported; it is not the call's audio")
     if args.over_agent:
-        if args.then or args.from_ms is not None or args.to_ms is not None:
-            raise DraftError("--over-agent sets its own clip, and cannot go with --then, --from-ms or --to-ms")
         start, end, _, _ = barge_in_window(call, args.event)
     else:
         start, end = clip_bounds(call, args.event, from_ms=args.from_ms, to_ms=args.to_ms)
@@ -253,9 +253,14 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     try:
         clip = cut(audio, start - at, end - at)
     except AudioError as exc:
+        fix = (
+            "a barge-in test needs the caller's audio for all of it"
+            if args.over_agent
+            else "give --from-ms and --to-ms"
+        )
         raise DraftError(
             f"the clip ({start} to {end} ms of the call) is not inside the caller's audio, which covers "
-            f"{at} to {at + audio.ms} ms; give --from-ms and --to-ms ({exc})"
+            f"{at} to {at + audio.ms} ms; {fix} ({exc})"
         ) from exc
     data = wav_bytes(clip)
     test_id = audio_test_id(call, args.event, then=args.then, over_agent=args.over_agent)

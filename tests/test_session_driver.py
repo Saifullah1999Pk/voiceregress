@@ -173,3 +173,114 @@ async def test_the_session_is_closed_however_the_run_ends(tmp_path):
     await SessionDriver({"b": tmp_path}, timeout=5).run(a_test(tmp_path), build)
     await asyncio.sleep(0)
     assert made and made[0]._started is False  # closed
+
+
+# Review of Milestone 26.
+class LateSTT(ToneSTT):
+    """Sends no interim words, and its final only some time after the speech, as Whisper through a StreamAdapter."""
+
+    def __init__(self, delay=1.2, final=True):
+        super().__init__()
+        self.delay, self.final = delay, final
+
+    def stream(self, *, language=None, conn_options=None):
+        return LateStream(self, conn_options)
+
+
+class LateStream(ToneStream):
+    async def _run(self):
+        speaking, later = False, []
+        async for item in self._input_ch:
+            if not isinstance(item, rtc.AudioFrame):
+                continue
+            loud = any(array("h", bytes(item.data)))
+            if loud and not speaking:
+                speaking = True
+                self._event_ch.send_nowait(stt.SpeechEvent(type=stt.SpeechEventType.START_OF_SPEECH))
+            elif not loud and speaking:
+                speaking = False
+                self._event_ch.send_nowait(stt.SpeechEvent(type=stt.SpeechEventType.END_OF_SPEECH))
+                later.append(asyncio.ensure_future(self._final()))
+
+    async def _final(self):
+        await asyncio.sleep(self.owner.delay)
+        if self.owner.final:
+            self._event_ch.send_nowait(
+                stt.SpeechEvent(
+                    type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[stt.SpeechData("en", "late words")]
+                )
+            )
+
+
+# A session knows the caller is speaking from its voice detection, or, as here, from its recogniser's turns.
+STT_TURNS = {"turn_detection": "stt"}
+OVER_TONE = ((0, 900),)  # the agent speaks all through the caller's tone (0.2-0.7 s)
+
+
+async def test_over_the_agents_first_speech_the_callers_words_are_dropped_as_on_a_call(tmp_path):
+    """LiveKit drops the caller's audio while the agent's first speech warms its echo cancellation."""
+    case = a_test(tmp_path, spans=OVER_TONE)
+    seen = await SessionDriver({"b": tmp_path}, timeout=3).run(case, session_of(ToneSTT(), aec_warmup_duration=2.0))
+    assert (seen.heard, seen.error) == ("", None)
+
+
+async def test_after_the_agent_had_spoken_its_warm_up_is_over_and_the_words_are_kept(tmp_path):
+    case = a_test(tmp_path, spans=OVER_TONE)
+    warm = session_of(ToneSTT(), aec_warmup_duration=1.0)  # longer than the tone: all of it dropped without
+    assert (await SessionDriver({"b": tmp_path}, timeout=3).run(case, warm)).heard == ""
+    before = case.model_copy(update={"agent_spoke_before": True})
+    seen = await SessionDriver({"b": tmp_path}, timeout=3).run(before, session_of(ToneSTT(), aec_warmup_duration=1.0))
+    assert (seen.heard, seen.error) == ("chicken tikka", None)
+
+
+async def test_a_recogniser_with_no_interim_words_is_waited_for(tmp_path):
+    seen = await SessionDriver({"b": tmp_path}, timeout=5).run(
+        a_test(tmp_path), session_of(LateSTT(delay=1.5), turn_handling=STT_TURNS)
+    )
+    assert (seen.heard, seen.error) == ("late words", None)
+
+
+async def test_speech_that_never_gets_a_final_transcript_could_not_run(tmp_path):
+    seen = await SessionDriver({"b": tmp_path}, timeout=2).run(
+        a_test(tmp_path), session_of(LateSTT(final=False), turn_handling=STT_TURNS)
+    )
+    assert seen.error is not None and "no final transcript" in seen.error
+
+
+async def test_the_session_can_cut_the_agents_silence(tmp_path):
+    states = []
+    case = a_test(tmp_path, spans=((0, 950),)).model_copy(update={"agent_spoke_before": True})
+    await SessionDriver({"b": tmp_path}, timeout=3).run(case, session_of(ToneSTT(), states, aec_warmup_duration=0.3))
+    speaking = [t for t, s in states if s == "speaking"]
+    stopped = [t for t, s in states if s == "listening" and speaking and t > speaking[-1]]
+    assert speaking and stopped, states
+    assert stopped[0] - speaking[-1] < 0.9, states  # cut before the 0.95 s of its silence had played
+
+
+async def test_an_already_started_session_is_refused(tmp_path):
+    session = session_of(ToneSTT())(None, None)
+    session._started = True  # as after session.start(...)
+    assert "already started" in SessionDriver({"b": tmp_path}).blockers(a_test(tmp_path), lambda i, s: session)[0]
+
+
+async def test_a_session_that_cannot_be_built_at_run_time_names_the_session(tmp_path):
+    seen = await SessionDriver({"b": tmp_path}).run(a_test(tmp_path), lambda i, s: 1 / 0)
+    assert seen.error is not None and seen.error.startswith("the session:")
+
+
+async def test_the_agents_silence_can_be_paused_as_a_room_output_can():
+    """LiveKit resumes the agent after a false interruption only with an output that can pause."""
+    from voiceregress.adapters.livekit.session import _Silent
+
+    out, finished = _Silent(), []
+    assert out.can_pause
+    out.on("playback_finished", lambda ev: finished.append((round(time.monotonic() - start, 1), ev.interrupted)))
+    start = time.monotonic()
+    await out.capture_frame(rtc.AudioFrame(bytes(2 * 4800), 24000, 1, 4800))  # 0.2 s
+    out.flush()
+    await asyncio.sleep(0.05)
+    out.pause()
+    await asyncio.sleep(0.4)
+    out.resume()
+    await asyncio.sleep(0.4)
+    assert finished and finished[0][1] is False and finished[0][0] >= 0.5, finished
