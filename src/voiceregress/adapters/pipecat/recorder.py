@@ -33,6 +33,7 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     CancelFrame,
     EndFrame,
+    FunctionCallCancelFrame,
     FunctionCallResultFrame,
     FunctionCallsStartedFrame,
     InputAudioRawFrame,
@@ -174,6 +175,8 @@ class CallRecorder(BaseObserver):
         self._code_words: list[str] = []  # what the agent's own code had spoken (TTSSpeakFrame), not yet in a message
         # an answer's tool calls are announced before they run: the request each announcement answered, and each call's
         self._announced: dict[int, int] = {}
+        self._ran_from: dict[str, float] = {}  # when each tool call was announced, and when its result or cancel came
+        self._ran_to: dict[str, float] = {}
         self._call_asked: dict[str, int] = {}
         try:
             self.folder = new_folder(Path(folder), name)
@@ -205,7 +208,8 @@ class CallRecorder(BaseObserver):
             if isinstance(frame, LLMContextFrame):
                 if not getattr(frame, "speculation", False):  # a guess at the caller's line, not the call
                     self._context_frame(frame.context, request=_is_request(data))
-            elif isinstance(frame, FunctionCallResultFrame):
+            elif isinstance(frame, FunctionCallResultFrame | FunctionCallCancelFrame):
+                self._ran_to.setdefault(str(frame.tool_call_id), self._clock())  # its run ended (Milestone 31)
                 if getattr(frame, "error", None):  # the context holds Pipecat's stand-in text: the call failed
                     self._failed.add(str(frame.tool_call_id))
             elif isinstance(frame, InputAudioRawFrame):
@@ -250,7 +254,10 @@ class CallRecorder(BaseObserver):
     def _result(self, call_id: str, output: Any, at: float | None = None, *, failed: bool = False) -> dict[str, Any]:
         text = output if isinstance(output, str) else json.dumps(output, default=str)
         failed = failed or call_id in self._failed or _failed_text(text)
-        return self._item("function_call_output", at, call_id=call_id, output=text, is_error=failed)
+        ran = {}
+        if call_id in self._ran_from and call_id in self._ran_to:  # when the tool ran, for a barge-in replay
+            ran = {"ran_started_at": self._ran_from[call_id], "ran_finished_at": self._ran_to[call_id]}
+        return self._item("function_call_output", at, call_id=call_id, output=text, is_error=failed, **ran)
 
     def _items_of(self, message: dict[str, Any]) -> list[dict[str, Any]]:
         role = message.get("role")
@@ -433,6 +440,7 @@ class CallRecorder(BaseObserver):
         self._announced[frame.id] = self._requests
         for call in getattr(frame, "function_calls", None) or []:
             self._call_asked[str(call.tool_call_id)] = self._requests
+            self._ran_from.setdefault(str(call.tool_call_id), self._clock())  # its run began
 
     def _spoken_by_code(self, item: dict[str, Any]) -> bool:
         """Words the agent's own code had spoken (a filler said with TTSSpeakFrame): no answer of the model's."""

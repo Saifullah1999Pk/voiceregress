@@ -184,6 +184,11 @@ class TestCase(Model):
         description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip; a span "
         "may run past the clip's end (the agent went on speaking)",
     )
+    tool_runs: list[Span] | None = Field(
+        default=None,
+        description="A barge_in test's: when the agent's tools ran on the call, in ms from the start of the clip (a "
+        "mute during tool calls follows them); runs may overlap and run past the clip's end",
+    )
     agent_first_spoke_before_ms: int | None = Field(
         default=None,
         ge=0,
@@ -215,7 +220,7 @@ class TestCase(Model):
                 if after.from_ms < before.to_ms:
                     raise ValueError("agent_speech: the spans overlap or are out of order")
         else:
-            for name in ("agent_speech", "agent_first_spoke_before_ms"):
+            for name in ("agent_speech", "agent_first_spoke_before_ms", "tool_runs"):
                 if getattr(self, name) is not None:
                     raise ValueError(f"only a barge_in test takes {name}")
         if self.mode == "audio_then_agent":

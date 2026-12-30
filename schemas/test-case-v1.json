@@ -610,6 +610,22 @@
       "description": "A barge_in test's: when the agent spoke on the call, in ms from the start of the clip; a span may run past the clip's end (the agent went on speaking)",
       "title": "Agent Speech"
     },
+    "tool_runs": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Span"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A barge_in test's: when the agent's tools ran on the call, in ms from the start of the clip (a mute during tool calls follows them); runs may overlap and run past the clip's end",
+      "title": "Tool Runs"
+    },
     "agent_first_spoke_before_ms": {
       "anyOf": [
         {
