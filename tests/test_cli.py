@@ -644,3 +644,29 @@ def test_then_names_a_finding_of_the_agents_reply_to_the_line(project, capsys):
     assert "went on" in capsys.readouterr().err
     assert run(*base[:2], "5", *base[3:], "--then", "2") == 2
     assert "no number 2" in capsys.readouterr().err
+
+
+def test_the_recogniser_hears_and_the_agent_answers(project, monkeypatch, capsys):
+    """Each side gets its own target: the fakes above ignore theirs, so a swap would pass unseen."""
+    then_project(project, capsys)
+    assert run("approve", THEN, "--by", "Saif", "--listened") == 0
+    module = next(project.glob("agent_*.py"))
+    module.write_text(module.read_text(encoding="utf-8") + "def hear(inputs, started_at):\n    return 'stt'\n", "utf-8")
+    config = project / "voiceregress.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace(f"recogniser: {module.stem}:build", f"recogniser: {module.stem}:hear"), "utf-8")
+    built: list[tuple[str, object]] = []
+
+    async def heard(self, case, target):
+        built.append(("recogniser", target(case.agent_inputs, case.started_at)))
+        return FakeAudio.heard
+
+    async def answered(self, case, target):
+        built.append(("agent", target(case.agent_inputs, case.started_at)))
+        return FakeDriver.said
+
+    monkeypatch.setattr(FakeAudio, "run", heard)
+    monkeypatch.setattr(FakeDriver, "run", answered)
+    capsys.readouterr()
+    assert run("run", THEN) == 0
+    assert built == [("recogniser", "stt"), ("agent", None)]
