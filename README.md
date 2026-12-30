@@ -248,7 +248,8 @@ Friday morning.", a mute until the agent's first speech ended lost the whole lin
 nothing when it came before, and the recogniser alone heard the whole line every time
 ([research](specs/029-pipecat-barge-in/research.md)). The agent's tool calls are replayed too, when they ran on the
 call, so a mute during them (`FunctionCallUserMuteStrategy`) drops the caller's words as it did: the Pipecat recorder
-notes when each tool ran from 0.22 (a call that never got its result is not replayed). The Pipecat recorder keeps one
+notes when each tool ran from 0.22 (a tool still running when the call ended is not replayed; a cancel is, as it
+happened, also one the caller's own words caused). The Pipecat recorder keeps one
 stretch of speech per agent turn, so a pause inside a turn is replayed as speech: a mute while the
 agent speaks holds through it, and the agent's first speech ends only at its turn's end.
 

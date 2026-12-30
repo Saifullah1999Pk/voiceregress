@@ -7,7 +7,8 @@ The ``session`` target returns the call's processors from after the input transp
 order: ``[stt, pair.user()]``, or with whatever the call had between them. The replay puts the clip in front of them,
 and behind them the agent, which sends back the frames Pipecat's output transport sends while it speaks, at the
 recorded times. When the agent had spoken before the clip, it speaks a moment first: Pipecat's mute strategies keep a
-state (the agent's first speech done), not a clock."""
+state (the agent's first speech done), not a clock. The tools' runs in the clip are announced and answered at their
+times too, so a mute during tool calls is as it was (Milestone 31)."""
 
 from __future__ import annotations
 

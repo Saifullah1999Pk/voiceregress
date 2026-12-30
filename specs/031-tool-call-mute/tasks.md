@@ -5,4 +5,4 @@
 - [x] T002 Recorder, importer, `ToolCallEvent.ran_from_ms`/`ran_to_ms`, `TestCase.tool_runs`, the draft, the replay.
 - [x] T003 Mutation checks.
 - [x] T004 README, ADR-12, schemas, `specs/README.md` row.
-- [ ] T005 Independent review; fixes.
+- [x] T005 Independent review; fixes.

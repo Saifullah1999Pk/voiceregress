@@ -394,7 +394,7 @@ def draft_audio(
                 "barge-in tests replay into a LiveKit session or a Pipecat pipeline; this call was recorded on "
                 f"{call.source.framework}"
             )
-        _, _, spans, before = barge_in_window(call, event_seq)
+        start, end, spans, before = barge_in_window(call, event_seq)
         return TestCase(
             schema_version=1,
             test_id=audio_test_id(call, event_seq, over_agent=True),
@@ -407,7 +407,7 @@ def draft_audio(
             clip=clip,
             agent_speech=spans,
             agent_first_spoke_before_ms=before,
-            tool_runs=_tool_runs(call, clip.from_ms, clip.to_ms),
+            tool_runs=_tool_runs(call, start, end),  # on the window the agent's speech is on
         )
     return TestCase(
         schema_version=1,

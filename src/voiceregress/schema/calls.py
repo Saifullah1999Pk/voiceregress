@@ -63,10 +63,15 @@ class ToolCallEvent(CallEvent):
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )
     ran_from_ms: int | None = Field(
-        default=None, ge=0, description="When the agent's code began running the tool, in ms from the start of the call"
+        default=None,
+        ge=0,
+        description="When the model's service announced the call (its run began), in ms from the start of the call",
     )
     ran_to_ms: int | None = Field(
-        default=None, ge=0, description="When the tool's result (or its cancel) came, in ms from the start of the call"
+        default=None,
+        ge=0,
+        description="When its first result came (an async tool's first update), or its cancel, in ms from the start of "
+        "the call",
     )
 
     @model_validator(mode="after")

@@ -334,10 +334,13 @@ class RecordingSource:
                     raised = True if item.get("is_error") else None  # an error, not an answer the agent read
                     add("tool_result", item, call_id=item["call_id"], ok=_ok(item), content=content, raised=raised)
                     began, done = _seconds(item.get("ran_started_at")), _seconds(item.get("ran_finished_at"))
-                    if began is not None and done is not None and began <= done and on_the_clock((began, done)):
-                        call = next(e for e in reversed(events) if e.get("id") == item["call_id"])
-                        call["ran_from_ms"] = max(0, round((began - started) * 1000))
-                        call["ran_to_ms"] = max(0, round((done - started) * 1000))
+                    if began is not None and done is not None and began <= done:
+                        if on_the_clock((began, done)):
+                            call = next(e for e in reversed(events) if e.get("id") == item["call_id"])
+                            call["ran_from_ms"] = max(0, round((began - started) * 1000))
+                            call["ran_to_ms"] = max(0, round((done - started) * 1000))
+                        else:
+                            gaps.append(f"the tool run of {item['call_id']} is far from the call's own clock: left out")
                 else:
                     gaps.append(f"the tool result for {item['call_id']} has no tool call: left out")
             elif (

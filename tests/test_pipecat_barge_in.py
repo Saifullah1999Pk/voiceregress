@@ -366,3 +366,14 @@ async def test_a_mute_during_tool_calls_loses_the_words_said_while_a_tool_ran(tm
     assert muted.heard.split()[-3:] == ["eight", "nine", "ten"], muted.heard
     heard = await run(tmp_path, case, session_of())
     assert (heard.heard, heard.error) == (" ".join(WORDS), None)
+
+
+async def test_a_tool_run_in_the_middle_of_the_line_mutes_only_its_words(tmp_path):
+    """Words at 0.5, 0.7 ... 2.3 s; the run from 1.0 to 1.6 s: "four", "five" and "six" (1.1, 1.3, 1.5 s) are lost."""
+    from pipecat.turns.user_mute import FunctionCallUserMuteStrategy
+
+    case = with_runs(a_test(tmp_path, spans=((2600, 2700),)), [(1000, 1600)])
+    seen = await run(tmp_path, case, session_of(mutes=[FunctionCallUserMuteStrategy]))
+    words = seen.heard.split()
+    assert seen.error is None and not {"four", "five", "six"} & set(words), seen.heard
+    assert {"one", "two", "three", "eight", "nine", "ten"} <= set(words), seen.heard

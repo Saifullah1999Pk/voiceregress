@@ -39,3 +39,12 @@ recorded time, and fails, saying what was heard; without the mute it passes.
 ## Assumptions
 
 - A call with no result (the call ended first) has no run times and is not replayed.
+
+## Review
+
+0 critical, 1 important, 7 minor. The replay matched Pipecat 1.17 and 1.19: the recorded times were 2 to 5 ms from
+when the mute turned on and off on a live pipeline, also for an async tool whose first update ends it. Fixed: the
+tests now catch the cancel, the first result, the clock check, the clip's start and runs over before it, and a run in
+the middle of the line (they caught 1 of 7 breakages before); a run off the call's clock gets a gap note; the draft
+takes the runs on the window the agent's speech is on; the descriptions say what the times are. Documented: a tool
+still running at the call's end is not replayed; a cancel the caller's interruption caused is replayed as it came.
