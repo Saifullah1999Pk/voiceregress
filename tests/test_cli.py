@@ -690,3 +690,75 @@ def test_the_recogniser_hears_and_the_agent_answers(project, monkeypatch, capsys
     capsys.readouterr()
     assert run("run", THEN) == 0
     assert built == [("recogniser", "stt"), ("agent", None)]
+
+
+# Milestone 25: show a call with its timing.
+def timed_call(project, call_data):
+    events = call_data["events"]
+    events[0].update(spoke_from_ms=0, spoke_to_ms=1000, interrupted=True)  # the agent's first line, cut off
+    events[3].update(spoke_from_ms=500, spoke_to_ms=900)  # the caller cut in 0.5 s into it
+    events[7].update(spoke_from_ms=1900, spoke_to_ms=2000)
+    events.append(
+        {
+            "type": "turn",
+            "seq": 10,
+            "offset_ms": 2600,
+            "speaker": "agent",
+            "text": "Okay.",
+            "spoke_from_ms": 2600,
+            "spoke_to_ms": 3000,
+        }
+    )
+    (project / "timed.json").write_text(json.dumps({**call_data, "call_id": "call-t"}), encoding="utf-8")
+    assert run("import", "timed.json") == 0
+
+
+def test_show_lists_every_event_with_its_timing(project, call_data, capsys):
+    timed_call(project, call_data)
+    capsys.readouterr()
+    assert run("show", "call-t") == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0] == "call-t: 10 events"
+    assert "   1  0.0-1.0 s  agent: What is the total and the time?  [cut off: the caller began 0.5 s in]" in lines
+    assert "   2  0.0 s      tool call: look_up" in lines
+    assert "  10  2.6-3.0 s  agent: Okay.  [replied 0.6 s after the caller stopped]" in lines
+
+
+def test_show_says_when_the_agent_began_before_the_caller_stopped(project, call_data, capsys):
+    call_data["events"][7].update(spoke_from_ms=1900, spoke_to_ms=2800)
+    call_data["events"].append(
+        {
+            "type": "turn",
+            "seq": 10,
+            "offset_ms": 2600,
+            "speaker": "agent",
+            "text": "Okay.",
+            "spoke_from_ms": 2600,
+            "spoke_to_ms": 3000,
+        }
+    )
+    (project / "over.json").write_text(json.dumps({**call_data, "call_id": "call-o"}), encoding="utf-8")
+    assert run("import", "over.json") == 0
+    capsys.readouterr()
+    assert run("show", "call-o") == 0
+    assert "agent: Okay.  [began 0.2 s before the caller stopped]" in capsys.readouterr().out
+
+
+def test_check_sums_up_the_timing(project, call_data, capsys):
+    timed_call(project, call_data)
+    capsys.readouterr()
+    assert run("check", "call-t") == 0
+    out = capsys.readouterr().out
+    assert "  timing: 1 reply measured, slowest 0.6 s (event 10); the agent was cut off at event 1" in out.splitlines()
+
+
+def test_a_call_without_times_shows_no_timing(project, capsys):
+    assert run("import", "call.json") == 0
+    capsys.readouterr()
+    assert run("show", "call-1") == 0
+    out = capsys.readouterr().out
+    assert "  10" not in out and "[" not in out and "   5  0.99 s" not in out
+    assert "   5  1.0 s      caller: It’s 1,750 rupees." in out.splitlines()
+    assert run("check", "call-1") == 0
+    assert "timing" not in capsys.readouterr().out
