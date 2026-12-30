@@ -350,7 +350,7 @@ def _noting_unfinished(llm: Any, unfinished: list[str]) -> Callable[[], None]:
     """Pipecat's Gemini service only logs a reply stopped for a malformed call or the token limit, and its interactions
     service one whose interaction ended incomplete or failed; note them. Returns a check for after the reply: an
     interaction whose stream gave events but never said how it ended (Milestone 23)."""
-    events = {"seen": 0, "ended": 0}
+    interaction: dict[str, Any] = {"wrapped": False, "status": None}  # the last end's status
     if callable(finish := getattr(llm, "_handle_finish_reason", None)):  # Gemini
 
         def finished(reason: Any, *args: Any, **kwargs: Any) -> Any:
@@ -363,19 +363,22 @@ def _noting_unfinished(llm: Any, unfinished: list[str]) -> Callable[[], None]:
     if callable(handle := getattr(llm, "_handle_event", None)):  # Google interactions
 
         async def handled(event: Any, *args: Any, **kwargs: Any) -> Any:
-            events["seen"] += 1
             if getattr(event, "event_type", None) == "interaction.completed":
-                events["ended"] += 1
-                status = getattr(getattr(event, "interaction", None), "status", None)
-                if status is not None and status not in _FINISHED_INTERACTION:
-                    unfinished.append(f"the interaction ended {status}")
+                # The SDK continues an interaction over several hops, each with an end: the last one counts (the
+                # review; a middle hop ends "requires_continuation").
+                interaction["status"] = getattr(getattr(event, "interaction", None), "status", None) or "unknown"
             return await handle(event, *args, **kwargs)
 
         llm._handle_event = handled
+        interaction["wrapped"] = True
 
     def check() -> None:
-        if events["seen"] and not events["ended"]:
+        if not interaction["wrapped"]:
+            return
+        if interaction["status"] is None:  # also an empty stream (the review)
             unfinished.append("the interaction's stream ended without saying how it ended")
+        elif interaction["status"] not in _FINISHED_INTERACTION:
+            unfinished.append(f"the interaction ended {interaction['status']}")
 
     return check
 

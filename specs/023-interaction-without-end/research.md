@@ -18,14 +18,27 @@ add "the interaction's stream ended without saying how it ended", which makes th
 already reported an error (an `error` event, a timeout), the error is shown instead, as it says why the stream
 stopped.
 
+## Review
+
+The independent review found nothing critical, and no finished interaction made "could not run":
+- **Important, an empty stream was judged** as "said nothing", so a `tool_not_called` test passed. The check gated on
+  events having been seen; a proxy's empty reply gives none. Now it runs whenever the service is the interactions
+  one, and an empty stream could not run.
+- **Minor (Milestone 22), a continued interaction was "could not run".** The SDK continues an interaction over several
+  hops, and each ends; a middle hop ends `requires_continuation`. Only the last end now counts.
+- **Minor, test gaps.** Status updates only, a step that stopped with no end, an empty stream and a continued
+  interaction are now tested.
+
 ## Tests
 
-4 new tests in `tests/test_pipecat_driver.py`, with Pipecat's real `GoogleInteractionsLLMService` fed events through
+New tests in `tests/test_pipecat_driver.py`, with Pipecat's real `GoogleInteractionsLLMService` fed events through
 its own handling:
 - an open call with no end: could not run;
 - words with no end: could not run;
 - an error event: the error;
-- a completed interaction (Milestone 22's test): judged.
+- a completed interaction (Milestone 22's test): judged;
+- from the review: an empty stream, status updates only and a step that stopped with no end could not run; a
+  continued interaction judged by its last end.
 
 Both "no end" tests failed against `main`. Mutations caught: never checked, checked despite an error, the end never
 counted. With this the README lists no unfinished-reply limit on Pipecat.

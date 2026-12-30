@@ -5,5 +5,5 @@
 - [x] T001 Tests (fail first): no end could not run (an open call; words); with the end judged (FR-001, FR-002)
 - [x] T002 `adapters/pipecat/transcript.py`: the end noted; full suite, ruff, mypy
 - [x] T003 README (FR-004); `specs/README.md` row 23; `research.md`
-- [ ] T004 Independent review; fixes test-first
+- [x] T004 Independent review; fixes test-first
 - [ ] T005 PR, CI, merge, release; notes

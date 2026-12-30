@@ -1126,3 +1126,40 @@ async def test_an_interaction_that_stopped_on_an_error_says_the_error():
     ]
     seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
     assert seen.error is not None and "quota exceeded" in seen.error and "ended without" not in seen.error
+
+
+@pytest.mark.parametrize("kind", ["empty", "status only", "step stopped"])
+async def test_an_interaction_stream_with_no_end_could_not_run_however_it_stops(kind):
+    # The review: an empty stream was judged as "said nothing"; status updates and a stopped step are no end either.
+    from types import SimpleNamespace as NS
+
+    events = {
+        "empty": [],
+        "status only": [
+            NS(event_type="interaction.created"),
+            NS(event_type="interaction.status_update", status="in_progress"),
+        ],
+        "step stopped": [
+            NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+            NS(event_type="step.delta", index=0, delta=NS(type="text", text="Booking it")),
+            NS(event_type="step.stop", index=0),
+        ],
+    }[kind]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is not None and "ended without saying" in seen.error
+
+
+async def test_a_continued_interaction_is_judged_by_its_last_end():
+    # The review: the SDK continues an interaction over several hops, each ending; only the last says how it ended.
+    from types import SimpleNamespace as NS
+
+    def words(text):
+        return [
+            NS(event_type="step.start", index=0, step=NS(type="model_output", id="m1")),
+            NS(event_type="step.delta", index=0, delta=NS(type="text", text=text)),
+            NS(event_type="step.stop", index=0),
+        ]
+
+    events = [*words("Booking "), _completed("requires_continuation"), *words("it now."), _completed("completed")]
+    seen = await TranscriptDriver(timeout=5).run(CASE, lambda i, s: agent(_interactions(*events)))
+    assert seen.error is None, seen.error
