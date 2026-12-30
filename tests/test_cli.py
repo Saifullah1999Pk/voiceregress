@@ -903,3 +903,99 @@ def test_check_says_when_nothing_could_be_measured_and_reads_small_and_early_rep
     assert run("show", "call-e") == 0
     out = capsys.readouterr().out
     assert "[began 0.4 s before the caller stopped]" in out and "[replied 0.03 s after the caller stopped]" in out
+
+
+# Milestone 26: barge-in tests.
+class FakeSession:
+    mode = "barge_in"
+    heard = Observation(heard="It's 1,450 rupees.", model="fake-session")
+
+    def blockers(self, case, target):
+        return []
+
+    async def run(self, case, target):
+        return self.heard
+
+
+def barge_project(project, call_data, monkeypatch, session=True):
+    call_data["events"][0].update(spoke_from_ms=0, spoke_to_ms=1000)
+    call_data["events"][4].update(spoke_from_ms=800, spoke_to_ms=1500)
+    (project / "call.json").write_text(json.dumps(call_data), encoding="utf-8")
+    ramp_wav(project / "call.wav")
+    config = project / "voiceregress.yaml"
+    module = next(project.glob("agent_*.py")).stem
+    if session:
+        config.write_text(config.read_text(encoding="utf-8") + f"session: {module}:build\n", encoding="utf-8")
+    drivers = {"transcript": FakeDriver, "audio": FakeAudio, "barge_in": FakeSession}
+    monkeypatch.setattr(cli, "build_driver", lambda config, mode, folders: drivers[mode]())
+    assert run("import", "call.json") == 0
+
+
+BARGE = "voice-tests/call-1-5-over-agent.yaml"
+OVER = ["draft-audio", "call-1", "5", "--said", "It's 1,450 rupees.", "--number", "1450", "--audio", "call.wav"]
+
+
+def test_a_line_said_over_the_agent_becomes_an_approved_barge_in_test(project, call_data, monkeypatch, capsys):
+    barge_project(project, call_data, monkeypatch)
+    capsys.readouterr()
+    assert run(*OVER, "--over-agent") == 0
+    out = capsys.readouterr().out
+    text = (project / BARGE).read_text(encoding="utf-8")
+    assert "mode: barge_in" in text and "agent_speech" in text
+    assert "(0 to 2000 ms of the call)" in out and "fails on the original call" in out
+    assert run("approve", BARGE, "--by", "Saif") == 2
+    assert run("approve", BARGE, "--by", "Saif", "--listened") == 0
+    capsys.readouterr()
+    assert run("run", BARGE) == 0
+    out = capsys.readouterr().out
+    assert "barge_in tests" in out and "call-1-5-over-agent  1/1 passed  [fake-session]" in out
+
+
+def test_a_barge_in_test_without_a_session_cannot_run(project, call_data, monkeypatch, capsys):
+    barge_project(project, call_data, monkeypatch, session=False)
+    assert run(*OVER, "--over-agent") == 0
+    assert run("approve", BARGE, "--by", "Saif", "--listened") == 0
+    capsys.readouterr()
+    assert run("run", BARGE) == 2
+    assert "session:" in capsys.readouterr().out
+
+
+def test_over_agent_needs_speaking_times_and_sets_its_own_clip(project, capsys):
+    ramp_wav(project / "call.wav")
+    assert run("import", "call.json") == 0
+    capsys.readouterr()
+    assert run(*OVER, "--over-agent") == 2
+    assert "speaking times" in capsys.readouterr().err
+    assert run(*OVER, "--over-agent", "--from-ms", "100") == 2
+    assert "--over-agent" in capsys.readouterr().err
+    assert run(*OVER, "--over-agent", "--then") == 2
+    assert "--over-agent" in capsys.readouterr().err
+
+
+def test_barge_in_replay_is_livekit_only_for_now(tmp_path):
+    from voiceregress.cli.config import ConfigError, load_config
+
+    (tmp_path / "voiceregress.yaml").write_text(
+        "version: 1\ndriver: pipecat\ntarget: a:b\nsession: a:c\nrules: []\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="LiveKit"):
+        REAL_DRIVER(load_config(tmp_path / "voiceregress.yaml"), "barge_in", {})
+
+
+def test_over_agent_with_then_is_refused_before_any_rule_runs(project, call_data, monkeypatch, capsys):
+    barge_project(project, call_data, monkeypatch)
+    monkeypatch.setattr(cli, "follow_findings", lambda *a, **k: (_ for _ in ()).throw(AssertionError("rules ran")))
+    capsys.readouterr()
+    assert run(*OVER, "--over-agent", "--then") == 2
+    assert "--over-agent" in capsys.readouterr().err
+
+
+def test_a_barge_in_window_outside_the_audio_says_so(project, call_data, monkeypatch, capsys):
+    barge_project(project, call_data, monkeypatch)  # the audio is 2 s long
+    call_data["events"][4].update(spoke_from_ms=800, spoke_to_ms=9000)
+    (project / "long.json").write_text(json.dumps({**call_data, "call_id": "call-w"}), encoding="utf-8")
+    assert run("import", "long.json") == 0
+    capsys.readouterr()
+    assert run("draft-audio", "call-w", *OVER[2:], "--over-agent") == 2
+    err = capsys.readouterr().err
+    assert "needs the caller's audio for all of it" in err and "--from-ms" not in err

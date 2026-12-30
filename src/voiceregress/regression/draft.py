@@ -13,6 +13,7 @@ from voiceregress.schema.cases import (
     HeardNumberCheck,
     Note,
     Origin,
+    Span,
     Step,
     TestCase,
     ToolCall,
@@ -209,8 +210,57 @@ def clip_bounds(
     return (start if from_ms is None else from_ms), (end if to_ms is None else to_ms)
 
 
-def audio_test_id(call: CallRecord, event_seq: int, then: bool = False) -> str:
-    return f"{call.call_id}-{event_seq}-{'then' if then else 'heard'}"
+def audio_test_id(call: CallRecord, event_seq: int, then: bool = False, over_agent: bool = False) -> str:
+    return f"{call.call_id}-{event_seq}-{'then' if then else 'over-agent' if over_agent else 'heard'}"
+
+
+LEAD_MS, TAIL_MS = 300, 500  # before the first speech, so the session is listening; after the line, to end the turn
+UNTIMED_SPEECH_MS = 60_000  # the agent's first turn has no times: taken as long before the clip
+
+
+def _spoken(event: Event) -> tuple[int, int] | None:
+    """An agent turn's speaking times, when it has them and spoke for some time."""
+    if not isinstance(event, TurnEvent) or event.speaker != "agent":
+        return None
+    if event.spoke_from_ms is None or event.spoke_to_ms is None or event.spoke_to_ms <= event.spoke_from_ms:
+        return None
+    return event.spoke_from_ms, event.spoke_to_ms
+
+
+def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span], int | None]:
+    """Where a barge-in test's clip runs in the call, when the agent spoke in it (ms from the clip's start), and
+    whether the agent had spoken before it: the clip runs from just before the agent's turns that overlap the line, or
+    the line, to just after the line (ADR-12)."""
+    at = _caller_line(call, event_seq)
+    line = call.events[at]
+    assert isinstance(line, TurnEvent)
+    if line.spoke_from_ms is None or line.spoke_to_ms is None:
+        raise DraftError(
+            f"event {event_seq} has no speaking times: a barge-in test needs a LiveKit recording imported by "
+            "voiceregress 0.16 or later"
+        )
+    timed = [(n, times) for n, e in enumerate(call.events) if (times := _spoken(e)) is not None]
+    over = [t for _, t in timed if t[0] < line.spoke_to_ms and t[1] > line.spoke_from_ms]
+    if not over:
+        raise DraftError(f"the agent was not speaking during event {event_seq}: an audio test is enough")
+    start = max(0, min(line.spoke_from_ms, *(t[0] for t in over)) - LEAD_MS)
+    end = line.spoke_to_ms + TAIL_MS
+    inside = [(n, t) for n, t in timed if t[0] < end and t[1] > start]  # also the agent's speech in the lead and tail
+    merged: list[list[int]] = []  # recorded turns that overlap are one span
+    for a, b in sorted((max(0, a - start), min(end, b) - start) for _, (a, b) in inside):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    spans = [Span(from_ms=a, to_ms=b) for a, b in merged]
+    before = None  # how long before the clip the agent first spoke: LiveKit's warm-up clock runs from then
+    first = next((e for e in call.events if isinstance(e, TurnEvent) and e.speaker == "agent"), None)
+    if first is not None and call.events.index(first) < at:
+        if first.spoke_from_ms is None:
+            before = UNTIMED_SPEECH_MS
+        elif first.spoke_from_ms < start:
+            before = start - first.spoke_from_ms
+    return start, end, spans, before
 
 
 def draft_audio(
@@ -222,6 +272,7 @@ def draft_audio(
     number: int | None,
     clip: AudioClip,
     then: list[Finding] | None = None,
+    over_agent: bool = False,
 ) -> TestCase:
     """An audio test from a caller line: ``said`` is what the person heard in the clip, by ear. With ``then``, the
     findings of the rules on the call with that line as said (``as_said``), an audio_then_agent test: what was heard
@@ -271,6 +322,21 @@ def draft_audio(
             caller_lines=[said.strip()],
             expect=[*expect, *checks.values()],
             clip=clip,
+        )
+    if over_agent:
+        _, _, spans, before = barge_in_window(call, event_seq)
+        return TestCase(
+            schema_version=1,
+            test_id=audio_test_id(call, event_seq, over_agent=True),
+            mode="barge_in",
+            origin=Origin(call_id=call.call_id, rule="heard", event_seq=event_seq),
+            started_at=call.started_at,
+            agent_inputs=call.agent_inputs,
+            caller_lines=[said.strip()],
+            expect=expect,
+            clip=clip,
+            agent_speech=spans,
+            agent_first_spoke_before_ms=before,
         )
     return TestCase(
         schema_version=1,

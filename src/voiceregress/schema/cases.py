@@ -104,8 +104,23 @@ Expectation = Annotated[
 ]
 HEARING = ("heard", "heard_number")  # the checks of audio tests; the others judge what the agent did
 # audio_then_agent: the clip goes through the recogniser, what it heard to the agent, and both are judged (ADR-11).
-Mode = Literal["transcript", "audio", "audio_then_agent"]
-CLIP_MODES = ("audio", "audio_then_agent")  # tests that play a clip of the caller
+# barge_in: the clip into the agent's own session while the agent speaks at its recorded times (ADR-12).
+Mode = Literal["transcript", "audio", "audio_then_agent", "barge_in"]
+CLIP_MODES = ("audio", "audio_then_agent", "barge_in")  # tests that play a clip of the caller
+HEARING_MODES = ("audio", "barge_in")  # tests that judge only what was heard
+
+
+class Span(Model):
+    """A stretch of a clip, in ms from its start."""
+
+    from_ms: int = Field(ge=0)
+    to_ms: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _in_order(self) -> Span:
+        if self.to_ms <= self.from_ms:
+            raise ValueError("a span's from_ms must be before its to_ms")
+        return self
 
 
 class AudioClip(Model):
@@ -164,6 +179,16 @@ class TestCase(Model):
     clip: AudioClip | None = Field(
         default=None, description="Required in a test that plays a clip, refused in a transcript test"
     )
+    agent_speech: list[Span] | None = Field(
+        default=None,
+        description="A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
+    )
+    agent_first_spoke_before_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description="A barge_in test's: how long before the clip's start the agent first spoke in the call. "
+        "LiveKit's echo-cancellation warm-up (the caller's audio dropped while the agent speaks) runs from then",
+    )
     already_done: list[Step] | None = Field(
         default=None,
         description="What the agent had already done after the caller's lines, in the same reply, ending with a "
@@ -178,15 +203,25 @@ class TestCase(Model):
             raise ValueError(f"an {self.mode} test needs a clip")
         if not clip and self.clip is not None:
             raise ValueError("a transcript test takes no clip")
+        article = "an" if self.mode[0] in "aeiou" else "a"
+        if self.mode in ("audio_then_agent", "barge_in") and len(self.caller_lines) != 1:
+            raise ValueError(f"{article} {self.mode} test holds one caller line: the one in its clip")
+        if self.mode == "barge_in":
+            if not self.agent_speech:
+                raise ValueError("a barge_in test needs agent_speech: when the agent spoke during the clip")
+            for before, after in zip(self.agent_speech, self.agent_speech[1:], strict=False):
+                if after.from_ms < before.to_ms:
+                    raise ValueError("agent_speech: the spans overlap or are out of order")
+        else:
+            for name in ("agent_speech", "agent_first_spoke_before_ms"):
+                if getattr(self, name) is not None:
+                    raise ValueError(f"only a barge_in test takes {name}")
         if self.mode == "audio_then_agent":
-            if len(self.caller_lines) != 1:
-                raise ValueError("an audio_then_agent test holds one caller line: the one in its clip")
             if all(check.check in HEARING for check in self.expect):
                 raise ValueError("an audio_then_agent test needs a check of what the agent did (else: mode audio)")
         else:
             for check in self.expect:
-                if (check.check in HEARING) != (self.mode == "audio"):
-                    article = "an" if self.mode == "audio" else "a"
+                if (check.check in HEARING) != (self.mode in HEARING_MODES):
                     raise ValueError(f"the check {check.check} does not belong in {article} {self.mode} test")
         if self.already_done is not None:
             if clip:

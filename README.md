@@ -198,6 +198,35 @@ Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on t
 with the call's settings and with today's; local Whisper heard it right 10 of 10
 ([research](specs/004-audio-replay/research.md)).
 
+## Words said over the agent
+
+```console
+voiceregress draft-audio 20261230-060933 2 --said "Hello, Bundu Khan, how can I help you?" --heard "b[ua]ndu" --over-agent
+```
+
+A caller who talks while the agent is still speaking can lose words that the recogniser alone would hear. On LiveKit,
+the session drops the caller's audio during the agent's first seconds of speech in a session (its echo-cancellation
+warm-up, 3 s by default) and during speech that cannot be interrupted. A barge-in test (`--over-agent`) plays the
+caller's audio into your agent's own session at the speed of speech, while the agent speaks (silence of the recorded
+length) when it spoke on the call, and checks what the session heard. The warm-up runs from the agent's first speech in
+the call, so the replay starts its clock as long before the clip as that was, and the session is as the call's was. Name
+the function that builds the session your calls use, with its recogniser, voice detection, turn handling and warm-up
+setting:
+
+```yaml
+session: my_agent.replay:build_session   # (agent_inputs, started_at) -> livekit.agents.AgentSession
+```
+
+The replay never calls the session's model or speaks its voice, and uses the session's own settings, not your Agent's
+(turn detection set on the Agent is not replayed). It needs the speaking times of a LiveKit recording imported by 0.16
+or later; the clip runs from just before the agent's turns that overlap the line to just after it. A run ends once the
+caller has stopped and nothing more is heard; words dropped entirely are heard as nothing, a failure, and so is a
+recogniser that never gives a final transcript (an audio test of the same clip tells them apart). Give the session voice
+detection, or `turn_detection="stt"`, so that it knows when the caller speaks. On a scripted call, the caller's first
+words over the agent's opening were lost on the call and in 2 of 2 replays, and kept when the replay was told the
+warm-up was over; a later barge-in was heard in full, on the call and in replay
+([research](specs/026-barge-in/research.md)). LiveKit only for now.
+
 ## Following a mishearing into the agent's decision
 
 An audio test stops at the recogniser. `--then` follows the line into what the agent did next:
@@ -284,8 +313,9 @@ before you publish a test made from it.
 
 ## What it does not do yet
 
-- Replay interruptions or timing. `show` shows them for LiveKit calls; Pipecat records have no times yet. An audio test
-  plays one clip into the recogniser with no agent speaking, so words lost when a caller talks over the agent pass.
+- Timing on Pipecat: its records have no speaking times yet, so `show` gives none and barge-in tests cannot run there.
+- Replay a whole call's timing. A barge-in test replays one caller line into the session while the agent speaks; how
+  long the agent takes to answer is shown, not tested.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay a later step of a reply recorded on Pipecat, except the step after a note of the agent's code. Pipecat keeps a
   reply's parallel tool calls as separate messages and its words after them, so the order of the steps is not known;
