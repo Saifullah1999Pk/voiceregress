@@ -151,7 +151,9 @@ voiceregress show 20261230-060933
 where the agent was cut off and how far into its turn the caller began. `check` adds one line: the replies measured, the
 slowest, and the turns cut off. Recordings made with the LiveKit recorder have the times (from LiveKit's session report;
 with a realtime model the caller's turns have only a start, so its replies are not measured), and so do those made with
-the Pipecat recorder from this release (from Pipecat's speaking frames). Other records are shown without times.
+the Pipecat recorder from 0.18 (from Pipecat's speaking frames: the caller's from its voice detection when the pipeline
+has it, else from its turns, which end a little after the speech; the agent's from its output). Other records are shown
+without times.
 
 On a LiveKit agent, call `voiceregress.adapters.livekit.recorder.warm_up(proc)` in your worker's prewarm or setup
 function (`prewarm_fnc`, or `AgentServer(setup_fnc=...)`), before it loads anything else; pass `warm_up` itself only if

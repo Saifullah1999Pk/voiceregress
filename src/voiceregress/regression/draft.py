@@ -236,8 +236,8 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
     assert isinstance(line, TurnEvent)
     if line.spoke_from_ms is None or line.spoke_to_ms is None:
         raise DraftError(
-            f"event {event_seq} has no speaking times: a barge-in test needs a LiveKit recording imported by "
-            "voiceregress 0.16 or later"
+            f"event {event_seq} has no speaking times: a barge-in test needs a recording imported by voiceregress "
+            "0.16 or later (LiveKit) or 0.18 or later (Pipecat)"
         )
     timed = [(n, times) for n, e in enumerate(call.events) if (times := _spoken(e)) is not None]
     over = [t for _, t in timed if t[0] < line.spoke_to_ms and t[1] > line.spoke_from_ms]
