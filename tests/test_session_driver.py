@@ -228,7 +228,7 @@ async def test_after_the_agent_had_spoken_its_warm_up_is_over_and_the_words_are_
     case = a_test(tmp_path, spans=OVER_TONE)
     warm = session_of(ToneSTT(), aec_warmup_duration=1.0)  # longer than the tone: all of it dropped without
     assert (await SessionDriver({"b": tmp_path}, timeout=3).run(case, warm)).heard == ""
-    before = case.model_copy(update={"agent_spoke_before_ms": 60000})
+    before = case.model_copy(update={"agent_first_spoke_before_ms": 60000})
     seen = await SessionDriver({"b": tmp_path}, timeout=3).run(before, session_of(ToneSTT(), aec_warmup_duration=1.0))
     assert (seen.heard, seen.error) == ("chicken tikka", None)
 
@@ -252,7 +252,7 @@ async def test_speech_that_never_gets_a_final_transcript_is_heard_as_nothing(tmp
 
 async def test_the_session_can_cut_the_agents_silence(tmp_path):
     states = []
-    case = a_test(tmp_path, spans=((0, 950),)).model_copy(update={"agent_spoke_before_ms": 60000})
+    case = a_test(tmp_path, spans=((0, 950),)).model_copy(update={"agent_first_spoke_before_ms": 60000})
     await SessionDriver({"b": tmp_path}, timeout=3).run(case, session_of(ToneSTT(), states, aec_warmup_duration=0.3))
     speaking = [t for t, s in states if s == "speaking"]
     stopped = [t for t, s in states if s == "listening" and speaking and t > speaking[-1]]
@@ -462,7 +462,7 @@ async def test_words_dropped_entirely_under_the_warm_up_are_a_failure_found_soon
 
 
 async def test_words_dropped_under_uninterruptible_speech_are_a_failure(tmp_path):
-    case = a_test(tmp_path, spans=((0, 1500),), tail=1.0).model_copy(update={"agent_spoke_before_ms": 60000})
+    case = a_test(tmp_path, spans=((0, 1500),), tail=1.0).model_copy(update={"agent_first_spoke_before_ms": 60000})
     seen, _ = await timed_run(
         tmp_path, case, aec_warmup_duration=0.3, turn_handling={"interruption": {"enabled": False}}
     )
@@ -470,22 +470,49 @@ async def test_words_dropped_under_uninterruptible_speech_are_a_failure(tmp_path
 
 
 async def test_finals_the_session_never_commits_are_still_heard(tmp_path):
-    case = a_test(tmp_path, spans=((0, 1500),), tail=1.0).model_copy(update={"agent_spoke_before_ms": 60000})
+    case = a_test(tmp_path, spans=((0, 1500),), tail=1.0).model_copy(update={"agent_first_spoke_before_ms": 60000})
     seen, _ = await timed_run(tmp_path, case, aec_warmup_duration=0.3, turn_handling={"interruption": {"min_words": 5}})
     assert (seen.heard, seen.error) == ("chicken tikka", None)
 
 
-async def first_speech(tmp_path, spoke_before_ms, warm):
-    states = []
-    case = a_test(tmp_path, spans=((900, 950),), tail=0.5).model_copy(update={"agent_spoke_before_ms": spoke_before_ms})
-    await SessionDriver({"b": tmp_path}, timeout=5).run(case, session_of(ToneSTT(), states, aec_warmup_duration=warm))
-    speaking = next(t for t, s in states if s == "speaking")
-    return next(t for t, s in states if s == "listening" and t > speaking) - speaking
+async def test_the_warm_up_left_is_what_the_call_had_left(tmp_path):
+    """The warm-up runs from the agent's first speech: 1 s before the clip leaves 1 s of a 2 s one, over the tone."""
+    case = a_test(tmp_path, spans=((0, 900),), tail=0.5)
+    soon = case.model_copy(update={"agent_first_spoke_before_ms": 1000})
+    seen = await SessionDriver({"b": tmp_path}, timeout=5).run(soon, session_of(ToneSTT(), aec_warmup_duration=2.0))
+    assert (seen.heard, seen.error) == ("", None)  # the rest of the warm-up dropped the tone, as on the call
+    later = case.model_copy(update={"agent_first_spoke_before_ms": 2500})
+    seen = await SessionDriver({"b": tmp_path}, timeout=5).run(later, session_of(ToneSTT(), aec_warmup_duration=2.0))
+    assert (seen.heard, seen.error) == ("chicken tikka", None)
 
 
-async def test_the_warm_up_is_used_up_by_as_much_as_the_agent_had_spoken(tmp_path):
-    assert await first_speech(tmp_path, 400, 2.0) < 0.8  # 0.4 s of it, the rest still to come, as on the call
-    assert await first_speech(tmp_path, 5000, 1.0) >= 1.0  # all of it
+def two_tones_test(tmp_path):
+    """Two stretches of speech, 0.2-0.6 s and 1.2-1.6 s, with a pause the voice detection ends a segment at."""
+    case = a_test(tmp_path)
+    tone = (
+        [0] * (RATE // 5)
+        + [3000, -3000] * (RATE // 5)
+        + [0] * (RATE * 3 // 5)
+        + [3000, -3000] * (RATE // 5)
+        + [0] * (RATE // 2)
+    )
+    with wave.open(str(tmp_path / "clips/b.wav"), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(RATE)
+        out.writeframes(array("h", tone).tobytes())
+    digest = hashlib.sha256((tmp_path / "clips/b.wav").read_bytes()).hexdigest()
+    return case.model_copy(
+        update={
+            "clip": case.clip.model_copy(update={"sha256": digest}),
+            "agent_speech": [case.agent_speech[0].model_copy(update={"from_ms": 2000, "to_ms": 2100})],
+        }
+    )
+
+
+async def test_each_stretch_of_speech_is_waited_for_its_own_late_final(tmp_path):
+    seen, _ = await timed_run(
+        tmp_path, two_tones_test(tmp_path), recogniser=LateSTT(delay=2.0), aec_warmup_duration=None
+    )
+    assert (seen.heard, seen.error) == ("late words late words", None)
 
 
 async def test_a_warm_up_cut_short_could_not_run(tmp_path):
@@ -501,7 +528,7 @@ async def test_a_warm_up_cut_short_could_not_run(tmp_path):
         session.on("agent_state_changed", interrupt)
         return session
 
-    case = a_test(tmp_path).model_copy(update={"agent_spoke_before_ms": 60000})
+    case = a_test(tmp_path).model_copy(update={"agent_first_spoke_before_ms": 60000})
     seen = await SessionDriver({"b": tmp_path}, timeout=3).run(case, build)
     assert seen.error is not None and "warm-up" in seen.error
 

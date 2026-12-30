@@ -215,7 +215,7 @@ def audio_test_id(call: CallRecord, event_seq: int, then: bool = False, over_age
 
 
 LEAD_MS, TAIL_MS = 300, 500  # before the first speech, so the session is listening; after the line, to end the turn
-UNTIMED_SPEECH_MS = 60_000  # an earlier agent turn with no times: taken as long enough to end any warm-up
+UNTIMED_SPEECH_MS = 60_000  # the agent's first turn has no times: taken as long before the clip
 
 
 def _spoken(event: Event) -> tuple[int, int] | None:
@@ -227,7 +227,7 @@ def _spoken(event: Event) -> tuple[int, int] | None:
     return event.spoke_from_ms, event.spoke_to_ms
 
 
-def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span], int]:
+def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Span], int | None]:
     """Where a barge-in test's clip runs in the call, when the agent spoke in it (ms from the clip's start), and
     whether the agent had spoken before it: the clip runs from just before the agent's turns that overlap the line, or
     the line, to just after the line (ADR-12)."""
@@ -253,14 +253,13 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
         else:
             merged.append([a, b])
     spans = [Span(from_ms=a, to_ms=b) for a, b in merged]
-    shown = {n for n, _ in inside}
-    before = 0  # how long the agent had spoken before the clip: as much of the warm-up was used up
-    for n, e in enumerate(call.events[:at]):
-        if isinstance(e, TurnEvent) and e.speaker == "agent" and n not in shown:
-            if e.spoke_from_ms is None or e.spoke_to_ms is None:
-                before += UNTIMED_SPEECH_MS
-            else:
-                before += max(0, min(e.spoke_to_ms, start) - e.spoke_from_ms)
+    before = None  # how long before the clip the agent first spoke: LiveKit's warm-up clock runs from then
+    first = next((e for e in call.events if isinstance(e, TurnEvent) and e.speaker == "agent"), None)
+    if first is not None and call.events.index(first) < at:
+        if first.spoke_from_ms is None:
+            before = UNTIMED_SPEECH_MS
+        elif first.spoke_from_ms < start:
+            before = start - first.spoke_from_ms
     return start, end, spans, before
 
 
@@ -337,7 +336,7 @@ def draft_audio(
             expect=expect,
             clip=clip,
             agent_speech=spans,
-            agent_spoke_before_ms=before or None,
+            agent_first_spoke_before_ms=before,
         )
     return TestCase(
         schema_version=1,

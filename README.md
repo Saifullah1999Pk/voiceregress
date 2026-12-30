@@ -208,9 +208,10 @@ A caller who talks while the agent is still speaking can lose words that the rec
 the session drops the caller's audio during the agent's first seconds of speech in a session (its echo-cancellation
 warm-up, 3 s by default) and during speech that cannot be interrupted. A barge-in test (`--over-agent`) plays the
 caller's audio into your agent's own session at the speed of speech, while the agent speaks (silence of the recorded
-length) when it spoke on the call, and checks what the session heard. The agent's speech earlier in the call is replayed
-first, up to the length of the warm-up, so the session is as the call's was. Name the function that builds the session
-your calls use, with its recogniser, voice detection, turn handling and warm-up setting:
+length) when it spoke on the call, and checks what the session heard. The warm-up runs from the agent's first speech in
+the call, so the replay starts its clock as long before the clip as that was, and the session is as the call's was. Name
+the function that builds the session your calls use, with its recogniser, voice detection, turn handling and warm-up
+setting:
 
 ```yaml
 session: my_agent.replay:build_session   # (agent_inputs, started_at) -> livekit.agents.AgentSession
@@ -220,9 +221,10 @@ The replay never calls the session's model or speaks its voice, and uses the ses
 (turn detection set on the Agent is not replayed). It needs the speaking times of a LiveKit recording imported by 0.16
 or later; the clip runs from just before the agent's turns that overlap the line to just after it. A run ends once the
 caller has stopped and nothing more is heard; words dropped entirely are heard as nothing, a failure, and so is a
-recogniser that never gives a final transcript (an audio test of the same clip tells them apart). On a scripted call,
-the caller's first words over the agent's opening were lost on the call and in 2 of 2 replays, and kept when the replay
-was told the warm-up was over; a later barge-in was heard in full, on the call and in replay
+recogniser that never gives a final transcript (an audio test of the same clip tells them apart). Give the session voice
+detection, or `turn_detection="stt"`, so that it knows when the caller speaks. On a scripted call, the caller's first
+words over the agent's opening were lost on the call and in 2 of 2 replays, and kept when the replay was told the
+warm-up was over; a later barge-in was heard in full, on the call and in replay
 ([research](specs/026-barge-in/research.md)). LiveKit only for now.
 
 ## Following a mishearing into the agent's decision

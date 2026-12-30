@@ -29,7 +29,8 @@ SETTLE_SECS = 0.8  # after the clip, for the session's last turn to end
 QUIET_SECS = 0.5  # with nothing heard for this long and the caller silent, nothing more is coming
 FINAL_WAIT_SECS = 3.0  # after the caller stopped with no final transcript since: a slow recogniser's final
 AGENT_RATE = 24000  # the agent's silence; any rate does
-WARM_MARGIN_SECS = 0.3  # more agent speech than the warm-up, so it is surely over
+WARM_MARGIN_SECS = 0.3  # past the warm-up's end, so it is surely over
+FIRST_WORDS_SECS = 0.1  # the agent's first speech, to start LiveKit's warm-up clock
 
 
 class _Listener(Agent):
@@ -186,15 +187,15 @@ class SessionDriver:
         finals: list[str] = []
         pending: list[str] = []  # words heard but not yet final
         errors: list[str] = []
-        # the caller is speaking; no final since its speech began; when it stopped with no final since; when anything
-        # was last heard of it
-        state: dict[str, Any] = {"speaking": False, "unheard": False, "stopped": None, "last": time.monotonic()}
+        # the caller is speaking; its stretches of speech that ended, and the finals heard; when it last stopped; when
+        # anything was last heard of it
+        state: dict[str, Any] = {"speaking": False, "ended": 0, "finals": 0, "stopped": None, "last": time.monotonic()}
 
         def transcribed(ev: Any) -> None:
             state["last"] = time.monotonic()
             if ev.is_final:
                 pending.clear()
-                state["unheard"], state["stopped"] = False, None
+                state["finals"] += 1
                 if ev.transcript.strip():
                     finals.append(ev.transcript.strip())
             elif ev.transcript.strip():
@@ -208,9 +209,8 @@ class SessionDriver:
         def caller(ev: Any) -> None:
             state["last"] = time.monotonic()
             was, state["speaking"] = state["speaking"], ev.new_state == "speaking"
-            if state["speaking"] and not was:
-                state["unheard"] = True
-            elif was and not state["speaking"] and state["unheard"]:  # a final may still be on its way
+            if was and not state["speaking"]:
+                state["ended"] += 1
                 state["stopped"] = time.monotonic()
 
         session.on("user_input_transcribed", transcribed)
@@ -222,16 +222,28 @@ class SessionDriver:
         await session.start(_Listener())
         await clip.reading.wait()
         warm = getattr(session.options, "aec_warmup_duration", None)
-        spoke = (case.agent_spoke_before_ms or 0) / 1000
-        if spoke and warm:  # the agent's speech earlier in the call had used up as much of the warm-up
-            seconds = min(spoke, warm) + (WARM_MARGIN_SECS if spoke >= warm else 0.0)
-            handle = session.say("(earlier in the call)", audio=_silence(seconds), add_to_chat_ctx=False)
+        before = case.agent_first_spoke_before_ms
+        if before is not None and warm:
+            # LiveKit's warm-up clock started at the agent's first speech, this long before the clip: start it the
+            # same way (a moment of the agent speaking), and begin the clip as long after (or once it is over)
+            began = asyncio.Event()
+
+            def speaking(ev: Any) -> None:
+                if ev.new_state == "speaking":
+                    began.set()
+
+            session.on("agent_state_changed", speaking)
+            handle = session.say("(earlier in the call)", audio=_silence(FIRST_WORDS_SECS), add_to_chat_ctx=False)
+            await asyncio.wait_for(began.wait(), self._timeout)
+            started = time.monotonic()
             await handle.wait_for_playout()
             if handle.interrupted:
                 return Observation(
-                    error="the session: the agent's earlier speech (for the echo-cancellation warm-up) was cut short",
+                    error="the session: the agent's first speech (for the echo-cancellation warm-up) was cut short",
                     model=_model(session),
                 )
+            wait = min(before / 1000, warm + WARM_MARGIN_SECS)
+            await asyncio.sleep(max(0.0, started + wait - time.monotonic()))
         clip.begin()
 
         async def speak(begin: float, seconds: float) -> None:
@@ -250,7 +262,8 @@ class SessionDriver:
                 if errors:
                     return Observation(error=errors[0], model=_model(session))
                 now = time.monotonic()
-                waiting = state["stopped"] is not None and now - state["stopped"] < FINAL_WAIT_SECS
+                unheard = state["finals"] < state["ended"]  # a stretch of speech with no final yet: one may be coming
+                waiting = unheard and state["stopped"] is not None and now - state["stopped"] < FINAL_WAIT_SECS
                 quiet = now - state["last"] >= QUIET_SECS
                 if now >= settled and quiet and not pending and not state["speaking"] and not waiting:
                     return Observation(heard=" ".join(finals), model=_model(session))  # nothing more is coming

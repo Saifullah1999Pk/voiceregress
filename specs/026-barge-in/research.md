@@ -48,7 +48,7 @@ Not measured: Pipecat (the mode could not run there), a session with a turn-dete
 
 1 critical, 5 important, 13 minor; fixed test-first:
 - **Critical: every replay started a fresh session, so the warm-up dropped the caller's words over any agent turn**,
-  while on the call it covers only the first. A test now records `agent_spoke_before_ms` (drafted from the record), and
+  while on the call it covers only the first. A test now records `agent_first_spoke_before_ms` (drafted from the record), and
   the replay then has the agent speak silence for the warm-up first. Live on order-agent's session, 2 runs each:
 
 | Test | Replayed as | Heard | Result |
@@ -83,8 +83,7 @@ a longer clip: the caller's committed turn cuts the agent, which hid how long it
   late is waited for 3 s after the caller stopped), and judges what was heard; only interim words never made final
   could not run. A recogniser that sends no final at all is then heard as nothing (a failure): a session cannot tell
   it from words dropped, and an audio test of the clip can.
-- `agent_spoke_before_ms` (how long) replaces the yes/no: the warm-up counts the agent's speech, so an earlier turn
-  shorter than it leaves the rest; an earlier turn with no times counts as long enough to end it.
+- A yes/no on the agent having spoken before became a time (see the next review: a clock, not speech counted).
 - An interrupted warm-up replay could not run; recorded agent turns that overlap become one span; the listener takes
   no MCP servers; tests pin a partial warm-up, errors from another source, and the cases above (a fake voice
   detection, as with Silero).
@@ -96,5 +95,19 @@ Measured again live after these fixes, the tests drafted anew (`--heard "b[ua]nd
 | --- | --- | --- | --- |
 | line 2, over the agent's opening | drafted (no earlier speech) | "Con, how can I help you?..." | fails, as on the call |
 | line 2 | told the warm-up was over | "Hello, Bandukhan." / "Hello, Bandu Khan." | passes |
-| line 4, over the agent's third turn | drafted (2869 ms of earlier speech, almost all of the 3 s) | "Okay. What is the delivery address..." | passes, as on the call |
+| line 4, over the agent's third turn | drafted (the agent first spoke 9.3 s before) | "Okay. What is the delivery address..." | passes, as on the call |
 | line 4 | a fresh warm-up | "The delivery address and your phone number." | fails ("okay" lost) |
+
+## Third review of the fixes
+
+0 critical, 1 important, 3 minor; fixed test-first:
+- **Important: the warm-up is a clock, not speech counted.** LiveKit starts a one-shot timer at the agent's first
+  speech and nothing pauses it (1.9.1 and 1.9.6); counting speech left a short greeting long ago with warm-up the
+  call no longer had. A test now records how long before the clip the agent first spoke
+  (`agent_first_spoke_before_ms`); the replay has the agent speak a moment to start the clock, and begins the clip as
+  long after (or once the warm-up is over). A test pins it: 1 s before leaves 1 s of a 2 s warm-up, which drops the
+  caller's tone; 2.5 s before leaves none.
+- A final for one stretch of the caller's speech no longer ends the wait for another's: the run counts stretches that
+  ended against finals heard.
+- A session with neither voice detection nor `turn_detection="stt"` cannot tell when the caller speaks: the README
+  says to give it one.
