@@ -26,7 +26,7 @@ import phonenumbers
 from pydantic import AfterValidator, ConfigDict, Field
 
 from voiceregress.schema.base import Model, Pattern, parse
-from voiceregress.schema.calls import CallRecord
+from voiceregress.schema.calls import CallRecord, ToolCallEvent
 
 _WORDS = {"zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5"}
 _WORDS |= {"six": "6", "seven": "7", "eight": "8", "nine": "9"}
@@ -327,6 +327,48 @@ class Redaction(Model):
     # The project's country: phone numbers are cut where its numbering plan says they end (Milestone 9).
     region: Annotated[str, AfterValidator(_region)] | None = None
     patterns: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[Pattern]] = {}
+    # The tool arguments that hold personal data, by kind: their values are replaced wherever they are (Milestone 30).
+    # Unset: the usual names; {} turns it off.
+    arguments: dict[Annotated[str, Field(pattern=r"^[a-z][a-z_-]*$"), AfterValidator(_kind)], list[str]] | None = None
+
+
+# Argument names that hold a person's data in most agents. Not a bare "name": a tool may name a thing with it.
+ARGUMENTS = {
+    "name": ["customer_name", "caller_name", "full_name", "first_name", "last_name", "contact_name"],
+    "address": ["address", "street_address", "home_address"],
+    "email": ["email", "email_address"],
+}
+_A_LABEL = re.compile(r"\[[a-z][a-z_-]*-[A-Z]+\]")
+_NAME_WORD = re.compile(r"[^\W\d_]{2,}")
+
+
+def _always(key: str) -> Callable[[str], str]:
+    """The key of every writing of a value the agent gave its tools: one label for all of them."""
+    return lambda _: key
+
+
+def _captured(call: CallRecord, arguments: dict[str, list[str]]) -> list[tuple[str, str]]:
+    """Each kind and value the agent passed to a tool under one of the named arguments, at any depth."""
+    names = {name.casefold(): kind for kind, listed in arguments.items() for name in listed}
+    found: list[tuple[str, str]] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                kind = names.get(str(key).casefold())
+                if kind is not None and isinstance(inner, str):
+                    text = " ".join(inner.split())
+                    if len(text) >= 2 and not _A_LABEL.fullmatch(text) and (kind, text) not in found:
+                        found.append((kind, text))
+                walk(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner)
+
+    for event in call.events:
+        if isinstance(event, ToolCallEvent):
+            walk(event.arguments)
+    return found
 
 
 def has_phone(text: str, region: str | None = None) -> bool:
@@ -373,6 +415,7 @@ class _Labels:
         self._phones = settings.phones
         self._region = settings.region
         self._patterns = [(k, re.compile(p, re.IGNORECASE)) for k, ps in settings.patterns.items() for p in ps]
+        self._captured: list[tuple[str, str, re.Pattern[str]]] = []  # kind, the value's key, where it stands
         self._known: dict[str, dict[str, str]] = {}
         self._made: Counter[str] = Counter()
         self.count: Counter[str] = Counter()
@@ -393,12 +436,27 @@ class _Labels:
     def _replacer(self, kind: str, key: Callable[[str], str]) -> Callable[[re.Match[str]], str]:
         return lambda match: self._label(kind, key(match[0]))
 
-    def clean(self, value: Any) -> Any:
+    def capture(self, captured: list[tuple[str, str]]) -> None:
+        """Values the agent gave its tools: each replaced as whole words, the longest first; a name's words too, each
+        with the name's label (the first name's, for a word two names share)."""
+        wholes, words = [], []
+        for kind, value in captured:
+            key = value.casefold()
+            wholes.append((len(value), kind, key, r"\s+".join(map(re.escape, value.split()))))
+            if kind == "name":
+                words += [(len(w), kind, key, re.escape(w)) for w in _NAME_WORD.findall(value)]
+        for _, kind, key, pattern in sorted(wholes, key=lambda w: -w[0]) + sorted(words, key=lambda w: -w[0]):
+            self._captured.append((kind, key, re.compile(rf"(?<!\w){pattern}(?!\w)", re.IGNORECASE)))
+
+    def clean(self, value: Any, *, key: bool = False) -> Any:
         if isinstance(value, dict):
-            return {self.clean(k): self.clean(v) for k, v in value.items()}
+            return {self.clean(k, key=True): self.clean(v) for k, v in value.items()}
         if isinstance(value, list):
             return [self.clean(v) for v in value]
         if isinstance(value, str):
+            if not key:  # an argument's name is the tool's, not the caller's
+                for kind, said, pattern in self._captured:
+                    value = pattern.sub(self._replacer(kind, _always(said)), value)
             for kind, pattern in self._patterns:
                 value = pattern.sub(self._replacer(kind, lambda t: " ".join(t.casefold().split())), value)
             return self._phones_out(value) if self._phones else value
@@ -591,7 +649,9 @@ def _merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 def redact(call: CallRecord, settings: Redaction | None = None) -> tuple[CallRecord, dict[str, int]]:
     """The call without them, and how often each kind was replaced. The audio is not touched."""
-    labels = _Labels(settings or Redaction())
+    settings = settings or Redaction()
+    labels = _Labels(settings)
+    labels.capture(_captured(call, ARGUMENTS if settings.arguments is None else settings.arguments))
     data = call.model_dump(mode="json", exclude_unset=True)
     for key, value in data.items():
         if key == "events":

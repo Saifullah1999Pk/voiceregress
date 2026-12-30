@@ -1,0 +1,52 @@
+# Feature Specification: Names and addresses the agent captured
+
+**Feature Branch**: `030-names-from-arguments`
+**Created**: 2026-12-31
+**Status**: Draft (Milestone 30)
+**Input**: The README's "not yet" list: "Find names, or addresses you gave no pattern for." Import replaces phone numbers
+and what the project's own patterns match; a caller's name or address stays in the stored call, the drafted tests and
+anything published from them. A pattern cannot list every name. But an agent that takes a booking or an order passes
+the caller's name, address or email to a tool (`book(customer_name="Sara Malik", ...)`): the call itself says which
+words are personal, and where.
+
+## User Scenarios & Testing
+
+### User Story 1 - The names a tool was given are gone from the call (Priority: P1)
+
+A developer imports a call in which the caller gave their name and address and the agent booked with them. The stored
+call holds `[name-A]` and `[address-A]` wherever those were: in the caller's and the agent's lines, the tool's
+arguments and its result. The caller's first name said alone ("Thanks, Sara") is `[name-A]` too.
+
+1. **Given** a tool call with `customer_name: "Sara Malik"`, **When** the call is imported, **Then** "Sara Malik",
+   "sara malik", "Sara" and "Malik" are `[name-A]` in every text of the call, and the argument is `[name-A]`.
+2. **Given** `arguments: {}`, **Then** nothing is replaced this way.
+3. **Given** a project's own argument names (`patient: [patient_full_name]`), **Then** those are replaced with
+   `[patient-A]`.
+
+## Requirements
+
+- **FR-001**: `redact.arguments` maps a kind of personal data to the tool-argument names that hold it. Unset, it is
+  `name: [customer_name, caller_name, full_name, first_name, last_name, contact_name]` (not a bare `name`, which a
+  tool may use for a thing), `address: [address, street_address, home_address]`, `email: [email, email_address]`;
+  `{}` turns it off. Kinds follow the rules of `patterns` kinds.
+- **FR-002**: Import first collects, from every tool call's arguments at any depth, each string value of a named
+  argument (trimmed, at least 2 characters). Each value is then replaced wherever it stands as whole words in any text
+  the call's redaction reads (case and spacing ignored), with one label per value, the same label for every writing.
+  For kind `name`, each word of the value (at least 2 letters) is replaced too, with the value's label. Longer values
+  are replaced before shorter ones. This runs before the patterns and phone numbers.
+- **FR-003**: `import` counts these replacements with the others; a call with none is unchanged.
+- **FR-004**: README "Personal data" and the "not yet" list; configuration description.
+
+## Success Criteria
+
+- **SC-001**: A call where the caller spells out a name and an address and the agent books with them imports with no
+  trace of either in its text.
+- **SC-002**: Tests drafted from it still verify against it: the model sees the label in the caller's line and is
+  judged on the label in the tool call.
+
+## Assumptions and limits
+
+- A name the agent never passed to a tool, or one the recogniser heard differently from what the tool got ("Sarah"
+  for "Sara"), stays. A word of a name that is also a common word ("Will", "May") is replaced wherever it stands:
+  a doubt is replaced, as with phone numbers.
+- A call imported before keeps its text; import it again to redact it.
