@@ -391,7 +391,9 @@ _PLACEHOLDERS = {
     "anonymous", "guest", "customer", "caller", "user", "test", "tbd", "name", "customer name", "full name",
     "first name", "last name", "no name",
 }  # fmt: skip
-_PLACEHOLDER_WORDS = {word for value in _PLACEHOLDERS for word in value.split()}
+# and the words that go with them ("the caller", "my name")
+_FILLER = {"the", "a", "an", "my", "our", "your"}
+_PLACEHOLDER_WORDS = {word for value in _PLACEHOLDERS for word in value.split()} | _FILLER
 # Titles: a value of nothing else names no one.
 _TITLES = {"mr", "mrs", "ms", "miss", "dr", "sir", "madam", "prof", "jr", "sr"}
 # Particles, which are also surnames and first names ("Le", "Van", "Al"): a value of one is replaced, but never alone
@@ -416,13 +418,14 @@ def _words(text: str) -> list[str]:
 
 
 def _no_name(text: str, kind: str) -> bool:
-    """A value that names no one: no letter, a placeholder, or (a name) only titles and particles."""
+    """A value that names no one: no letter, a placeholder, placeholder words (with filler such as "the", which alone
+    can be a name: "An"), or (a name) only titles and placeholder words."""
     words = [w.casefold() for w in _words(text)]
     if not any(ch.isalpha() for ch in text) or " ".join(words) in _PLACEHOLDERS:
         return True
-    if all(w in _PLACEHOLDER_WORDS for w in words):
+    if all(w in _PLACEHOLDER_WORDS for w in words) and not all(w in _FILLER for w in words):
         return True
-    return kind == "name" and all(w in _TITLES or w in _PLACEHOLDER_WORDS for w in words)
+    return kind == "name" and all(w in _TITLES or (w in _PLACEHOLDER_WORDS and w not in _FILLER) for w in words)
 
 
 def _not_cutting_labels(text: str, pattern: re.Pattern[str], replace: Callable[[re.Match[str]], str]) -> str:
@@ -547,21 +550,25 @@ class _Labels:
         for kind, value in captured:
             key = value.casefold()
             cleaned = self._others_out(value)
-            forms = [value, *(unicodedata.normalize(f, value) for f in ("NFC", "NFD"))]
-            if cleaned != value and any(any(ch.isalpha() for ch in w) for w in _words(_A_LABEL.sub(" ", cleaned))):
-                forms.append(cleaned)  # a value a pattern took wholly keeps that pattern's label
-            for form in dict.fromkeys(forms):
+            forms = [(form, False) for form in (value, *(unicodedata.normalize(f, value) for f in ("NFC", "NFD")))]
+            around = [w for w in _words(_A_LABEL.sub(" ", cleaned)) if any(ch.isalpha() for ch in w)]
+            if cleaned != value and around:  # a value a pattern took wholly keeps that pattern's label
+                forms.append((cleaned, False))
+                if len(around) >= 2:
+                    # its labels standing for any label of their kind, as the call may say a number otherwise; only
+                    # with words enough around them that it is still this value, not another of the same kind
+                    forms.append((cleaned, True))
+            for form, any_label in dict.fromkeys(forms):
                 pieces = re.split(f"({_A_LABEL.pattern})", form)
-                # a label in the value stands for any label of its kind: the call may say the number otherwise
                 parts = [
-                    rf"\[{re.escape(p[1:].rsplit('-', 1)[0])}-[A-Z]+\]"
+                    (rf"\[{re.escape(p[1:].rsplit('-', 1)[0])}-[A-Z]+\]" if any_label else re.escape(p))
                     if _A_LABEL.fullmatch(p)
                     else f"{_BETWEEN}+".join(map(re.escape, _words(p)))
                     for p in pieces
                 ]
                 body = f"{_BETWEEN}*".join(part for part in parts if part)
                 if body:
-                    wholes.append((len(form), kind, key, body))
+                    wholes.append((len(form) - any_label, kind, key, body))  # the exact form first
             if kind == "name":
                 alone = [
                     w
@@ -571,6 +578,10 @@ class _Labels:
                     and w.casefold() not in _PLACEHOLDER_WORDS
                 ]
                 words += [(len(w), kind, key, re.escape(w)) for w in alone]
+                titles = "|".join(sorted(_TITLES))
+                # a surname that is a particle ("Thi Le") is said after a title ("Ms Le"); one inside a name is not
+                particles = [w for w in _words(value)[-1:] if w.casefold() in _NAME_PARTICLES]
+                words += [(len(w) + 3, kind, key, rf"(?:{titles})\.?{_BETWEEN}+{re.escape(w)}") for w in particles]
         self.count = counted
         for _, kind, key, pattern in sorted(wholes, key=lambda w: -w[0]) + sorted(words, key=lambda w: -w[0]):
             self._captured.append((kind, key, re.compile(rf"(?<!{_IN_WORD}){pattern}(?!{_IN_WORD})", re.IGNORECASE)))

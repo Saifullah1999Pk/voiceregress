@@ -31,7 +31,8 @@ arguments and its result. The caller's first name said alone ("Thanks, Sara") is
   tool may use for a thing), `address: [address, street_address, home_address]`, `email: [email, email_address]`.
   Kinds follow the rules of `patterns` kinds; `phone`, or one argument under two kinds, is refused.
 - **FR-002** (as amended by the reviews): Import first collects, from every tool call's arguments at any depth, each
-  string value of a named argument (trimmed, at least 2 characters, with a letter, not a placeholder, and for a name not only titles). Each value is
+  string value of a named argument (trimmed, at least 2 characters, with a letter, not a placeholder,
+  and for a name not only titles). Each value is
   then replaced wherever it stands as whole words in any text the call's redaction reads (case ignored, and whatever
   stands between its words), as written and as the patterns and phone numbers leave it, with one label per value. For
   kind `name`, each word of the value (at least 2 letters, not a title, particle or placeholder word) is replaced too,
@@ -77,3 +78,9 @@ value's cleaned form stands for any label of its kind (the call may say a number
 next to another), and a value a pattern took wholly keeps that pattern's label; composed and decomposed accents both
 match. Accepted and in the README: a pattern that takes part of a value by the words around it can leave the rest of
 an address in the text; label letters follow the order of the captured values.
+
+Fourth check: 0 critical, 2 important, 4 minor; no leak. Fixed: a value's labels stand for any label of their kind
+only with two words around them (a value such as "Tel 0300 1234567" took another number's label), the exact cleaned
+form still applies; values of filler and placeholder words ("the caller") are left; a surname that is a particle is
+replaced after a title ("Ms Le"). Documented: values with a number in them can share a label with another of the same
+kind; a one-word particle name is replaced wherever it stands; label letters follow the captured values' order.

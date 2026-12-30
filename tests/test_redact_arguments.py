@@ -365,6 +365,7 @@ def test_a_phone_the_call_labels_otherwise_than_the_value_still_takes_the_value(
     value = said.rsplit(" 2 pizzas", 1)[0] if "pizzas" in said else "Flat 3, Gulberg, 0300 1234567"
     call, _, text = imported({3: {"arguments": {"address": value}}, 2: {"text": said}}, **options)
     assert "Islamabad" not in text and "Gulberg" not in text, call.events[1].text
+    assert call.events[1].text.startswith("[address-A]"), call.events[1].text
 
 
 def test_a_value_a_pattern_took_whole_keeps_the_patterns_label():
@@ -382,3 +383,37 @@ def test_an_accent_written_as_its_own_mark_still_matches():
         {3: {"arguments": {"customer_name": "José"}}, 2: {"text": unicodedata.normalize("NFD", "José here")}}
     )
     assert call.events[1].text == "[name-A] here"
+
+
+# Fourth check of Milestone 30.
+def test_a_value_of_one_word_and_a_number_does_not_take_another_number():
+    call, _, _ = imported(
+        {
+            3: {"arguments": {"address": "Tel 0300 1234567"}},
+            2: {"text": "Tel 0300 1234567. My friend: tel 0301 7654321"},
+        },
+        region="PK",
+    )
+    first, second = call.events[1].text.split(". My friend: ")
+    assert first == "[address-A]" and re.fullmatch(r"tel \[phone-[A-Z]\]", second), call.events[1].text
+
+
+@pytest.mark.parametrize("value", ["the caller", "The Customer", "my name"])
+def test_a_value_of_filler_and_placeholder_words_is_left(value):
+    call, _, _ = imported(
+        {3: {"arguments": {"contact_name": value}}, 2: {"text": "Is the caller there? The customer, my name."}}
+    )
+    assert call.events[1].text == "Is the caller there? The customer, my name."
+
+
+def test_a_particle_of_a_name_after_a_title_is_replaced():
+    call, _, _ = imported(
+        {3: {"arguments": {"customer_name": "Thi Le"}}, 2: {"text": "Ms Le here, Mr. Le too; le monde."}}
+    )
+    assert call.events[1].text == "[name-A] here, [name-A] too; le monde."
+
+
+@pytest.mark.parametrize("value", ["An", "Mr An", "My"])
+def test_a_name_that_is_also_a_filler_word_is_replaced(value):
+    call, _, _ = imported({3: {"arguments": {"first_name": value}}, 2: {"text": f"This is {value}."}})
+    assert call.events[1].text == "This is [name-A].", call.events[1].text

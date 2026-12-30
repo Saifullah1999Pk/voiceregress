@@ -344,7 +344,11 @@ without its accents ("Jose" for "José"), or a name only a tool's result or the 
 name that is also a common word ("Will", "May") is replaced wherever it stands, and so is anything a person's argument
 was given that is not a person. A pattern of yours that takes part of a value by the words around it ("(?<=my name is
 )sara") can leave a person two labels, or the rest of an address in the text. A value of only titles ("Dr") is left; one
-of a particle that is also a name ("Le", "Van") is replaced, but such a word of a longer name is never replaced alone.
+of a particle that is also a name ("Le", "Van") is replaced wherever it stands ("the [name-A] will be there"), but such
+a word of a longer name is replaced alone only after a title ("Ms Le"). A value with a phone number in it (an address
+ending in one) takes any phone label where its other words are, so two emails at one domain with a number before the @,
+or two addresses that differ only in their number, can share a label. Label letters follow the order of the values the
+agent gave its tools, then of the call.
 Nor is a phone number a tool was given as a plain number (`3001234567`): changing its type would change what a test
 compares. Without a `region`, two phone numbers right next to each other can leave the end of the second in the text
 ("0300 1234567 0301 7654321" gives "[phone-A] 7654321"), and some writings are not seen at all ("415 555 0132"). With
