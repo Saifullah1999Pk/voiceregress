@@ -214,7 +214,12 @@ async def a_recorded_call(tmp_path):
         LLMContext(messages=[{"role": "system", "content": "Book cleanings."}]),
         user_params=LLMUserAggregatorParams(user_turn_strategies=turns),
     )
-    task = PipelineTask(Pipeline([pair.user(), Model(), pair.assistant()]), params=PipelineParams(), observers=[rec])
+    # processors between the model and each aggregator, as a TTS and an output transport are on a call: a context's
+    # first step does not go straight to the model
+    from pipecat.processors.filters.identity_filter import IdentityFilter
+
+    steps = [pair.user(), IdentityFilter(), Model(), IdentityFilter(), pair.assistant()]
+    task = PipelineTask(Pipeline(steps), params=PipelineParams(), observers=[rec])
 
     async def caller():
         await asyncio.sleep(0.3)
