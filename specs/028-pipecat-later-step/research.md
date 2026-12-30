@@ -39,3 +39,19 @@ booking's (request 3); on to the end again. The record: the caller at 1; "Let me
 2; the booking and its result at 3; "Booked." at the call's end (4). `argument_said` on the booking drafts with the
 words, both calls and both results as `already_done`, and `verify` fails it on the call; on the parallel note call it
 drafts as the first step and verifies.
+
+## Re-review of the redesign
+
+0 critical, 2 important, 5 minor. The redesign fixed every critical and important finding of the first review.
+- **Important: a model that answers without a new request** (OpenAI Live and Soniox Omnio leave
+  `is_realtime_service` off on purpose; their service gives tool results straight to the API): a call after a result
+  shared the earlier one's number. Now the recorder counts the model's answers too (`LLMFullResponseStartFrame`, which
+  both push): one that begins with no request pending stops the numbering for the rest of the call, and says so. A
+  failover that sends the request again counts the same way: refused, never a wrong step.
+- **Important: words the agent's own code spoke** (a filler said with `TTSSpeakFrame`) took the model's next number,
+  so a finding on them drafted as the model's step and verified but could never fail. Such a message, or one cut short
+  of it, now has no number, and its reply keeps the old rule.
+- Minor: a test pins a context sent straight to the model; the README names the models it does not number. Not
+  changed: history is not checked against the numbers; a context the app queues itself, or a second assistant
+  aggregator sharing the call's context, is not counted (two answers would share a number: the words-only refusal and
+  the result checks catch most).

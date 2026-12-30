@@ -352,3 +352,93 @@ def test_a_note_between_responses_is_in_what_the_model_had_read():
     noted = parse(CallRecord, data)
     case = draft(noted, BOOK.check(noted)[0])
     assert [s.type for s in case.already_done or []][-1] == "note"
+
+
+# Re-review of Milestone 28.
+def answer_start(copy_of=None):
+    from pipecat.frames.frames import LLMFullResponseStartFrame
+
+    frame = LLMFullResponseStartFrame()
+    if copy_of is not None:
+        frame.broadcast_sibling_id = copy_of.id
+    return frame
+
+
+async def test_a_model_that_answers_without_a_request_leaves_the_rest_unnumbered(tmp_path):
+    """OpenAI Live and Soniox Omnio say they are not realtime, but their API answers again with no new context."""
+    hello, booked = said("Hello."), said("Booked.")
+    got, call = await frames(
+        tmp_path,
+        [SYS, ASK],
+        answer_start(),
+        [SYS, ASK, hello],
+        answer_start(),
+        answer_start(),
+        [SYS, ASK, hello, booked],
+    )
+    assert got[-1] == ("turn", "Booked.", None)  # a second answer to one request: which was which is not known
+    assert any("answered without a request" in gap for gap in call.gaps)
+
+
+async def test_a_broadcasts_copy_of_an_answers_start_is_one_answer(tmp_path):
+    hello = said("Hello.")
+    first = answer_start()
+    got, _ = await frames(tmp_path, [SYS, ASK], first, answer_start(copy_of=first), [SYS, ASK, hello])
+    assert got[-1] == ("turn", "Hello.", 2)
+
+
+async def test_words_the_agents_code_spoke_are_not_the_models(tmp_path):
+    """A filler a tool's handler speaks with TTSSpeakFrame: kept in the context as the agent's, made by no request."""
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    filler, booked = said("One moment please."), said("Booked.")
+    got, _ = await frames(
+        tmp_path,
+        [SYS, ASK],
+        answer_start(),
+        TTSSpeakFrame("One moment please."),
+        [SYS, ASK, filler],
+        answer_start(),
+        [SYS, ASK, filler, booked],
+    )
+    assert got[1:] == [("turn", "One moment please.", None), ("turn", "Booked.", 3)]
+
+
+async def test_a_context_sent_straight_to_the_model_is_a_request(tmp_path):
+    from pipecat.frames.frames import LLMContextFrame
+    from pipecat.observers.base_observer import FramePushed
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.frame_processor import FrameDirection
+    from pipecat.services.llm_service import LLMService
+
+    from voiceregress.adapters.folder import RecordingSource
+    from voiceregress.adapters.pipecat.recorder import CallRecorder
+
+    class Somewhere:  # not the model, not an aggregator
+        pass
+
+    rec = CallRecorder(tmp_path, agent_name="clinic")
+    context, hello = LLMContext(messages=[SYS, ASK]), said("Hello.")
+    for destination in (LLMService(), Somewhere()):
+        frame = LLMContextFrame(context=context)
+        await rec.on_push_frame(FramePushed(Somewhere(), destination, frame, FrameDirection.DOWNSTREAM, 0))
+        context.set_messages([SYS, ASK, hello])
+    await rec.cleanup()
+    events = RecordingSource().load(rec.folder).events
+    assert [e.seen_at for e in events] == [1, 2]  # "Hello." written at the second, which was no request
+
+
+async def test_a_code_filler_cut_short_is_still_the_codes_and_the_models_words_stay_the_models(tmp_path):
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    booked, cut = said("Booked."), said("One moment")  # the filler, cut before its last word
+    got, _ = await frames(
+        tmp_path,
+        [SYS, ASK],
+        answer_start(),
+        TTSSpeakFrame("One moment please."),
+        [SYS, ASK, booked],  # the model's words first, the filler still to come
+        answer_start(),
+        [SYS, ASK, booked, cut],
+    )
+    assert got[1:] == [("turn", "Booked.", 2), ("turn", "One moment", None)]

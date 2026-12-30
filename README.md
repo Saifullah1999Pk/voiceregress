@@ -322,10 +322,11 @@ before you publish a test made from it.
   long the agent takes to answer is shown, not tested.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
 - Replay a later step of a reply recorded on Pipecat before 0.19 (except the step after a note of the agent's code), or
-  with a realtime model. Pipecat's context keeps a reply's parallel tool calls as separate messages and its words after
-  them; from 0.19 the recorder writes, with each step, the request to the model at which it first was in the context,
-  and `draft` uses that to tell which answer of the model each step was. An agent step the agent's own code put in the
-  context counts as the model's next answer.
+  with a model that answers without new requests (a realtime one, or one whose service talks to it directly, such as
+  OpenAI Live; a failover that asks again counts too): the record then says so and keeps the old rule. Pipecat's context
+  keeps a reply's parallel tool calls as separate messages and its words after them; from 0.19 the recorder writes, with
+  each step, the request to the model at which it first was in the context, and `draft` uses that to tell which answer
+  of the model each step was. Words the agent's own code spoke (`TTSSpeakFrame`) are not taken for the model's.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 

@@ -37,7 +37,9 @@ from pipecat.frames.frames import (
     InputAudioRawFrame,
     InterruptionFrame,
     LLMContextFrame,
+    LLMFullResponseStartFrame,
     LLMServiceMetadataFrame,
+    TTSSpeakFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
     VADUserStartedSpeakingFrame,
@@ -166,6 +168,9 @@ class CallRecorder(BaseObserver):
         # Milestone 28: each context passing is a request to the model; what it writes was first in the context then
         self._requests = 0
         self._realtime = False  # a realtime model does not answer requests: nothing is numbered
+        self._asked = False  # a request the model has not begun to answer
+        self._starts: set[int] = set()  # answers begun (a broadcast's copy is the same answer)
+        self._code_words: list[str] = []  # what the agent's own code had spoken (TTSSpeakFrame), not yet in a message
         try:
             self.folder = new_folder(Path(folder), name)
             self._writer = FolderWriter(
@@ -203,6 +208,10 @@ class CallRecorder(BaseObserver):
                 self._audio(frame)
             elif isinstance(frame, _SPEAKING):
                 self._speaking(frame)
+            elif isinstance(frame, LLMFullResponseStartFrame):
+                self._answer(frame)
+            elif isinstance(frame, TTSSpeakFrame) and frame.text.strip():
+                self._code_words.append(" ".join(frame.text.split()).lower())
             elif isinstance(frame, LLMServiceMetadataFrame) and frame.is_realtime_service and not self._realtime:
                 self._realtime = True
                 self._once("the model is a realtime one: the record cannot say which of its answers each step was")
@@ -325,9 +334,11 @@ class CallRecorder(BaseObserver):
         # what is written now is first read by the model at the next request: this one, if it goes to the model
         if not self._realtime:
             for item in items:
-                item["seen_at"] = self._requests + 1
+                if not self._spoken_by_code(item):
+                    item["seen_at"] = self._requests + 1
         if request:
             self._requests += 1
+            self._asked = True
         self._write_held()
         try:
             held = self._speaking_times(items)
@@ -384,6 +395,28 @@ class CallRecorder(BaseObserver):
                 self._agent[-1][1] = now
         elif isinstance(frame, InterruptionFrame):
             self._cuts.append(now)
+
+    def _answer(self, frame: Any) -> None:
+        """The model begins an answer. One with no request since the last: the model answers on its own (a model whose
+        service talks to it without new contexts), so which answer each step was is not known from here on."""
+        if getattr(frame, "broadcast_sibling_id", None) in self._starts:
+            return
+        self._starts.add(frame.id)
+        if not self._asked and not self._realtime:
+            self._realtime = True
+            self._once("the model answered without a request: the record cannot say which answer each step was")
+        self._asked = False
+
+    def _spoken_by_code(self, item: dict[str, Any]) -> bool:
+        """Words the agent's own code had spoken (a filler said with TTSSpeakFrame): no answer of the model's."""
+        if item.get("type") != "message" or item.get("role") != "assistant":
+            return False
+        said = " ".join(" ".join(item.get("content") or []).split()).lower()
+        for n, words in enumerate(self._code_words):
+            if said and (said == words or words.startswith(said)):  # a filler cut short keeps its first words
+                del self._code_words[n]
+                return True
+        return False
 
     def _write_held(self) -> None:
         """The held write: the speech's end if it came, else the turn's (when the turn ended first)."""
