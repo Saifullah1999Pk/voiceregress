@@ -234,7 +234,14 @@ class SessionDriver:
 
             session.on("agent_state_changed", speaking)
             handle = session.say("(earlier in the call)", audio=_silence(FIRST_WORDS_SECS), add_to_chat_ctx=False)
-            await asyncio.wait_for(began.wait(), self._timeout)
+            try:
+                await asyncio.wait_for(began.wait(), self._timeout)
+            except TimeoutError:
+                return Observation(
+                    error=f"the session: the agent did not start speaking within {self._timeout:g} s (for the "
+                    "echo-cancellation warm-up); is its audio output on?",
+                    model=_model(session),
+                )
             started = time.monotonic()
             await handle.wait_for_playout()
             if handle.interrupted:

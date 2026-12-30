@@ -594,3 +594,20 @@ async def test_a_late_final_ends_the_wait_for_it(tmp_path):
     assert (prompt.heard, late.heard) == ("chicken tikka", "late words")
     assert slow < quick + 1.0, (quick, slow)  # done once it came, not 3 s after the caller stopped
     assert quick < 5.5, quick  # a final before the speech ended: no wait for a late one (4.5 s measured; +3 s if so)
+
+
+async def test_an_agent_that_never_starts_speaking_could_not_run_saying_so(tmp_path):
+    def build(i, s):
+        session = session_of(ToneSTT(), aec_warmup_duration=1.0)(i, s)
+        session.say = lambda *a, **k: _NeverSpeaks()  # the agent's speech never plays
+        return session
+
+    class _NeverSpeaks:
+        interrupted = False
+
+        async def wait_for_playout(self):
+            return None
+
+    case = a_test(tmp_path).model_copy(update={"agent_first_spoke_before_ms": 60000})
+    seen = await SessionDriver({"b": tmp_path}, timeout=1).run(case, build)
+    assert seen.error is not None and "did not start speaking" in seen.error

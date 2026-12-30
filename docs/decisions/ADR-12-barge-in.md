@@ -24,3 +24,6 @@ speaking when it spoke and the warm-up as it was, loses them again, and only the
 each replay would otherwise drop words over any agent turn. A mode of its own, not a field
 on an audio test: it needs another target and runs another path, and an older release refuses the mode (ADR-07).
 The agent's words are left out: the session reacts to its speaking, and its model would answer differently each time.
+
+The agent's first turn in a record without its speaking times counts as spoken long before the clip (the warm-up
+over): a turn cut before any of its audio played would have left the warm-up to come.
