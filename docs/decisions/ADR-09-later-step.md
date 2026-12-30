@@ -16,8 +16,11 @@ hash still matches. Hence, from this release on, a test with a field the release
 run (exit 2, upgrade). Release 0.1.0 cannot be changed; the README says a later-step test needs 0.2.
 
 A recording may say its steps within a reply are not in order (`steps_in_order: false`). Pipecat's are not: it keeps
-each parallel tool call as its own message with its result, and a reply's words after its calls. `draft` refuses a
-later step from such a recording; a recorder that writes a reply's steps in order would lift this.
+each parallel tool call as its own message with its result, and a reply's words after its calls. `draft` refuses a later
+step from such a recording; a recorder that writes a reply's steps in order would lift this. (Milestone 28: the Pipecat
+recorder writes, with each step, the request to the model at which it first was in the context; when every event of a
+reply has one, `draft` takes the answer the failing step was part of, gives what the model had read by then, and gives
+earlier answers as the model gave them: words, calls, then what it read next.)
 
 `argument_said` can take a number from a tool's result as given (`from_tools: true`): in a later step the agent may
 pass on a total its tool worked out a moment before. It is off by default: a tool that lists the free times has not

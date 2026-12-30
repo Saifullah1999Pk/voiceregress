@@ -153,6 +153,12 @@ def _spoke(item: dict[str, Any]) -> tuple[float, float | None] | None:
 BEFORE_SECS, AFTER_SECS = 600.0, 3600.0
 
 
+def _seen_at(item: dict[str, Any]) -> int | None:
+    """The model request at which an item was first in its context (the Pipecat recorder's), if a count."""
+    value = item.get("seen_at")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+
+
 def _report(folder: Path) -> tuple[dict[str, Any] | None, str | None]:
     """LiveKit's report, or why it cannot be used."""
     path = folder / "session_report.json"
@@ -279,7 +285,9 @@ class RecordingSource:
 
         def add(kind: str, item: dict[str, Any], **fields: Any) -> None:
             offset = max(0, round((when(item) - started) * 1000))
-            events.append({"type": kind, "seq": len(events) + 1, "offset_ms": offset, **fields})
+            events.append(
+                {"type": kind, "seq": len(events) + 1, "offset_ms": offset, "seen_at": _seen_at(item), **fields}
+            )
 
         waiting_text: list[dict[str, Any]] = []  # signatures for a reply's text: Pipecat writes each before its reply
         for n, item in enumerate(items):

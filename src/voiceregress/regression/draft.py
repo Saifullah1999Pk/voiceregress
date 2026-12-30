@@ -61,6 +61,34 @@ def _step_start(call: CallRecord, event_seq: int) -> tuple[int, int]:
     return start, (results[-1] + 1 if results else start)
 
 
+def _reply_end(call: CallRecord, start: int) -> int:
+    """Where the reply that begins at ``start`` ends: at the caller's next line."""
+    return next((i for i in range(start, len(call.events)) if _caller(call.events[i])), len(call.events))
+
+
+def _by_response(call: CallRecord, start: int, event_seq: int) -> tuple[list[Event], list[Event]] | None:
+    """When every event of the reply says at which request to the model it was first in its context (a Pipecat
+    recording: its context's order is not the model's): what the model had read when it answered with the event's step,
+    and that answer. An agent step first seen at request n came from the answer to request n - 1; a tool's result or a
+    note seen at n had been read by it. Earlier answers are given as the model gave them, its words, then its calls,
+    then what it read next (Pipecat's context keeps an answer's words after its results). Else None."""
+    reply = call.events[start : _reply_end(call, start)]
+    failing = next((e for e in reply if e.seq == event_seq), None)
+    if not reply or any(e.seen_at is None for e in reply) or not isinstance(failing, TurnEvent | ToolCallEvent):
+        return None
+    asked = (failing.seen_at or 0) - 1  # the request the failing step answered
+    if asked < 1:  # in the context before the model was asked anything: no answer of the model's
+        return None
+
+    def order(event: Event) -> tuple[int, int, int]:
+        kind = 0 if isinstance(event, TurnEvent) else 1 if isinstance(event, ToolCallEvent) else 2
+        return event.seen_at or 0, kind, reply.index(event)
+
+    done = sorted((e for e in reply if (e.seen_at or 0) <= asked), key=order)
+    own: list[Event] = [e for e in reply if isinstance(e, TurnEvent | ToolCallEvent) and e.seen_at == asked + 1]
+    return done, own
+
+
 def _test_id(call: CallRecord, finding: Finding) -> str:
     about = getattr(finding.expectation, "argument", None)  # one tool call can have two findings
     return "-".join([call.call_id, str(finding.event_seq), finding.rule, *([about] if about else [])]).replace("_", "-")
@@ -69,6 +97,14 @@ def _test_id(call: CallRecord, finding: Finding) -> str:
 def draft(call: CallRecord, finding: Finding) -> TestCase:
     start, step = _step_start(call, finding.event_seq)
     done = call.events[start:step]  # the agent's steps in this reply before the failing one, replayed as recorded
+    numbered = _by_response(call, start, finding.event_seq)
+    if numbered is not None:  # the model's own responses, not the record's order (Milestone 28)
+        done = numbered[0]
+        if done and not isinstance(done[-1], ToolResultEvent | NoteEvent):
+            raise DraftError(
+                "the response before the failing one ended with the agent's words, with no tool's result or a note "
+                "after them: that step cannot be replayed"
+            )
     answered = {e.call_id for e in done if isinstance(e, ToolResultEvent)}
     open_calls = {e.id: e.name for e in call.events[:start] if isinstance(e, ToolCallEvent)}
     if late := [open_calls[c] for c in answered if c in open_calls]:
@@ -77,7 +113,7 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
         )
     # On a record that may not keep a reply's own steps in order (Pipecat), only a note is a sure boundary: the
     # agent's code adds it between two replies, so the step after it is a whole reply (ADR-10).
-    if done and call.steps_in_order is False and not isinstance(done[-1], NoteEvent):
+    if done and numbered is None and call.steps_in_order is False and not isinstance(done[-1], NoteEvent):
         raise DraftError(
             "the failure came after a tool's result, and this recording does not keep the order of the agent's steps "
             "within a reply, so the step cannot be replayed"
@@ -110,6 +146,8 @@ def draft(call: CallRecord, finding: Finding) -> TestCase:
 def recorded_steps(call: CallRecord, event_seq: int) -> list[Step] | None:
     """What a test of this event holds as ``already_done``: the agent's steps in its reply before the failing one."""
     start, step = _step_start(call, event_seq)
+    if (numbered := _by_response(call, start, event_seq)) is not None:
+        return [_step(e) for e in numbered[0]] or None
     return [_step(e) for e in call.events[start:step]] or None
 
 
@@ -118,7 +156,15 @@ def recorded_response(call: CallRecord, event_seq: int) -> Observation:
     or note of its code before the event, to the next tool result, note or caller line.
 
     A replay sees exactly this much, so a test that only fails on something later would never fail again."""
-    return _response_from(call, _step_start(call, event_seq)[1])
+    start, step = _step_start(call, event_seq)
+    if (numbered := _by_response(call, start, event_seq)) is not None:
+        own = numbered[1]
+        said = " ".join(e.text for e in own if isinstance(e, TurnEvent))
+        tools = tuple(
+            ToolCall(id=e.id, name=e.name, arguments=e.arguments) for e in own if isinstance(e, ToolCallEvent)
+        )
+        return Observation(said=said, tool_calls=tools)
+    return _response_from(call, step)
 
 
 def answer_to(call: CallRecord, event_seq: int) -> Observation:
