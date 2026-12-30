@@ -338,8 +338,8 @@ class CallRecorder(BaseObserver):
                 self._once("the model's context was summarised or rewritten during the call: the rewrite was left out")
                 continue
             items += self._items_of(message)
-        late = [i for i in items if self._call_asked.get(i.get("call_id"), self._requests) != self._requests]
-        if not self._realtime and any(i.get("type") == "function_call" for i in late):
+        calls = [str(i.get("call_id")) for i in items if i.get("type") == "function_call"]
+        if not self._realtime and any(self._call_asked.get(c, self._requests) != self._requests for c in calls):
             self._realtime = True  # its number would say it answered a later request than the one it did
             self._once("a tool call reached the context after a later request: which answer each step was is not known")
         # what is written now is first read by the model at the next request: this one, if it goes to the model
