@@ -67,42 +67,26 @@ def _reply_end(call: CallRecord, start: int) -> int:
 
 
 def _by_response(call: CallRecord, start: int, event_seq: int) -> tuple[list[Event], list[Event]] | None:
-    """When every step of the agent in the reply says which of the model's responses it came from (a Pipecat
-    recording's order is not the model's): the steps before the event's response, with the results the model had read
-    by then, in the record's order (what the model saw), and the event's own response. Else None."""
+    """When every event of the reply says at which request to the model it was first in its context (a Pipecat
+    recording: its context's order is not the model's): what the model had read when it answered with the event's step,
+    and that answer. An agent step first seen at request n came from the answer to request n - 1; a tool's result or a
+    note seen at n had been read by it. Earlier answers are given as the model gave them, its words, then its calls,
+    then what it read next (Pipecat's context keeps an answer's words after its results). Else None."""
     reply = call.events[start : _reply_end(call, start)]
-    steps = [e for e in reply if isinstance(e, TurnEvent | ToolCallEvent)]
-    if not steps or any(e.response is None for e in steps):
-        return None
     failing = next((e for e in reply if e.seq == event_seq), None)
-    if not isinstance(failing, TurnEvent | ToolCallEvent) or failing.response is None:
+    if not reply or any(e.seen_at is None for e in reply) or not isinstance(failing, TurnEvent | ToolCallEvent):
         return None
-    mine = failing.response
-    done: list[Event] = []
-    # each earlier response as the model gave it: its words, its calls, then the results it read (Pipecat's context
-    # keeps a response's words after its results)
-    for response in sorted({e.response for e in steps if e.response is not None and e.response < mine}):
-        calls = [e for e in steps if isinstance(e, ToolCallEvent) and e.response == response]
-        ids = {c.id for c in calls}
-        done += [e for e in steps if isinstance(e, TurnEvent) and e.response == response] + calls
-        done += [e for e in reply if isinstance(e, ToolResultEvent) and e.call_id in ids]
-        done += [
-            e
-            for e in reply
-            if isinstance(e, NoteEvent)
-            and _before_response(reply, e, response + 1)
-            and not _before_response(reply, e, response)
-        ]
-    own: list[Event] = [e for e in steps if e.response == mine]
+    asked = (failing.seen_at or 0) - 1  # the request the failing step answered
+    if asked < 1:  # in the context before the model was asked anything: no answer of the model's
+        return None
+
+    def order(event: Event) -> tuple[int, int, int]:
+        kind = 0 if isinstance(event, TurnEvent) else 1 if isinstance(event, ToolCallEvent) else 2
+        return event.seen_at or 0, kind, reply.index(event)
+
+    done = sorted((e for e in reply if (e.seen_at or 0) <= asked), key=order)
+    own: list[Event] = [e for e in reply if isinstance(e, TurnEvent | ToolCallEvent) and e.seen_at == asked + 1]
     return done, own
-
-
-def _before_response(reply: list[Event], note: NoteEvent, response: int) -> bool:
-    """A note of the agent's code before the first step of ``response``: the model read it."""
-    first = next(
-        (i for i, e in enumerate(reply) if isinstance(e, TurnEvent | ToolCallEvent) and e.response == response), None
-    )
-    return first is not None and reply.index(note) < first
 
 
 def _test_id(call: CallRecord, finding: Finding) -> str:

@@ -24,16 +24,18 @@ drafts a test from the finding, as on LiveKit.
 
 ## Requirements
 
-- **FR-001**: The Pipecat recorder numbers the model's responses (Pipecat's response start frame) and writes, with each
-  agent message and tool call, the response it came from: a tool call by its id, the agent's words in the order its
-  responses spoke them.
-- **FR-002**: Turn and tool-call events take an optional `response` (a number from 1), schema version 1. The importer
-  keeps it.
-- **FR-003**: When every agent turn and tool call of a reply has a response number, `draft`, `verify` and the recorded
-  response use them: the failing step is its response; `already_done` holds the reply's earlier responses and the
-  results before the failing one, in the record's order (what the model saw); the step judged on the call is the
-  failing response's words and calls. Otherwise the earlier behaviour holds, and a Pipecat record without numbers
-  still refuses a later step.
+- **FR-001**: The Pipecat recorder counts the requests to the model (a context going to the model: from the user's
+  aggregator, or back up after tool results; not the assistant aggregator passing it on) and writes, with each item, the
+  request at which it was first in the context. A realtime model's call is not numbered (Pipecat's service metadata says
+  so); a second model's context is no request of the call.
+- **FR-002**: Every event takes an optional `seen_at` (a number from 1), schema version 1. The importer keeps it. An
+  agent step seen at request n came from the model's answer to request n - 1; a result or note seen at n was read by
+  it.
+- **FR-003**: When every event of a reply has a number, `draft`, `verify` and the recorded response use them: the step
+  judged is the failing step's answer (its words and calls); `already_done` is what the model had read by then, each
+  earlier answer given as the model gave it (words, calls, then what it read next), so a result it had not yet read is
+  not in it, and an answer that ended with words alone is refused. Otherwise the earlier behaviour holds, and a Pipecat
+  record without numbers still refuses a later step.
 - **FR-004**: The README no longer lists the limit, for recordings made from this release.
 
 ## Success Criteria

@@ -18,21 +18,22 @@ def event(kind: str, at: int, **fields: Any) -> dict[str, Any]:
 
 
 def pipecat_call(numbered: bool = True, **changes: Any) -> CallRecord:
-    """The order Pipecat's context keeps: response 2's calls and their results, then its words; then response 3."""
+    """Pipecat's context order, and the model request (counted from 1) at which each event first was in it: the caller
+    at request 1; response 1's calls, their results (filled before request 2) and its words (kept last) at 2; the
+    booking that response 2 made and its result at 3."""
 
-    def n(response: int) -> dict[str, int]:
-        return {"response": response} if numbered else {}
+    def at(request: int) -> dict[str, int]:
+        return {"seen_at": request} if numbered else {}
 
     events = [
-        event("turn", 0, speaker="agent", text="North Clinic, hello.", **n(1)),
-        event("turn", 1000, speaker="caller", text="A cleaning on Friday at 3, please."),
-        event("tool_call", 1500, id="c1", name="check", arguments={"day": "Friday"}, **n(2)),
-        event("tool_result", 1600, call_id="c1", ok=True, content="free at 3 and 4"),
-        event("tool_call", 1500, id="c2", name="note", arguments={"minutes": 45}, **n(2)),
-        event("tool_result", 1600, call_id="c2", ok=True, content="noted"),
-        event("turn", 1700, speaker="agent", text="Let me check.", **n(2)),
-        event("tool_call", 2500, id="c3", name="book", arguments={"hour": 16}, **n(3)),
-        event("tool_result", 2600, call_id="c3", ok=True, content="booked"),
+        event("turn", 1000, speaker="caller", text="A cleaning on Friday at 3, please.", **at(1)),
+        event("tool_call", 1500, id="c1", name="check", arguments={"day": "Friday"}, **at(2)),
+        event("tool_result", 1600, call_id="c1", ok=True, content="free at 3 and 4", **at(2)),
+        event("tool_call", 1500, id="c2", name="note", arguments={"minutes": 45}, **at(2)),
+        event("tool_result", 1600, call_id="c2", ok=True, content="noted", **at(2)),
+        event("turn", 1700, speaker="agent", text="Let me check.", **at(2)),
+        event("tool_call", 2500, id="c3", name="book", arguments={"hour": 16}, **at(3)),
+        event("tool_result", 2600, call_id="c3", ok=True, content="booked", **at(3)),
     ]
     for key, value in changes.items():
         events[int(key)].update(value)
@@ -54,11 +55,11 @@ BOOK = ArgumentSaid("book", "hour")  # 16 was never said
 NOTE = ArgumentSaid("note", "minutes")  # 45 was never said
 
 
-def test_an_event_keeps_the_response_it_came_from():
+def test_an_event_keeps_the_request_it_was_first_seen_at():
     call = pipecat_call()
-    assert [getattr(e, "response", None) for e in call.events] == [1, None, 2, None, 2, None, 2, 3, None]
-    with pytest.raises(SchemaError, match="response"):
-        pipecat_call(**{"0": {"response": 0}})
+    assert [e.seen_at for e in call.events] == [1, 2, 2, 2, 2, 2, 3, 3]
+    with pytest.raises(SchemaError, match="seen_at"):
+        pipecat_call(**{"0": {"seen_at": 0}})
 
 
 def test_a_finding_in_a_later_response_drafts_what_the_model_saw_before_it():
@@ -82,9 +83,9 @@ def test_the_step_judged_on_the_call_is_the_whole_response():
     from voiceregress.regression.draft import recorded_response
 
     call = pipecat_call()
-    first = recorded_response(call, 5)  # the note call, in response 2
+    first = recorded_response(call, 4)  # the note call, made by request 1
     assert ([c.id for c in first.tool_calls], first.said) == (["c1", "c2"], "Let me check.")
-    second = recorded_response(call, 8)
+    second = recorded_response(call, 7)
     assert ([c.id for c in second.tool_calls], second.said) == (["c3"], "")
 
 
@@ -94,18 +95,47 @@ def test_a_pipecat_record_without_numbers_still_refuses_a_later_step():
         draft(call, BOOK.check(call)[0])
 
 
-def test_a_reply_with_an_agent_event_without_a_number_keeps_the_old_rule():
-    call = pipecat_call(**{"6": {"response": None}})  # the words lost their number
+def test_a_reply_with_an_event_without_a_number_keeps_the_old_rule():
+    call = pipecat_call(**{"5": {"seen_at": None}})  # the words lost their number
     with pytest.raises(DraftError, match="order"):
         draft(call, BOOK.check(call)[0])
 
 
 def test_an_earlier_response_that_ended_with_words_cannot_be_replayed():
-    """The tools in response 2, its words alone as response 3, the booking in response 4: before the booking the model
-    had read only its own words, with no tool's result or note to answer."""
-    words_only = pipecat_call(**{"6": {"response": 3}, "7": {"response": 4}})
+    """The answer to request 1 was words alone, and the booking answered request 2 with nothing after those words: no
+    tool's result or note to answer. (The other calls come later in this variant.)"""
+    later = {"seen_at": 5}
+    words_only = pipecat_call(**{"1": later, "2": later, "3": later, "4": later})
     with pytest.raises(DraftError, match="result or a note"):
         draft(words_only, BOOK.check(words_only)[0])
+
+
+def test_a_result_the_model_had_not_read_yet_is_not_already_done():
+    """The note's result was filled only after request 2 (an async tool): the booking's request saw it in progress."""
+    late = pipecat_call(**{"4": {"seen_at": 3}})
+    with pytest.raises(DraftError, match="no result yet"):
+        draft(late, BOOK.check(late)[0])
+
+
+def test_a_note_right_after_the_callers_line_is_read_by_the_first_response():
+    data = pipecat_call().model_dump(mode="json", exclude_none=True)
+    data["events"].insert(
+        1, {"type": "note", "seq": 0, "offset_ms": 1100, "role": "developer", "text": "Be brief.", "seen_at": 1}
+    )
+    for i, e in enumerate(data["events"], 1):
+        e["seq"] = i
+    noted = parse(CallRecord, data)
+    case = draft(noted, NOTE.check(noted)[0])
+    assert [s.type for s in case.already_done or []] == ["note"]
+
+
+def test_an_agent_step_seen_at_the_first_request_came_from_no_response():
+    """Said by the agent's code before the model was asked anything: no response made it, so no number is used."""
+    first = pipecat_call(
+        **{"1": {"seen_at": 1}, "2": {"seen_at": 1}, "3": {"seen_at": 1}, "4": {"seen_at": 1}, "5": {"seen_at": 1}}
+    )
+    with pytest.raises(DraftError, match="order"):  # the old rule: after c1's result, in a record out of order
+        draft(first, NOTE.check(first)[0])
 
 
 # The recorder on a real Pipecat pipeline: its aggregators, and a model that answers through its own function calling.
@@ -200,22 +230,19 @@ async def a_recorded_call(tmp_path):
     return RecordingSource().load(rec.folder)
 
 
-async def test_the_pipecat_recorder_numbers_the_models_responses(tmp_path):
+async def test_the_pipecat_recorder_numbers_the_requests_to_the_model(tmp_path):
+    """Request 1 reads the caller; its answer (words, two calls) and their results are first seen at request 2; the
+    booking and its result at 3; the last words at the call's end (the request that never came)."""
     call = await a_recorded_call(tmp_path)
-    steps = [
-        (e.type, getattr(e, "id", None) or getattr(e, "text", ""), getattr(e, "response", None)) for e in call.events
-    ]
-    agent = [s for s in steps if s[0] == "tool_call" or (s[0] == "turn" and s[1] != "A cleaning on Friday at 3.")]
-    assert sorted(agent, key=lambda s: str(s[1])) == sorted(
-        [
-            ("tool_call", "c1", 1),
-            ("tool_call", "c2", 1),
-            ("turn", "Let me check.", 1),
-            ("tool_call", "c3", 2),
-            ("turn", "Booked.", 3),
-        ],
-        key=lambda s: str(s[1]),
-    ), steps
+    seen = {getattr(e, "id", None) or getattr(e, "call_id", None) or e.text: e.seen_at for e in call.events}
+    assert seen == {
+        "A cleaning on Friday at 3.": 1,
+        "Let me check.": 2,
+        "c1": 2,
+        "c2": 2,
+        "c3": 3,
+        "Booked.": 4,
+    }, [(e.type, e.seen_at) for e in call.events]
 
 
 async def test_a_later_step_of_a_recorded_pipecat_call_drafts_and_verifies(tmp_path):
@@ -246,96 +273,54 @@ async def frames(tmp_path, *steps):
             step = LLMContextFrame(context=context)
         await rec.on_push_frame(FramePushed(None, None, step, FrameDirection.DOWNSTREAM, 0))
     await rec.cleanup()
-    return [
-        (e.type, getattr(e, "id", None) or getattr(e, "text", None), getattr(e, "response", None))
-        for e in RecordingSource().load(rec.folder).events
-    ]
+    call = RecordingSource().load(rec.folder)
+    return [(e.type, getattr(e, "id", None) or getattr(e, "text", None), e.seen_at) for e in call.events], call
 
 
 SYS = {"role": "system", "content": "Book cleanings."}
 ASK = {"role": "user", "content": "Friday at 3."}
 
 
-def start():
-    from pipecat.frames.frames import LLMFullResponseStartFrame
-
-    return LLMFullResponseStartFrame()
-
-
-def words(text):
-    from pipecat.frames.frames import LLMTextFrame
-
-    return LLMTextFrame(text)
-
-
-def in_progress(call_id):
-    from pipecat.frames.frames import FunctionCallInProgressFrame
-
-    return FunctionCallInProgressFrame(function_name="check", tool_call_id=call_id, arguments={})
-
-
 def said(text):
     return {"role": "assistant", "content": text}
 
 
-def called(call_id):
-    return {
-        "role": "assistant",
-        "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "check", "arguments": "{}"}}],
-    }
+async def test_each_request_numbers_what_it_first_shows_and_the_calls_end_is_the_next(tmp_path):
+    hello, booked = said("Hello."), said("Booked.")
+    got, _ = await frames(tmp_path, [SYS, ASK], [SYS, ASK, hello], [SYS, ASK, hello, booked])
+    assert got == [("turn", "Friday at 3.", 1), ("turn", "Hello.", 2), ("turn", "Booked.", 3)]
+    got, _ = await frames(tmp_path / "end", [SYS, ASK])
+    assert got == [("turn", "Friday at 3.", 1)]
 
 
-async def test_a_broadcasts_copy_of_a_response_start_counts_once(tmp_path):
-    first = start()
-    copy = start()
-    copy.broadcast_sibling_id = first.id
-    got = await frames(tmp_path, first, copy, words("Hello."), [SYS, ASK, said("Hello.")])
-    assert got[-1] == ("turn", "Hello.", 1)
+async def test_a_realtime_model_leaves_the_steps_unnumbered(tmp_path):
+    from pipecat.frames.frames import LLMServiceMetadataFrame
 
-
-async def test_words_no_response_spoke_have_no_number(tmp_path):
-    got = await frames(tmp_path, start(), words("Let me check."), [SYS, ASK, said("Please hold.")])
-    assert got[-1] == ("turn", "Please hold.", None)  # said by the agent's code, not the model
-
-
-async def test_words_a_response_spoke_but_never_kept_are_not_a_later_ones(tmp_path):
-    booked, okay = said("Booked."), said("Okay.")  # Pipecat's context keeps its message objects
-    got = await frames(
-        tmp_path,
-        start(),
-        words("Okay."),  # response 1, cut before its words were kept
-        start(),
-        words("Booked."),
-        [SYS, ASK, booked],
-        start(),
-        words("Okay."),
-        [SYS, ASK, booked, okay],
+    got, call = await frames(
+        tmp_path, LLMServiceMetadataFrame(service_name="live", is_realtime_service=True), [SYS, ASK, said("Hello.")]
     )
-    assert got[-2:] == [("turn", "Booked.", 2), ("turn", "Okay.", 3)]
+    assert [g[2] for g in got] == [None, None]
+    assert any("realtime" in gap for gap in call.gaps)
 
 
-async def test_a_call_keeps_the_response_it_ran_in(tmp_path):
-    got = await frames(
-        tmp_path,
-        start(),
-        in_progress("c1"),
-        start(),
-        in_progress("c1"),  # a copy of its in-progress frame, later
-        [SYS, ASK, called("c1")],
-    )
-    assert got[-1] == ("tool_call", "c1", 1)
+async def test_a_second_models_context_is_no_request_of_this_call(tmp_path):
+    from pipecat.frames.frames import LLMContextFrame
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    other = LLMContextFrame(context=LLMContext(messages=[SYS, {"role": "user", "content": "Summarise."}]))
+    hello = said("Hello.")
+    got, _ = await frames(tmp_path, [SYS, ASK], other, [SYS, ASK, hello])
+    assert got[-1] == ("turn", "Hello.", 2)
 
 
-def test_a_records_response_that_is_not_a_count_is_left_out(tmp_path):
+def test_a_records_seen_at_that_is_not_a_count_is_left_out(tmp_path):
+    import asyncio
     import json
 
     from voiceregress.adapters.folder import RecordingSource
     from voiceregress.adapters.pipecat.recorder import CallRecorder
 
     rec = CallRecorder(tmp_path, agent_name="clinic")
-    path = rec.folder
-    import asyncio
-
     asyncio.run(rec.cleanup())
     lines = [
         {
@@ -344,13 +329,12 @@ def test_a_records_response_that_is_not_a_count_is_left_out(tmp_path):
             "role": "assistant",
             "content": [f"line {n}"],
             "created_at": 1797933500.0 + n,
-            "response": value,
+            "seen_at": value,
         }
         for n, value in enumerate([0, "2", True, 2.0, 3])
     ]
-    (path / "events.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
-    events = RecordingSource().load(path).events
-    assert [e.response for e in events] == [None, None, None, None, 3]
+    (rec.folder / "events.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    assert [e.seen_at for e in RecordingSource().load(rec.folder).events] == [None, None, None, None, 3]
 
 
 def test_a_note_between_responses_is_in_what_the_model_had_read():

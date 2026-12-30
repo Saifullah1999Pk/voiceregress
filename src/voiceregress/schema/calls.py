@@ -23,6 +23,12 @@ class Source(Model):
 class CallEvent(Model):
     seq: int
     offset_ms: int = Field(ge=0, description="Milliseconds from the start of the call")
+    seen_at: int | None = Field(
+        default=None,
+        ge=1,
+        description="The request to the model, counted from 1 in the call, in which this was first in its context: an "
+        "agent step seen at request n came from the model's answer to request n - 1",
+    )
 
 
 class TurnEvent(CallEvent):
@@ -33,9 +39,6 @@ class TurnEvent(CallEvent):
     interrupted: bool | None = Field(default=None, description="The line was cut off before it was finished")
     signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
-    )
-    response: int | None = Field(
-        default=None, ge=1, description="Which of the model's responses in the call it came from, counted from 1"
     )
     spoke_from_ms: int | None = Field(
         default=None, ge=0, description="When the speaker began speaking, in ms from the start of the call"
@@ -56,9 +59,6 @@ class ToolCallEvent(CallEvent):
     id: str
     name: str
     arguments: dict[str, Any]
-    response: int | None = Field(
-        default=None, ge=1, description="Which of the model's responses in the call it came from, counted from 1"
-    )
     signature: Signature | None = Field(
         default=None, description="The model's opaque state for this step (Gemini's thought signature), base64"
     )

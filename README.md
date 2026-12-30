@@ -321,10 +321,11 @@ before you publish a test made from it.
 - Replay a whole call's timing. A barge-in test replays one caller line into the session while the agent speaks; how
   long the agent takes to answer is shown, not tested.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.
-- Replay a later step of a reply recorded on Pipecat before 0.19 (except the step after a note of the agent's code). Its
-  context keeps a reply's parallel tool calls as separate messages and its words after them; from 0.19 the recorder
-  writes which of the model's responses each step came from, and `draft` uses that. A reply with a step it could not
-  number (words the model's text does not hold, such as a line the agent's code had spoken) keeps the old rule.
+- Replay a later step of a reply recorded on Pipecat before 0.19 (except the step after a note of the agent's code), or
+  with a realtime model. Pipecat's context keeps a reply's parallel tool calls as separate messages and its words after
+  them; from 0.19 the recorder writes, with each step, the request to the model at which it first was in the context,
+  and `draft` uses that to tell which answer of the model each step was. An agent step the agent's own code put in the
+  context counts as the model's next answer.
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 

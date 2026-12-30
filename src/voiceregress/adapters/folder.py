@@ -153,9 +153,9 @@ def _spoke(item: dict[str, Any]) -> tuple[float, float | None] | None:
 BEFORE_SECS, AFTER_SECS = 600.0, 3600.0
 
 
-def _response(item: dict[str, Any]) -> int | None:
-    """Which of the model's responses a step came from (the Pipecat recorder's), when it says and it is a count."""
-    value = item.get("response")
+def _seen_at(item: dict[str, Any]) -> int | None:
+    """The model request at which an item was first in its context (the Pipecat recorder's), if a count."""
+    value = item.get("seen_at")
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
 
 
@@ -285,7 +285,9 @@ class RecordingSource:
 
         def add(kind: str, item: dict[str, Any], **fields: Any) -> None:
             offset = max(0, round((when(item) - started) * 1000))
-            events.append({"type": kind, "seq": len(events) + 1, "offset_ms": offset, **fields})
+            events.append(
+                {"type": kind, "seq": len(events) + 1, "offset_ms": offset, "seen_at": _seen_at(item), **fields}
+            )
 
         waiting_text: list[dict[str, Any]] = []  # signatures for a reply's text: Pipecat writes each before its reply
         for n, item in enumerate(items):
@@ -309,7 +311,6 @@ class RecordingSource:
                     interrupted=bool(item.get("interrupted")) or None,
                     spoke_from_ms=None if times is None else round((times[0] - started) * 1000),
                     spoke_to_ms=None if times is None or times[1] is None else round((times[1] - started) * 1000),
-                    response=_response(item),
                 )
                 signed = next(
                     (w for w in waiting_text if speaker == "agent" and _same_text(text, _bookmark(w)["text"])), None
@@ -324,7 +325,6 @@ class RecordingSource:
                     id=item["call_id"],
                     name=item["name"],
                     arguments=_arguments(item.get("arguments")),
-                    response=_response(item),
                 )
                 if item["call_id"] not in answered:
                     gaps.append(f"the tool call {item['name']} ({item['call_id']}) has no result")

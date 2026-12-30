@@ -12,19 +12,30 @@ pipeline before; ADR-09's records had them after). The record keeps that order, 
 which response each step came from, so a finding on the second of two parallel calls looked like a step after the
 first call's result.
 
-## Design
+## Design (after the review)
 
-The recorder counts `LLMFullResponseStartFrame`s (a broadcast's copy counted once), gives each tool call the response
-in which it ran (the next response waits for its result), and keeps each response's words (`LLMTextFrame`s); a text
-message takes the earliest response whose words hold it or that it holds (a reply cut short keeps its first words),
-and otherwise no number. The importer keeps `response` on turn and tool-call events. When every agent step of a reply
-has a number, `draft` judges the failing step's response and gives each earlier response as the model gave it: its
-words, its calls, then their results; the schema's rule that `already_done` ends with a result or a note then holds,
-and a response that ended with words only is refused. A reply with a step without a number keeps the old rule.
+The first design numbered the model's responses from Pipecat's response-start frames and matched each text message to
+a response by its words. The review broke it (2 critical, 5 important): words of an answer cut before it was spoken
+were claimed by a later message holding them; realtime models push no start for some answers and two for others; a
+second model's frames were counted; results the model had not read yet went into `already_done`. Each drafted a test of
+the wrong step, which `verify` then accepted.
+
+The recorder now writes, with every item, the request to the model at which it was first in the context
+(`seen_at`): a context going to the model (from the user's aggregator, or back up after tool results) is a request;
+the assistant aggregator passing it on downstream is not (in Pipecat 1.19 it does, after each answer), and what is
+written then is first read at the next request, as is what is written at the call's end. An agent step seen at request
+n was the model's answer to request n - 1; a result or a note seen at n had been read by it. No text is matched and no
+start frame counted. A realtime model (Pipecat's `LLMServiceMetadataFrame.is_realtime_service`) leaves the call
+unnumbered; a second model's context is no request of the call. When every event of a reply has a number, `draft`
+judges the failing step's answer and gives what the model had read by then, each earlier answer as the model gave it
+(words, calls, then what it read next), so `already_done` ends with a result or a note; an answer that ended with
+words alone is refused, and a result read only later leaves its call without one, which `draft` refuses.
 
 ## Measured
 
-The real pipeline's record: "Let me check.", c1 and c2 in response 1, c3 in 2, "Booked." in 3 (the opening, if any,
-would be 0 responses before). `argument_said` on the booking: drafted with `already_done` = the words, both calls,
-both results; `verify` fails it on the call. On the parallel note call: the first step, nothing already done;
-`verify` fails it. A hand-made record in the order ADR-09 saw (words after the results) drafts the same way.
+The real pipeline's context frames: the user's aggregator to the model (request 1); the assistant aggregator on to
+the end of the pipeline (an update: not a request); back up to the model after both results (request 2) and after the
+booking's (request 3); on to the end again. The record: the caller at 1; "Let me check.", c1, c2 and their results at
+2; the booking and its result at 3; "Booked." at the call's end (4). `argument_said` on the booking drafts with the
+words, both calls and both results as `already_done`, and `verify` fails it on the call; on the parallel note call it
+drafts as the first step and verifies.
