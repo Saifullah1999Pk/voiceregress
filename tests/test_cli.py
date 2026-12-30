@@ -836,7 +836,7 @@ def test_show_keeps_its_columns_in_line_and_each_event_on_one_line(project, call
     kinds = ("agent:", "caller:", "tool call:", "tool result:", "note")
     col = next(i for i in range(len(lines[0])) if lines[0][i:].startswith(kinds))
     assert all(line[col:].startswith(kinds) for line in lines)  # the text column starts at one place on every line
-    assert any("123.4-130.0 s" in line for line in lines) and any("131.0 s" in line for line in lines)
+    assert any("123.4-130.0 s" in line for line in lines) and any("from 131.0 s" in line for line in lines)
     assert any("tool result: refused for now" in line for line in lines)
 
 

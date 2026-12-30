@@ -153,10 +153,11 @@ slowest, and the turns cut off. The times come from LiveKit's session report, so
 recorder have them, except that with a realtime model the caller's turns have only a start, so its replies are not
 measured. Other records are shown without times.
 
-On a LiveKit agent, pass `voiceregress.adapters.livekit.recorder.warm_up` as the worker's `prewarm_fnc` (or call it when
-the process starts). LiveKit's resampler sets up a shared table on first use with no lock, and two audio streams
-starting together as a call begins can abort the process ([research](specs/025-show-timing/research.md)). `record` calls
-it too, but only after the session has started, which can be too late.
+On a LiveKit agent, call `voiceregress.adapters.livekit.recorder.warm_up(proc)` in your worker's prewarm or setup
+function (`prewarm_fnc`, or `AgentServer(setup_fnc=...)`), before it loads anything else; pass `warm_up` itself only if
+you have none. LiveKit's resampler sets up a shared table on first use with no lock, and two audio streams starting
+together as a call begins can abort the process ([research](specs/025-show-timing/research.md)). `record` calls it too,
+but only after the session has started, which can be too late.
 
 ## Audio tests: when the agent misheard
 

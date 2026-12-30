@@ -122,7 +122,7 @@ def _when(event: Event) -> str:
     if isinstance(event, TurnEvent) and event.spoke_from_ms is not None:
         if event.spoke_to_ms is not None:
             return f"{event.spoke_from_ms / 1000:.1f}-{event.spoke_to_ms / 1000:.1f} s"
-        return f"{event.spoke_from_ms / 1000:.1f} s"
+        return f"from {event.spoke_from_ms / 1000:.1f} s"
     return f"{event.offset_ms / 1000:.1f} s"
 
 

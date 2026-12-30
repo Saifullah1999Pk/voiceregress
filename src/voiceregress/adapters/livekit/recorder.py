@@ -39,7 +39,7 @@ WARM_RATES = (
 
 def warm_up(proc: Any = None, *, _resampler: Any = None) -> bool:
     """Runs LiveKit's resampler once for each common pair of rates and each quality; True when it ran. ``proc`` is
-    ignored: it can be the worker's ``prewarm_fnc`` as it is.
+    ignored, so a worker with no prewarm of its own can pass ``warm_up`` as it is; otherwise call it from that one.
 
     LiveKit's resampler (soxr, in its native library) sets up a cache on first use with no lock, and grows it the same
     way. Two threads doing that at once abort the whole process ("Assertion failed: LSX_FFT_BR == NULL"), as a call

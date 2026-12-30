@@ -68,3 +68,7 @@ with 16 threads making their first resampler at once, 2 of 30 runs hit the resam
 - Importing a recording again over a call stored by 0.15.0 no longer reports different content because of fields an
   older release left empty; a real difference says how to replace the stored call.
 - Tests pin equal start and end times, and `show` with only a start.
+
+Scoped re-review of the fixes: 0 critical, 0 important, 2 minor, fixed: the README told users to pass `warm_up` as
+`prewarm_fnc`, which would replace a prewarm that loads models (now: call it from yours, or `setup_fnc`); a start
+without an end now shows as "from 1.5 s". Long tool results stay in full, on one line.
