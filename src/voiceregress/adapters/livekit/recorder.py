@@ -25,6 +25,39 @@ from voiceregress.adapters.folder_writer import FolderWriter, new_folder, write_
 
 logger = logging.getLogger("voiceregress.recorder")
 
+# Rates LiveKit agents convert between: recognisers (8-16 kHz), speech (22.05-24 kHz), WebRTC (48 kHz).
+WARM_RATES = (
+    (48000, 16000),
+    (16000, 48000),
+    (24000, 48000),
+    (48000, 24000),
+    (44100, 48000),
+    (22050, 48000),
+    (8000, 16000),
+)
+
+
+def warm_up(*, _resampler: Any = None) -> bool:
+    """Runs LiveKit's resampler once for each common pair of rates; True when it ran.
+
+    LiveKit's resampler (soxr, in its native library) sets up a cache on first use with no lock, and grows it the same
+    way. Two threads doing that at once abort the whole process ("Assertion failed: LSX_FFT_BR == NULL"), as a call
+    starts and several audio streams begin together. Call this once when the worker process starts (``prewarm``),
+    before any call; ``record`` calls it too. A failure is logged, never raised."""
+    try:
+        from livekit import rtc
+
+        make = _resampler or rtc.AudioResampler
+        for source, target in WARM_RATES:
+            resampler = make(source, target, num_channels=1)
+            samples = source // 10  # 100 ms of silence
+            resampler.push(rtc.AudioFrame(bytes(2 * samples), source, 1, samples))
+            resampler.flush()
+        return True
+    except Exception as exc:
+        logger.warning(f"voiceregress recorder: could not warm LiveKit's resampler: {type(exc).__name__}: {exc}")
+        return False
+
 
 def _item(item: Any) -> dict[str, Any]:
     """An item as LiveKit's session report writes it, so both files have one shape."""
@@ -233,8 +266,13 @@ async def record(
     agent_version: str | None = None,
     audio: bool = True,
     _recorder_io: Any = RecorderIO,
+    _warm: Any = warm_up,
 ) -> Path | None:
     """Starts recording this job's call into a new folder inside ``folder``; returns it, or None if it cannot."""
+    try:  # before the recorder's own resampler: see warm_up
+        _warm()
+    except Exception as exc:
+        logger.warning(f"voiceregress recorder: could not warm LiveKit's resampler: {type(exc).__name__}: {exc}")
     try:
         # rooms for inbound phone calls are named after the caller's number: new_folder keeps it out of the call id
         target = new_folder(Path(folder), str(getattr(ctx.room, "name", "") or "call"))
