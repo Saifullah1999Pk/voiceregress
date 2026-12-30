@@ -112,26 +112,33 @@ def _describe(event: Event) -> str:
     return f"tool call: {event.name}" if isinstance(event, ToolCallEvent) else f"tool result: {event.content}"
 
 
+def _secs(ms: int) -> str:
+    """Seconds, with a second decimal below a tenth so a short time does not read as none."""
+    return f"{ms / 1000:.1f}" if abs(ms) >= 100 else f"{ms / 1000:.2f}"
+
+
 def _when(event: Event) -> str:
     """When it was spoken, if the record says; otherwise when it was added."""
-    if isinstance(event, TurnEvent) and event.spoke_from_ms is not None and event.spoke_to_ms is not None:
-        return f"{event.spoke_from_ms / 1000:.1f}-{event.spoke_to_ms / 1000:.1f} s"
+    if isinstance(event, TurnEvent) and event.spoke_from_ms is not None:
+        if event.spoke_to_ms is not None:
+            return f"{event.spoke_from_ms / 1000:.1f}-{event.spoke_to_ms / 1000:.1f} s"
+        return f"{event.spoke_from_ms / 1000:.1f} s"
     return f"{event.offset_ms / 1000:.1f} s"
 
 
 def _timing_notes(call: CallRecord) -> dict[int, list[str]]:
     notes: dict[int, list[str]] = {}
     for reply in replies(call):
-        seconds = abs(reply.after_ms) / 1000
+        seconds = _secs(abs(reply.after_ms))
         text = (
-            f"replied {seconds:.1f} s after the caller stopped"
+            f"replied {seconds} s after the caller stopped"
             if reply.after_ms >= 0
-            else f"began {seconds:.1f} s before the caller stopped"
+            else f"began {seconds} s before the caller stopped"
         )
         notes.setdefault(reply.event_seq, []).append(text)
     for cutoff in cut_offs(call):
         into = cutoff.into_ms
-        text = "cut off" if into is None else f"cut off: the caller began {into / 1000:.1f} s in"
+        text = "cut off" if into is None else f"cut off: the caller began {_secs(into)} s in"
         notes.setdefault(cutoff.event_seq, []).append(text)
     return notes
 
@@ -140,9 +147,11 @@ def _show(config: Config, args: argparse.Namespace) -> int:
     call = FileCallStore(config.store).get(args.call_id)
     notes = _timing_notes(call)
     print(f"{call.call_id}: {len(call.events)} event{'' if len(call.events) == 1 else 's'}")
+    width = max((len(_when(e)) for e in call.events), default=0)
     for event in call.events:
         said = f"  [{'; '.join(notes[event.seq])}]" if event.seq in notes else ""
-        print(f"{event.seq:>4}  {_when(event):<9}  {_describe(event)}{said}")
+        text = " ".join(_describe(event).split())  # one line per event
+        print(f"{event.seq:>4}  {_when(event):<{width}}  {text}{said}")
     return 0
 
 
@@ -154,9 +163,14 @@ def _timing_line(call: CallRecord) -> str | None:
     if measured := replies(call):
         slowest = max(measured, key=lambda r: r.after_ms)
         many = "reply" if len(measured) == 1 else "replies"
-        parts.append(
-            f"{len(measured)} {many} measured, slowest {slowest.after_ms / 1000:.1f} s (event {slowest.event_seq})"
+        wait = (
+            f"{_secs(slowest.after_ms)} s"
+            if slowest.after_ms >= 0
+            else f"began {_secs(-slowest.after_ms)} s before the caller stopped"
         )
+        parts.append(f"{len(measured)} {many} measured, slowest {wait} (event {slowest.event_seq})")
+    else:
+        parts.append("no reply could be measured")
     if cuts := cut_offs(call):
         which = ", ".join(str(c.event_seq) for c in cuts)
         parts.append(f"the agent was cut off at event{'' if len(cuts) == 1 else 's'} {which}")

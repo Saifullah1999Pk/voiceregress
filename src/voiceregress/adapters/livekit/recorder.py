@@ -37,8 +37,9 @@ WARM_RATES = (
 )
 
 
-def warm_up(*, _resampler: Any = None) -> bool:
-    """Runs LiveKit's resampler once for each common pair of rates; True when it ran.
+def warm_up(proc: Any = None, *, _resampler: Any = None) -> bool:
+    """Runs LiveKit's resampler once for each common pair of rates and each quality; True when it ran. ``proc`` is
+    ignored: it can be the worker's ``prewarm_fnc`` as it is.
 
     LiveKit's resampler (soxr, in its native library) sets up a cache on first use with no lock, and grows it the same
     way. Two threads doing that at once abort the whole process ("Assertion failed: LSX_FFT_BR == NULL"), as a call
@@ -48,11 +49,12 @@ def warm_up(*, _resampler: Any = None) -> bool:
         from livekit import rtc
 
         make = _resampler or rtc.AudioResampler
-        for source, target in WARM_RATES:
-            resampler = make(source, target, num_channels=1)
-            samples = source // 10  # 100 ms of silence
-            resampler.push(rtc.AudioFrame(bytes(2 * samples), source, 1, samples))
-            resampler.flush()
+        for quality in rtc.AudioResamplerQuality:  # speech recognisers' input uses HIGH, voice detection QUICK
+            for source, target in WARM_RATES:
+                resampler = make(source, target, num_channels=1, quality=quality)
+                samples = source // 10  # 100 ms of silence
+                resampler.push(rtc.AudioFrame(bytes(2 * samples), source, 1, samples))
+                resampler.flush()
         return True
     except Exception as exc:
         logger.warning(f"voiceregress recorder: could not warm LiveKit's resampler: {type(exc).__name__}: {exc}")

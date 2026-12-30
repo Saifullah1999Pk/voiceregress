@@ -637,7 +637,7 @@ def test_warm_up_runs_the_resampler_once_for_each_common_rate():
     made, pushed = [], []
 
     class Counting:
-        def __init__(self, source, target, num_channels):
+        def __init__(self, source, target, num_channels, quality):
             made.append((source, target, num_channels))
             self.pushed = 0
 
@@ -650,8 +650,8 @@ def test_warm_up_runs_the_resampler_once_for_each_common_rate():
             return []
 
     assert warm_up(_resampler=Counting) is True
-    assert made == [(s, t, 1) for s, t in WARM_RATES]
-    assert pushed == [s for s, _ in WARM_RATES]
+    assert set(made) == {(s, t, 1) for s, t in WARM_RATES}
+    assert sorted(pushed) == sorted(s for s, _, _ in made)
     assert (48000, 16000) in WARM_RATES and (24000, 48000) in WARM_RATES
 
 
@@ -713,3 +713,26 @@ def test_a_warm_up_that_raises_does_not_stop_the_recording(tmp_path):
     session = FakeSession()
     folder = asyncio.run(record(FakeJob(session), session, tmp_path, agent_name="a", audio=False, _warm=boom))
     assert folder is not None and (folder / "recording.json").exists()
+
+
+def test_warm_up_warms_every_quality_and_works_as_livekits_prewarm():
+    from livekit import rtc
+
+    from voiceregress.adapters.livekit.recorder import WARM_RATES, warm_up
+
+    made = []
+
+    class Counting:
+        def __init__(self, source, target, num_channels, quality):
+            made.append((source, target, quality))
+
+        def push(self, frame):
+            return []
+
+        def flush(self):
+            return []
+
+    assert warm_up(object(), _resampler=Counting) is True  # LiveKit calls prewarm_fnc(proc)
+    qualities = {q for _, _, q in made}
+    assert qualities == set(rtc.AudioResamplerQuality)
+    assert len(made) == len(WARM_RATES) * len(qualities)

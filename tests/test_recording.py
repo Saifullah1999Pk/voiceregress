@@ -491,7 +491,6 @@ def test_speech_before_the_first_item_moves_the_start_of_the_call(folder):
         {"started_speaking_at": "soon", "stopped_speaking_at": T0 + 2},
         {"started_speaking_at": T0 + 2, "stopped_speaking_at": T0 + 1},
         {"started_speaking_at": None, "stopped_speaking_at": None},
-        {"started_speaking_at": T0 + 1},
         {},
         "not metrics",
         {"started_speaking_at": float("nan"), "stopped_speaking_at": T0 + 2},
@@ -501,6 +500,7 @@ def test_speech_before_the_first_item_moves_the_start_of_the_call(folder):
     ],
 )
 def test_times_that_cannot_be_used_are_left_out(folder, metrics):
+    # Changed test (reason): a start without an end is now kept (review: realtime models give only a start)
     call = RecordingSource().load(write_timed(folder, {"Bundu Khan, hello.": metrics}))
     first = call.events[0]
     assert (first.spoke_from_ms, first.spoke_to_ms) == (None, None)
@@ -511,3 +511,37 @@ def test_a_record_without_times_is_unchanged(folder):
     call = RecordingSource().load(folder())
     assert all(getattr(e, "spoke_from_ms", None) is None for e in call.events)
     assert "spoke_from_ms" not in call.model_dump_json(exclude_none=True)
+
+
+# Milestone 25 review.
+def test_equal_start_and_stop_times_are_kept(folder):
+    call = RecordingSource().load(write_timed(folder, {"Bundu Khan, hello.": spoken("user", 1.0, 1.0)}))
+    assert (call.events[0].spoke_from_ms, call.events[0].spoke_to_ms) == (1000, 1000)
+
+
+def test_a_start_without_an_end_is_kept(folder):
+    """Realtime models give the caller's message only a start."""
+    call = RecordingSource().load(write_timed(folder, {"Bundu Khan, hello.": {"started_speaking_at": T0 + 1.0}}))
+    assert (call.events[0].spoke_from_ms, call.events[0].spoke_to_ms) == (1000, None)
+
+
+@pytest.mark.parametrize("at", [1.0, T0 - 7200, T0 + 3 * 86400])
+def test_a_time_off_the_calls_clock_is_left_out_and_listed(folder, at):
+    call = RecordingSource().load(
+        write_timed(folder, {"Bundu Khan, hello.": {"started_speaking_at": at, "stopped_speaking_at": at + 1}})
+    )
+    assert (call.events[0].spoke_from_ms, call.events[0].spoke_to_ms) == (None, None)
+    assert call.started_at.timestamp() == pytest.approx(T0, abs=0.001)
+    assert any("speaking time" in g for g in call.gaps)
+
+
+def test_only_the_callers_and_the_agents_messages_carry_times(folder):
+    call = RecordingSource().load(write_timed(folder, {"You are a customer.": spoken("system", -5.0, -4.0)}))
+    assert call.started_at.timestamp() == pytest.approx(T0, abs=0.001)
+
+
+def test_without_the_report_the_call_ends_after_the_last_speech(folder):
+    path = write_timed(folder, {"It is 1,750.": spoken("user", 8.0, 20.0)})
+    (path / "session_report.json").unlink()
+    call = RecordingSource().load(path)
+    assert call.ended_at.timestamp() >= T0 + 20 - 0.001

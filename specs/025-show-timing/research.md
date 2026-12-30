@@ -50,3 +50,21 @@ proof). Slowest replies in those calls: 2.9 to 8.3 s.
   delivery address is House 12, Street 4,": the cut came before the city. A pattern that needs the end of an address
   misses a cut-off one; the README's advice to write patterns that match a part holds.
 - Not measured: Pipecat records (they carry no speaking times yet).
+
+## Independent review
+
+0 critical, 0 important, 10 minor, all fixed test-first. The reviewer imported all 8 recordings on disk with main's
+and this branch's importer: without times, every offset, start, end and audio start is the same. In a fresh process
+with 16 threads making their first resampler at once, 2 of 30 runs hit the resampler's assert without `warm_up` and
+0 of 40 with it. Fixed:
+- A speaking time on another clock (more than 10 min before the call's first item or 1 h after its last) is left out
+  and listed in the gaps, instead of moving the start of the call to 1970.
+- A start without an end is kept: a realtime model gives the caller's message only a start.
+- Only the caller's and the agent's messages carry times; the call's end covers the last speech.
+- `warm_up` warms every resampler quality (speech recognisers use HIGH, voice detection QUICK) and takes LiveKit's
+  `prewarm_fnc` argument; the README says `record`'s own warm-up can come too late.
+- `show` keeps its columns in line and each event on one line; `check` says when no reply could be measured, reads
+  times under 0.1 s with two decimals, and words a slowest reply that began early.
+- Importing a recording again over a call stored by 0.15.0 no longer reports different content because of fields an
+  older release left empty; a real difference says how to replace the stored call.
+- Tests pin equal start and end times, and `show` with only a start.

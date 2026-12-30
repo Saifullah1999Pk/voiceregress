@@ -42,8 +42,13 @@ class FileCallStore:
             with self._path(call.call_id).open("x", encoding="utf-8", newline="\n") as file:
                 file.write(text)
         except FileExistsError:
-            if self._path(call.call_id).read_text(encoding="utf-8") != text:
-                raise StoreError(f"call {call.call_id} is already stored with different content") from None
+            path = self._path(call.call_id)
+            stored = JsonCallSource().load(path)  # by content: a field an older release left out is not a change
+            if stored.model_dump(mode="json", exclude_none=True) != call.model_dump(mode="json", exclude_none=True):
+                raise StoreError(
+                    f"call {call.call_id} is already stored with different content: a stored call is never "
+                    f"overwritten; delete {path} to store this one instead"
+                ) from None
 
     def get(self, call_id: str) -> CallRecord:
         if call_id not in self.ids():

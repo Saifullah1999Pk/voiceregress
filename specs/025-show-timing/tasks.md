@@ -9,5 +9,5 @@
 - [x] T005 Tests (fail first): `warm_up`, `record()` calls it and survives its failure (FR-005)
 - [x] T006 `adapters/livekit/recorder.py`
 - [x] T007 SC-001 on the scripted call; SC-003 five calls with the warm-up; README, docs, `specs/README.md` row 25, `research.md`; suite, ruff, mypy, mutations
-- [ ] T008 Independent review; fixes test-first
+- [x] T008 Independent review; fixes test-first
 - [ ] T009 PR, CI, merge, release; notes

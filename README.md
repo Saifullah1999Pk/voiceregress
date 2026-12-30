@@ -150,11 +150,13 @@ voiceregress show 20261230-060933
 `show` lists a stored call's events with when each was spoken, how long after the caller stopped the agent began, and
 where the agent was cut off and how far into its turn the caller began. `check` adds one line: the replies measured, the
 slowest, and the turns cut off. The times come from LiveKit's session report, so recordings made with the LiveKit
-recorder have them; other records are shown without times.
+recorder have them, except that with a realtime model the caller's turns have only a start, so its replies are not
+measured. Other records are shown without times.
 
-On a LiveKit agent, call `voiceregress.adapters.livekit.recorder.warm_up()` when the worker process starts (in
-`prewarm`). LiveKit's resampler sets up a shared table on first use with no lock, and two audio streams starting
-together as a call begins can abort the process ([research](specs/025-show-timing/research.md)). `record` calls it too.
+On a LiveKit agent, pass `voiceregress.adapters.livekit.recorder.warm_up` as the worker's `prewarm_fnc` (or call it when
+the process starts). LiveKit's resampler sets up a shared table on first use with no lock, and two audio streams
+starting together as a call begins can abort the process ([research](specs/025-show-timing/research.md)). `record` calls
+it too, but only after the session has started, which can be too late.
 
 ## Audio tests: when the agent misheard
 
