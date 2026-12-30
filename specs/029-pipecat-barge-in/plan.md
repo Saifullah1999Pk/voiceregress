@@ -4,8 +4,9 @@
 the project's processors from the `session` target and runs `[clip, *processors, agent, collector]` in a Pipecat
 pipeline: the clip source plays the clip in real time; the agent processor, after the user aggregator, sends the
 output transport's speaking frames back (upstream) at the recorded spans (and a moment of speech first when the agent had
-spoken before the clip); the collector notes the caller's messages the aggregator writes (each `LLMContextFrame`
-it pushes downstream), its turns (`UserStartedSpeakingFrame` / `UserStoppedSpeakingFrame`) and errors. `run`
+spoken before the clip); a watcher before the aggregator notes the recogniser's words and voice-activity frames, the last processor the
+caller's turns (`UserStartedSpeakingFrame` / `UserStoppedSpeakingFrame`) and errors; heard is the caller's messages
+added to the aggregator's conversation, read before the pipeline is cancelled. `run`
 picks the driver by `config.driver`. `draft-audio --over-agent` accepts Pipecat recordings.
 **Spec:** `specs/029-pipecat-barge-in/spec.md`. **Constitution check:** passes. The core imports no framework (II);
 clips stay out of repositories (VII); error vs failure (V); test-first (VI).

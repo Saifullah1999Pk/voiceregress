@@ -394,3 +394,25 @@ def test_a_line_without_speaking_times_says_which_recordings_have_them(call_data
         DraftError, match=r"LiveKit recording imported by voiceregress 0\.16.*Pipecat recording made by"
     ):
         barge_in_window(timed(call_data, {1: (0, 1000)}), 5)
+
+
+# Review of Milestone 29.
+def test_the_agents_speech_past_the_clips_end_keeps_its_length(call_data):
+    """A mute while the agent speaks lasts until it stops: words the recogniser gives after the clip are muted then."""
+    from voiceregress.regression.draft import barge_in_window
+
+    call = timed(call_data, {1: (100, 3000), 5: (1000, 1500)})
+    start, end, spans, _ = barge_in_window(call, 5)
+    assert (start, end) == (0, 2000)
+    assert [(s.from_ms, s.to_ms) for s in spans] == [(100, 3000)]
+
+
+def test_a_pipecat_barge_in_test_verifies_against_the_call(call_data):
+    from voiceregress.regression.draft import draft_audio
+    from voiceregress.schema.cases import AudioClip
+
+    call_data["source"]["framework"] = "pipecat"
+    call = timed(call_data, {1: (0, 1000), 5: (800, 1500)})
+    clip = AudioClip(file="clips/x.wav", sha256="ab" * 32, sample_rate=16000, from_ms=0, to_ms=2000)
+    case = draft_audio(call, 5, said="It's 1,450 rupees.", heard=None, number=1450, clip=clip, over_agent=True)
+    assert verify(call, case)  # the call heard 1,750

@@ -303,3 +303,47 @@ async def test_a_turn_that_opens_only_with_a_late_transcript_is_waited_for(tmp_p
     target = session_of(stt=LateSTT(), start=TranscriptionUserTurnStartStrategy)
     seen = await run(tmp_path, a_test(tmp_path), target)
     assert (seen.heard, seen.error) == (" ".join(WORDS), None)
+
+
+# Review of Milestone 29.
+class DelayedSTT(WordsSTT):
+    """Gives each word 0.8 s after it was said, as a streaming recogniser's finals come."""
+
+    async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        if isinstance(frame, TranscriptionFrame):
+            self.create_task(self._later(frame, direction))
+            return
+        await super().push_frame(frame, direction)
+
+    async def _later(self, frame, direction):
+        await asyncio.sleep(0.8)
+        await STTService.push_frame(self, frame, direction)
+
+
+async def test_touching_spans_are_one_stretch_of_speech(tmp_path):
+    """The second span's start must not come before the first one's stop: the caller would be unmuted."""
+    seen = await run(
+        tmp_path, a_test(tmp_path, spans=((0, 1000), (1000, 2700))), session_of(mutes=[AlwaysUserMuteStrategy])
+    )
+    assert (seen.heard, seen.error) == ("", None)
+
+
+async def test_the_agents_speech_past_the_clip_mutes_the_late_words(tmp_path):
+    seen = await run(
+        tmp_path, a_test(tmp_path, spans=((0, 3600),)), session_of(stt=DelayedSTT(), mutes=[AlwaysUserMuteStrategy])
+    )
+    assert (seen.heard, seen.error) == ("", None)
+
+
+async def test_no_task_of_the_replay_is_left_running(tmp_path):
+    await run(tmp_path, a_test(tmp_path), session_of())
+    await asyncio.sleep(0.1)
+    left = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+    assert not [t for t in left if "_play" in repr(t) or "speak" in repr(t)], left
+
+
+async def test_touching_spans_never_say_the_agent_stopped_between_them(tmp_path):
+    seen = []
+    await run(tmp_path, a_test(tmp_path, spans=((300, 800), (800, 1300))), session_of(seen=seen))
+    kinds = [s[1] for s in seen if s != "loud"]
+    assert kinds.count("BotStartedSpeakingFrame") == kinds.count("BotStoppedSpeakingFrame") == 1, seen

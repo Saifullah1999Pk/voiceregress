@@ -54,3 +54,24 @@ same both times), free and offline:
 
 A test with `heard: hello` passes the first and fifth, and fails the others, each saying what was heard. The same clip
 as an audio test (the recogniser alone, `AudioDriver`) heard the whole line (measured once).
+
+## Review
+
+0 critical, 5 important, 10 minor. The design was confirmed against Pipecat 1.19 and 1.17: the aggregator's mute acts
+on the state its strategies keep from the agent's start and stop frames, which reach it upstream on a call; without a
+model, voice or assistant aggregator it writes the same caller messages.
+- **Important, fixed: touching spans unmuted the caller** (each span its own task, the second's start before the
+  first's stop). Spans are now spoken in order from one task on the clip's clock, touching ones as one stretch.
+- **Important, fixed: the draft cut the agent's speech at the clip's end**, so the replay unmuted there and late
+  finals of a streaming recogniser got through. Spans keep their recorded length (both frameworks).
+- **Important, fixed: the clip's task outlived the run** (Pipecat warned of a dangling task). It is cancelled when the
+  run ends.
+- **Important, fixed: a test passed with the open-turn wait removed**: the pipeline's cancel writes a turn left open,
+  and the conversation was read after it. It is read before the cancel now; the time-limit test isolates the open turn.
+- **Important, documented: a pause inside one agent turn is replayed as speech** (the Pipecat recorder keeps one
+  stretch per turn). Recording each stretch is a change to the record, for later; the README and ADR say so.
+- Minor, fixed: voice-activity frames are watched in both directions (a detector in front of the recogniser); the
+  agent's first "still speaking" frame comes at once; a test pins verify on a Pipecat barge-in test; the README's
+  recordings sentence names Pipecat; the plan describes the code. Accepted: the processors are built once to check
+  them and once to run (as on LiveKit); a pipeline that does not stop is an error and may leave its tasks; default
+  pipeline settings; Pipecat's deprecated `PipelineTask` (as the audio driver; it works through 1.x).

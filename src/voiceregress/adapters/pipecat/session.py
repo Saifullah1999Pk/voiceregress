@@ -79,6 +79,7 @@ class _Clip(FrameProcessor):
         self._audio, self._run = audio, run
         self._size = audio.rate * FRAME_MS // 1000
         self._began: float | None = None
+        self._task: asyncio.Task[None] | None = None
         self.t0 = 0.0
 
     @property
@@ -94,8 +95,14 @@ class _Clip(FrameProcessor):
             self._run.fail(str(frame.error))
         await self.push_frame(frame, direction)
         if isinstance(frame, StartFrame):
-            self.create_task(self._play())
+            self._task = self.create_task(self._play())
             self._run.started.set()
+
+    async def stop(self) -> None:
+        """The run is over: no more audio."""
+        if self._task is not None:
+            task, self._task = self._task, None
+            await self.cancel_task(task)
 
     async def _play(self) -> None:
         silence = bytes(2 * self._size)
@@ -117,8 +124,9 @@ class _Clip(FrameProcessor):
 
 
 class _Watch(FrameProcessor):
-    """Just before the user aggregator: the recogniser's words and the voice-activity frames the aggregator sends back
-    (a recogniser that transcribes when the speech stops is still working until its words come)."""
+    """Just before the user aggregator: the recogniser's words and the voice-activity frames (the aggregator's, sent
+    back, or a detector's in front of the recogniser): one that transcribes when the speech stops is still working
+    until its words come."""
 
     def __init__(self, run: _Run) -> None:
         super().__init__()
@@ -130,9 +138,9 @@ class _Watch(FrameProcessor):
             self._run.note()
             if isinstance(frame, TranscriptionFrame):
                 self._run.stopped = None
-        elif isinstance(frame, VADUserStartedSpeakingFrame) and direction == FrameDirection.UPSTREAM:
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
             self._run.note()
-        elif isinstance(frame, VADUserStoppedSpeakingFrame) and direction == FrameDirection.UPSTREAM:
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self._run.note()
             self._run.stopped = time.monotonic()
         await self.push_frame(frame, direction)
@@ -156,16 +164,24 @@ class _Agent(FrameProcessor):
         the transport, where none of the replay's processors are)."""
         await self.push_frame(frame_type(), FrameDirection.UPSTREAM)
 
-    async def speak(self, seconds: float) -> None:
-        started = time.monotonic()
-        await self._say(BotStartedSpeakingFrame)
-        try:
-            while (left := started + seconds - time.monotonic()) > 0:
-                await asyncio.sleep(min(SPEAKING_EVERY_SECS, left))
-                if time.monotonic() < started + seconds:
+    async def speak(self, stretches: list[tuple[float, float]]) -> None:
+        """Speaks each stretch, (start, end) on the clock of ``time.monotonic``, in order from one task, so each ends
+        before the next begins; stretches that touch or overlap are one."""
+        merged: list[list[float]] = []
+        for begin, end in sorted(stretches):
+            if merged and begin <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([begin, end])
+        for begin, end in merged:
+            await asyncio.sleep(max(0.0, begin - time.monotonic()))
+            await self._say(BotStartedSpeakingFrame)
+            try:
+                while time.monotonic() < end:
                     await self._say(BotSpeakingFrame)
-        finally:
-            await self._say(BotStoppedSpeakingFrame)
+                    await asyncio.sleep(max(0.0, min(SPEAKING_EVERY_SECS, end - time.monotonic())))
+            finally:
+                await self._say(BotStoppedSpeakingFrame)
 
 
 class _Last(FrameProcessor):
@@ -265,7 +281,9 @@ class SessionDriver:
             runner = asyncio.create_task(PipelineRunner(handle_sigint=False).run(task))
             try:
                 error = await self._replay(case, run, clip, agent, runner)
+                heard = " ".join(_callers(aggregator, skip))  # before the cancel, which writes a turn left open
             finally:
+                await clip.stop()
                 if not runner.done():
                     await task.cancel()
                 done, _ = await asyncio.wait({runner}, timeout=STOP_SECS)
@@ -279,7 +297,7 @@ class SessionDriver:
             return Observation(error=error, model=model)
         if not done:
             return Observation(error=f"the replay's pipeline did not stop within {STOP_SECS:g} s", model=model)
-        return Observation(heard=" ".join(_callers(aggregator, skip)), model=model)
+        return Observation(heard=heard, model=model)
 
     async def _replay(
         self, case: TestCase, run: _Run, clip: _Clip, agent: _Agent, runner: asyncio.Task[Any]
@@ -291,18 +309,12 @@ class SessionDriver:
             started.cancel()
             return None if run.errors or runner.done() else f"the pipeline did not start within {self._timeout:g} s"
         if case.agent_first_spoke_before_ms is not None:  # the agent's speech earlier in the call
-            await agent.speak(FIRST_WORDS_SECS)
+            now = time.monotonic()
+            await agent.speak([(now, now + FIRST_WORDS_SECS)])
             await asyncio.sleep(BEFORE_GAP_SECS)
         clip.begin()
-
-        async def speak(begin: float, seconds: float) -> None:
-            await asyncio.sleep(max(0.0, clip.t0 + begin - time.monotonic()))
-            await agent.speak(seconds)
-
-        spoken = [
-            asyncio.ensure_future(speak(span.from_ms / 1000, (span.to_ms - span.from_ms) / 1000))
-            for span in case.agent_speech or []
-        ]
+        spans = [(clip.t0 + s.from_ms / 1000, clip.t0 + s.to_ms / 1000) for s in case.agent_speech or []]
+        spoken = [asyncio.ensure_future(agent.speak(spans))]
         try:
             end = clip.t0 + clip.seconds
             while time.monotonic() < end and not run.errors and not runner.done():

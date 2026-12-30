@@ -293,7 +293,8 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
     end = line.spoke_to_ms + TAIL_MS
     inside = [(n, t) for n, t in timed if t[0] < end and t[1] > start]  # also the agent's speech in the lead and tail
     merged: list[list[int]] = []  # recorded turns that overlap are one span
-    for a, b in sorted((max(0, a - start), min(end, b) - start) for _, (a, b) in inside):
+    # the agent's speech keeps its length past the clip: a mute while it speaks holds until it stops
+    for a, b in sorted((max(0, a - start), b - start) for _, (a, b) in inside):
         if merged and a <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], b)
         else:
