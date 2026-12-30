@@ -55,3 +55,20 @@ drafts as the first step and verifies.
   changed: history is not checked against the numbers; a context the app queues itself, or a second assistant
   aggregator sharing the call's context, is not counted (two answers would share a number: the words-only refusal and
   the result checks catch most).
+
+## Second re-review
+
+0 critical, 2 important, 5 minor.
+- **Important: OpenAI Live and Soniox push an answer's start only for spoken turns**, so a call made right after a
+  result (answered with no new context) still shared the earlier call's number. Now the recorder keeps which
+  announcement (`FunctionCallsStartedFrame`, which Pipecat sends for each answer's calls together) each call came in:
+  a write holding calls of two announcements means two answers with no request between, and numbering stops, with a
+  note. Parallel calls of one answer stay numbered.
+- **Important: code words that open a reply** (a filler before the model's first words) are still taken for the
+  model's first step. This was so before the milestone and is so on LiveKit; marking such turns in the record is a
+  change for both frameworks, so the README now says it plainly instead of claiming otherwise.
+- Minor, fixed: a `TTSSpeakFrame` that never goes in the context (`append_to_context=False`) takes no message; the
+  code's pending words are dropped at the caller's next line; tests pin that a filler takes one message only.
+- Minor, accepted (each refuses, never drafts a wrong step, or needs identical text from code and model): a failover's
+  retry or a speculative answer start stops the numbering; the model saying exactly the filler's words before the
+  filler's own message is written swaps the two; a request never answered leaves the next answer counted as asked.

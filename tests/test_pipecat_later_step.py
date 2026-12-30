@@ -442,3 +442,84 @@ async def test_a_code_filler_cut_short_is_still_the_codes_and_the_models_words_s
         [SYS, ASK, booked, cut],
     )
     assert got[1:] == [("turn", "Booked.", 2), ("turn", "One moment", None)]
+
+
+# Second re-review of Milestone 28.
+def announced(*call_ids):
+    """Pipecat announces an answer's tool calls together."""
+    from pipecat.frames.frames import FunctionCallFromLLM, FunctionCallsStartedFrame
+
+    return FunctionCallsStartedFrame(function_calls=[FunctionCallFromLLM("check", c, {}, None) for c in call_ids])
+
+
+def called(call_id):
+    return {
+        "role": "assistant",
+        "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "check", "arguments": "{}"}}],
+    }
+
+
+def answered(call_id):
+    return {"role": "tool", "tool_call_id": call_id, "content": "done"}
+
+
+async def test_two_answers_written_at_one_request_stop_the_numbering(tmp_path):
+    """OpenAI Live answers the check's result by booking at once, before the next context: two announcements."""
+    c1, r1, c2, r2 = called("c1"), answered("c1"), called("c2"), answered("c2")
+    got, call = await frames(
+        tmp_path, [SYS, ASK], answer_start(), announced("c1"), announced("c2"), [SYS, ASK, c1, r1, c2, r2]
+    )
+    assert [g[2] for g in got if g[0] == "tool_call"] == [None, None]
+    assert any("answered without a request" in gap for gap in call.gaps)
+
+
+async def test_parallel_calls_of_one_answer_are_numbered(tmp_path):
+    c1, r1, c2, r2 = called("c1"), answered("c1"), called("c2"), answered("c2")
+    got, _ = await frames(tmp_path, [SYS, ASK], answer_start(), announced("c1", "c2"), [SYS, ASK, c1, r1, c2, r2])
+    assert [g[2] for g in got if g[0] == "tool_call"] == [2, 2]
+
+
+async def test_a_filler_never_put_in_the_context_takes_nothing(tmp_path):
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    hold = said("Please hold.")
+    got, _ = await frames(
+        tmp_path, [SYS, ASK], answer_start(), TTSSpeakFrame("Please hold.", append_to_context=False), [SYS, ASK, hold]
+    )
+    assert got[-1] == ("turn", "Please hold.", 2)  # the model's own words, though the code had said the same
+
+
+async def test_a_filler_takes_one_message_and_is_gone_at_the_callers_next_line(tmp_path):
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    filler, ask2, later = said("One moment."), {"role": "user", "content": "And Monday?"}, said("One moment.")
+    got, _ = await frames(
+        tmp_path,
+        [SYS, ASK],
+        answer_start(),
+        TTSSpeakFrame("One moment."),
+        TTSSpeakFrame("One moment."),
+        [SYS, ASK, filler],  # one filler said, the other not kept (cut before a word)
+        [SYS, ASK, filler, ask2],
+        answer_start(),
+        [SYS, ASK, filler, ask2, later],  # the model's own words after the caller's next line
+    )
+    assert got[1] == ("turn", "One moment.", None) and got[-1] == ("turn", "One moment.", 4)
+
+
+async def test_a_filler_takes_only_the_message_that_said_it(tmp_path):
+    """The model may say the filler's words itself, later in the same reply: that message is the model's."""
+    from pipecat.frames.frames import TTSSpeakFrame
+
+    filler, c1, r1, again = said("One moment."), called("c1"), answered("c1"), said("One moment.")
+    got, _ = await frames(
+        tmp_path,
+        [SYS, ASK],
+        answer_start(),
+        TTSSpeakFrame("One moment."),
+        announced("c1"),
+        [SYS, ASK, filler, c1, r1],
+        answer_start(),
+        [SYS, ASK, filler, c1, r1, again],
+    )
+    assert got[1] == ("turn", "One moment.", None) and got[-1] == ("turn", "One moment.", 3)

@@ -326,7 +326,9 @@ before you publish a test made from it.
   OpenAI Live; a failover that asks again counts too): the record then says so and keeps the old rule. Pipecat's context
   keeps a reply's parallel tool calls as separate messages and its words after them; from 0.19 the recorder writes, with
   each step, the request to the model at which it first was in the context, and `draft` uses that to tell which answer
-  of the model each step was. Words the agent's own code spoke (`TTSSpeakFrame`) are not taken for the model's.
+  of the model each step was. Words the agent's own code spoke (`TTSSpeakFrame`) take no number, so a finding on them
+  is not drafted as the model's; but if they open a reply, its first step is still taken for the model's (as on
+  LiveKit).
 - Run the agent's own checks on a tool call. It tests what the model asks for.
 - Find names, or addresses you gave no pattern for.
 
