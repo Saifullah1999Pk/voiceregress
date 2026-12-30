@@ -38,14 +38,15 @@ voiceregress run --repeat 20 --interval 5
 ```
 
 `run` exits with 0 when everything passed, 1 when a test failed, and 2 when a test could not run (provider down, not
-approved, agent could not be built). CI can tell a regression from an outage. On Pipecat a tool call the model asked
-for is judged also when Pipecat dropped it or could not read it, on its OpenAI-style, OpenAI Responses, Anthropic,
-AWS Bedrock and Google interactions services: its arguments, when they are no JSON object, are kept as written under
+approved, agent could not be built). CI can tell a regression from an outage. On Pipecat a tool call the model asked for
+is judged also when Pipecat dropped it or could not read it, on its OpenAI-style, OpenAI Responses, Anthropic, AWS
+Bedrock and Google interactions services: its arguments, when they are no JSON object, are kept as written under
 `(arguments not a JSON object)`. A reply the model never finished could not run, since what it was asking for is
 unknown: one cut off at a limit (OpenAI-style `length`, Anthropic and Bedrock `max_tokens`, Gemini `MAX_TOKENS`), a
-Gemini stop for anything but a normal end or a withheld reply, a Google interaction that did not complete or whose stream
-never said how it ended, or a stream that broke off. Pipecat only logs these. A reply cut off after a whole tool call could not run too, as what came
-after it is unknown; an agent whose token limit cuts its replies every time sees it in every run.
+Gemini stop for anything but a normal end or a withheld reply, a Google interaction that did not complete or whose
+stream never said how it ended, or a stream that broke off. Pipecat only logs these. A reply cut off after a whole tool
+call could not run too, as what came after it is unknown; an agent whose token limit cuts its replies every time sees it
+in every run.
 
 ## Setting it up
 
