@@ -9,7 +9,7 @@ guide.
 
 | Your agent runs on | Add | You get |
 | --- | --- | --- |
-| LiveKit Agents | `await record(ctx, session, Path("recordings"), agent_name=...)` right after `session.start(...)` | a folder per call, with audio |
+| LiveKit Agents | `await record(ctx, session, Path("recordings"), agent_name=...)` right after `session.start(...)`, and `warm_up()` in `prewarm` | a folder per call, with audio and when each turn was spoken |
 | Pipecat | `PipelineTask(pipeline, observers=[CallRecorder(Path("recordings"), agent_name=...)])` | a folder per call, with the caller's audio |
 | anything else | write one JSON file per call in the call format (`schemas/call-record-v1.json`) | a file per call |
 

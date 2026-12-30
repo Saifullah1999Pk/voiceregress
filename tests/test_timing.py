@@ -92,5 +92,13 @@ def test_only_the_next_caller_turn_is_the_one_that_cut_in():
     assert cut_offs(record) == [CutOff(event_seq=1, into_ms=None)]
 
 
+def test_an_agent_turn_next_is_never_the_caller_cutting_in():
+    record = call(
+        turn("agent", "Hello", 1, (1000, 5000), interrupted=True),
+        turn("agent", "Sorry, go on", 2, (2000, 3000)),
+    )
+    assert cut_offs(record) == [CutOff(event_seq=1, into_ms=None)]
+
+
 def test_a_turn_that_was_not_cut_off_is_not_listed():
     assert cut_offs(call(turn("agent", "Hello", 1, (0, 1000)), turn("caller", "Hi", 2, (500, 900)))) == []

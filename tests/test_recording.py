@@ -495,6 +495,8 @@ def test_speech_before_the_first_item_moves_the_start_of_the_call(folder):
         {},
         "not metrics",
         {"started_speaking_at": float("nan"), "stopped_speaking_at": T0 + 2},
+        {"started_speaking_at": float("-inf"), "stopped_speaking_at": T0 + 2},
+        {"started_speaking_at": T0 + 1, "stopped_speaking_at": float("inf")},
         {"started_speaking_at": True, "stopped_speaking_at": T0 + 2},
     ],
 )

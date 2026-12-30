@@ -634,7 +634,7 @@ def test_signatures_are_found_on_the_sessions_model_once_and_only_as_bytes(tmp_p
 def test_warm_up_runs_the_resampler_once_for_each_common_rate():
     from voiceregress.adapters.livekit.recorder import WARM_RATES, warm_up
 
-    made = []
+    made, pushed = [], []
 
     class Counting:
         def __init__(self, source, target, num_channels):
@@ -643,6 +643,7 @@ def test_warm_up_runs_the_resampler_once_for_each_common_rate():
 
         def push(self, frame):
             assert frame.sample_rate == made[-1][0] and frame.samples_per_channel == made[-1][0] // 10
+            pushed.append(frame.sample_rate)
             return []
 
         def flush(self):
@@ -650,6 +651,7 @@ def test_warm_up_runs_the_resampler_once_for_each_common_rate():
 
     assert warm_up(_resampler=Counting) is True
     assert made == [(s, t, 1) for s, t in WARM_RATES]
+    assert pushed == [s for s, _ in WARM_RATES]
     assert (48000, 16000) in WARM_RATES and (24000, 48000) in WARM_RATES
 
 

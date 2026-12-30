@@ -762,3 +762,60 @@ def test_a_call_without_times_shows_no_timing(project, capsys):
     assert "   5  1.0 s      caller: It’s 1,750 rupees." in out.splitlines()
     assert run("check", "call-1") == 0
     assert "timing" not in capsys.readouterr().out
+
+
+def test_check_names_the_slowest_of_several_replies(project, call_data, capsys):
+    call_data["events"] = [
+        {
+            "type": "turn",
+            "seq": 1,
+            "offset_ms": 1000,
+            "speaker": "caller",
+            "text": "Hi",
+            "spoke_from_ms": 0,
+            "spoke_to_ms": 1000,
+        },
+        {
+            "type": "turn",
+            "seq": 2,
+            "offset_ms": 1500,
+            "speaker": "agent",
+            "text": "Hello",
+            "spoke_from_ms": 1500,
+            "spoke_to_ms": 2000,
+        },
+        {
+            "type": "turn",
+            "seq": 3,
+            "offset_ms": 4000,
+            "speaker": "caller",
+            "text": "Price?",
+            "spoke_from_ms": 3000,
+            "spoke_to_ms": 4000,
+        },
+        {
+            "type": "turn",
+            "seq": 4,
+            "offset_ms": 6000,
+            "speaker": "agent",
+            "text": "600.",
+            "spoke_from_ms": 6000,
+            "spoke_to_ms": 7000,
+        },
+    ]
+    (project / "two.json").write_text(json.dumps({**call_data, "call_id": "call-2"}), encoding="utf-8")
+    assert run("import", "two.json") == 0
+    capsys.readouterr()
+    assert run("check", "call-2") == 0
+    assert "  timing: 2 replies measured, slowest 2.0 s (event 4)" in capsys.readouterr().out.splitlines()
+
+
+def test_a_cut_off_without_times_gives_no_timing_line(project, call_data, capsys):
+    call_data["events"][0]["interrupted"] = True
+    (project / "flag.json").write_text(json.dumps({**call_data, "call_id": "call-f"}), encoding="utf-8")
+    assert run("import", "flag.json") == 0
+    capsys.readouterr()
+    assert run("check", "call-f") == 0
+    assert "timing" not in capsys.readouterr().out
+    assert run("show", "call-f") == 0
+    assert "[cut off]" in capsys.readouterr().out
