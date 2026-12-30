@@ -8,7 +8,16 @@ from voiceregress.evaluation.checks import judge, judge_decision
 from voiceregress.regression.draft import DraftError, answer_to, recorded_response, recorded_steps
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.calls import CallRecord, TurnEvent
-from voiceregress.schema.cases import CLIP_MODES, Approval, Step, TestCase, ToolCall, ToolResult, content_hash
+from voiceregress.schema.cases import (
+    CLIP_MODES,
+    HEARING_MODES,
+    Approval,
+    Step,
+    TestCase,
+    ToolCall,
+    ToolResult,
+    content_hash,
+)
 from voiceregress.schema.contracts import Observation
 
 
@@ -24,7 +33,7 @@ def verify(call: CallRecord, case: TestCase) -> list[str]:
         line = next((e for e in call.events if e.seq == case.origin.event_seq), None)
         if not isinstance(line, TurnEvent) or line.speaker != "caller":
             raise ApprovalError(f"event {case.origin.event_seq} of call {call.call_id} is not a caller line")
-        if case.mode == "audio":
+        if case.mode in HEARING_MODES:
             return judge(case, Observation(heard=line.text))  # what was heard on the call: no recogniser, no cost
         try:  # and what the agent did with it on the call
             done = answer_to(call, case.origin.event_seq)

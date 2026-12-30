@@ -11,6 +11,7 @@ from voiceregress.evaluation.phrases import found
 from voiceregress.evaluation.rules import argument_numbers, as_number, never_said, unsaid
 from voiceregress.schema.cases import (
     HEARING,
+    HEARING_MODES,
     INVALID_JSON,
     ArgumentSaidCheck,
     Expectation,
@@ -30,7 +31,7 @@ from voiceregress.schema.contracts import Observation
 
 def judge(case: TestCase, seen: Observation) -> list[str]:
     """Why the response fails; empty when it passes."""
-    if case.mode == "audio":
+    if case.mode in HEARING_MODES:
         return _hearing(case, seen.heard)
     if case.mode == "audio_then_agent":  # each part on its own input; neither stands in for the other (ADR-11)
         hearing = _hearing(case, seen.heard)

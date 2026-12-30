@@ -249,6 +249,28 @@
       "title": "Origin",
       "type": "object"
     },
+    "Span": {
+      "additionalProperties": true,
+      "description": "A stretch of a clip, in ms from its start.",
+      "properties": {
+        "from_ms": {
+          "minimum": 0,
+          "title": "From Ms",
+          "type": "integer"
+        },
+        "to_ms": {
+          "minimum": 0,
+          "title": "To Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from_ms",
+        "to_ms"
+      ],
+      "title": "Span",
+      "type": "object"
+    },
     "ToolCall": {
       "additionalProperties": true,
       "properties": {
@@ -461,7 +483,8 @@
       "enum": [
         "transcript",
         "audio",
-        "audio_then_agent"
+        "audio_then_agent",
+        "barge_in"
       ],
       "title": "Mode",
       "type": "string"
@@ -570,6 +593,22 @@
       ],
       "default": null,
       "description": "Required in a test that plays a clip, refused in a transcript test"
+    },
+    "agent_speech": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Span"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A barge_in test's: when the agent spoke on the call, in ms from the start of the clip",
+      "title": "Agent Speech"
     },
     "already_done": {
       "anyOf": [
