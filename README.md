@@ -106,7 +106,9 @@ def confirm_order(arguments: dict, agent_inputs: dict) -> str | None:
 `tool_refused` finds a call your code refused on a recorded call: its result was a refusal (`"ok": false` or
 `"success": false` in a JSON result, not an error), or with `raised: true` also an error the tool raised. Its test,
 `tool_accepted`, keeps the refused arguments and passes when every call of the tool the replayed model makes is one
-your check takes; telling the caller instead, with no call, passes too (`called: true` makes a call needed). `verify`
+your check takes. A reply with no call of the tool passes too, as telling the caller often is right; but so does one
+that only claims it was done ("booked for 45 minutes"): when the refusal was the model's own mistake, set
+`called: true`, or add a `not_said` check. `verify`
 and `approve` run the check on the recorded step: it must refuse the stored arguments and a call there, or the test
 is not approved; `run` checks again that it still refuses the stored arguments before asking the model. A test whose
 check is not named, a check that raises or exits, or one that no longer refuses the call it was approved on, cannot

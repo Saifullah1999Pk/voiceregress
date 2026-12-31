@@ -286,18 +286,10 @@
           "type": "string"
         },
         "refused": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "The arguments the agent's code refused on the call: the check must still refuse them",
-          "title": "Refused"
+          "additionalProperties": true,
+          "description": "The arguments of the call the agent's code refused, in the recorded step: the check must refuse them, at approval and before every run",
+          "title": "Refused",
+          "type": "object"
         },
         "called": {
           "default": false,
@@ -307,7 +299,8 @@
         }
       },
       "required": [
-        "tool"
+        "tool",
+        "refused"
       ],
       "title": "ToolAcceptedCheck",
       "type": "object"

@@ -199,11 +199,30 @@ def test_approval_needs_the_check_to_refuse_the_recorded_call_whatever_else_fail
         verify(call, also, {"confirm": everything})
 
 
-def test_a_hand_written_test_at_a_step_with_no_refused_call_is_not_approved(refused, call):
-    bare = refused.model_copy(update={"expect": [ToolAcceptedCheck(tool="confirm")]})
-    with pytest.raises(ApprovalError, match="no call of confirm"):
-        verify(call, bare, {"confirm": lambda a, i: None})
-    assert verify(call, bare, {"confirm": picky})
+def test_the_refused_arguments_are_required_and_must_be_the_recorded_calls(refused, call):
+    with pytest.raises(SchemaError, match="refused"):
+        parse(
+            TestCase,
+            {
+                **refused.model_dump(mode="json", exclude_none=True),
+                "expect": [{"check": "tool_accepted", "tool": "confirm"}],
+            },
+        )
+    edited = refused.model_copy(update={"expect": [ToolAcceptedCheck(tool="confirm", refused={"minutes": -1})]})
+    with pytest.raises(ApprovalError, match="not a call of confirm"):
+        verify(call, edited, {"confirm": picky})
+
+
+def test_refused_arguments_that_were_not_valid_json_stay_refused(refused, call):
+    from voiceregress.regression.tool_checks import still_refused
+    from voiceregress.schema.cases import INVALID_JSON
+
+    bad = refused.model_copy(update={"expect": [ToolAcceptedCheck(tool="confirm", refused={INVALID_JSON: "{oops"})]})
+
+    def strict(arguments, agent_inputs):
+        return None if arguments["minutes"] >= 30 else "soon"
+
+    assert still_refused(bad, {"confirm": strict}, call.agent_inputs) == []
 
 
 async def test_run_refuses_a_check_that_now_takes_the_call_it_was_approved_on(refused, call):
@@ -272,7 +291,7 @@ def test_only_the_checks_asked_for_are_loaded(tmp_path):
 
 
 def test_each_tools_check_reports_only_its_own_refusals(refused, call):
-    both = refused.model_copy(update={"expect": [*refused.expect, ToolAcceptedCheck(tool="other")]})
+    both = refused.model_copy(update={"expect": [*refused.expect, ToolAcceptedCheck(tool="other", refused={})]})
     seen = Observation(tool_calls=(*confirming(40).tool_calls, ToolCall(id="o", name="other", arguments={})))
     reasons = judge(both, check_tools(both, seen, {**CHECKS, "other": lambda a, i: "no"}, call.agent_inputs))
     assert len(reasons) == 1 and "other" in reasons[0], reasons

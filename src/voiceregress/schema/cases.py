@@ -83,9 +83,9 @@ class ToolAcceptedCheck(Model):
 
     check: Literal["tool_accepted"] = "tool_accepted"
     tool: str
-    refused: dict[str, Any] | None = Field(
-        default=None,
-        description="The arguments the agent's code refused on the call: the check must still refuse them",
+    refused: dict[str, Any] = Field(
+        description="The arguments of the call the agent's code refused, in the recorded step: the check must refuse "
+        "them, at approval and before every run"
     )
     called: bool = Field(default=False, description="The agent must call the tool (else telling the caller passes)")
 

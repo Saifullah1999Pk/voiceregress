@@ -39,3 +39,8 @@ cannot pass the caught call. A check that exits is an error, not the run's exit 
 refuse by raising (LiveKit's `ToolError`). Not calling the tool passes unless `called`, since telling the caller is
 often right. Only the checks the tests need are loaded; checks get copies. The README says what counts as a refusal
 and that checks see redaction labels. Accepted: parallel refused calls in one step give a test each.
+
+Re-review: 0 critical, 1 important, 3 minor. Fixed: `refused` is required and must be the arguments of a call of the
+tool in the recorded step that the check refuses, so a test edited to drop or change them is not approved; refused
+arguments that were not valid JSON stay refused, as a replay's are. The README says a reply that only claims the call
+passes without `called: true`. Accepted: one broken check a test needs stops that run.

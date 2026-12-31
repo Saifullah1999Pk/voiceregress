@@ -71,13 +71,11 @@ def still_refused(case: TestCase, checks: ToolChecks | None, agent_inputs: dict[
     """Why a check no longer refuses the arguments the agent's code refused on the call: it is not the agent's."""
     problems = []
     for expected in case.expect:
-        if (
-            not isinstance(expected, ToolAcceptedCheck)
-            or expected.refused is None
-            or expected.tool not in (checks or {})
-        ):
+        if not isinstance(expected, ToolAcceptedCheck) or expected.tool not in (checks or {}):
             continue
         assert checks is not None
+        if INVALID_JSON in expected.refused:  # judged as a replay's would be: refused without asking the check
+            continue
         if _ask(checks, expected.tool, expected.refused, agent_inputs) is None:
             problems.append(
                 f"the check of {expected.tool} takes the call the agent's code refused, the one the test was "
@@ -87,9 +85,13 @@ def still_refused(case: TestCase, checks: ToolChecks | None, agent_inputs: dict[
 
 
 def refused_on_the_call(case: TestCase, seen: Observation) -> list[str]:
-    """Why the recorded step holds no call the check refuses, for a test that judges the tool."""
-    refused = {seen.tool_calls[i].name for i, _ in seen.refusals}
+    """Why the recorded step holds no call the check refuses with the test's stored arguments: they must be that call's,
+    or an edited test could be approved on arguments any check refuses."""
+    refused = [seen.tool_calls[i] for i, _ in seen.refusals]
     return [
-        f"the recorded step has no call of {tool} the check refuses: the test cannot show it"
-        for tool in sorted(needed(case) - refused)
+        f"the test's refused arguments {expected.refused} are not a call of {expected.tool} in the recorded step that "
+        "the check refuses: the test cannot show it"
+        for expected in case.expect
+        if isinstance(expected, ToolAcceptedCheck)
+        and not any(c.name == expected.tool and c.arguments == expected.refused for c in refused)
     ]
