@@ -36,6 +36,36 @@ the common dish words with this change; the measurement shows the call's own set
 Not tried: other models or providers through the gateway (AssemblyAI, Speechmatics, Cartesia). Choosing a recogniser
 is order-agent's decision, outside this milestone.
 
+## A fix the replay can tell from the call (2026-12-31, 0.25.0)
+
+The two approved tests, replayed through LiveKit's gateway with the agent's own recogniser builder and only the model
+changed (LiveKit 1.9.1; each model given the job's key terms under the key it takes; Deepgram keeps smart formatting
+and numerals). One run each first:
+
+| Gateway model | Event 16 ("tikka") | Event 21 ("karahi") |
+| --- | --- | --- |
+| `deepgram/nova-3` (the call's) | pickup | thigh |
+| `deepgram/flux-general-en` | tikka | try |
+| `assemblyai/universal-streaming` | tikka | cry |
+| `assemblyai/u3-rt-pro` | tikka | karahi |
+| `cartesia/ink-whisper` | "they got us" | cry |
+| `speechmatics/enhanced` | tikka | karahi |
+| `xai/stt-2` | tikka | cry |
+| `deepgram/nova-2`, `deepgram/nova-2-phonecall` | refused by the gateway | refused |
+
+Then 10 runs of each test (`voiceregress run --repeat 10 --interval 8`):
+
+| Recogniser | Event 16 | Event 21 |
+| --- | --- | --- |
+| the call's (`deepgram/nova-3`, the agent's builder unchanged) | 0/10: "The chicken pickup was for 600 rupees." | 0/10: "So for chicken thigh only, it would be around" |
+| `assemblyai/u3-rt-pro` | 10/10: "the chicken tikka was for ₹600." | 10/10: "For chicken karahi only, it would be around" |
+| `speechmatics/enhanced` | 10/10: "the Chicken tikka was for ₹600." | 10/10: "For Chicken karahi only it could be around." |
+
+So SC-001 holds with a different fix from the one it named: the test fails on the call's settings and passes on
+changed ones, over repeated runs. Both changed recognisers write "600 rupees" as "₹600", the Indian rupee sign: a
+switch would need the agent to read that as rupees. Choosing a recogniser stays the agent's decision. Gateway audio
+used: about 7 minutes of LiveKit's free credit.
+
 ## Lessons
 
 - LiveKit's free plan limits how many gateway recognisers are open at once: repeats started 1 s apart overlapped and got

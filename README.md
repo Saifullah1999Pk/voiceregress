@@ -235,8 +235,9 @@ has ended: a clip pushed in at once lost the later lines of recognisers that tra
 (AssemblyAI and Cartesia, in every run measured; Deepgram answers faster and lost nothing).
 
 Measured on a real call: Deepgram heard "chicken tikka" as "chicken pickup" on the call, and again in 10 of 10 replays
-with the call's settings and with today's; local Whisper heard it right 10 of 10
-([research](specs/004-audio-replay/research.md)).
+with the call's settings and with today's; local Whisper heard it right 10 of 10. With only the gateway's model
+changed (AssemblyAI `u3-rt-pro` or Speechmatics `enhanced`), the same test passed 10 of 10: the replay tells a fix from
+the call's settings ([research](specs/004-audio-replay/research.md)).
 
 ## Words said over the agent
 
