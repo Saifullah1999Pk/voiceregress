@@ -2,7 +2,7 @@
 
 **Feature Branch**: `004-audio-replay`
 **Created**: 2026-12-22
-**Status**: Done, released in 0.1.0 (Milestone 4 of the engineering plan reviewed with the project's mentor). SC-002 and SC-003 met; SC-001 not met as written (its outcome below); re-checked 2026-12-24 (T008-T014)
+**Status**: Done, released in 0.1.0 (Milestone 4 of the engineering plan reviewed with the project's mentor). SC-002 and SC-003 met; SC-001 not met as written (its outcome below), then met with another fix (2026-12-31, below); re-checked 2026-12-24 (T008-T014)
 **Input**: a mishearing becomes a test. On the 18 December call (20261218-154424) the restaurant said "chicken karahi
 for 1450" and the agent heard "Could I For 14, 15?". Transcript replay cannot show this: it starts from the words that
 were heard.
@@ -55,6 +55,9 @@ were heard.
   from order-agent's local Whisper (10/10). So the harness tells two recognisers apart on real audio, and it found a
   mishearing still open on the current agent. The criterion as written (call-time settings vs current) is not met:
   there is no current fix to pass. See research.md.
+  **Outcome (2026-12-31, 0.25.0):** met with another fix. On the call's settings both tests fail 10/10, hearing what
+  the call heard. With the gateway's recogniser changed (AssemblyAI `u3-rt-pro` or Speechmatics `enhanced`, the same
+  key terms), both pass 10/10. Nothing else in the replay changed. See research.md.
 - **SC-002**: A test made from a transcript and a test made from audio run together; the report shows each mode's
   results apart.
 - **SC-003**: Verifying an audio test costs nothing: it uses what was heard on the call, with no recogniser.
