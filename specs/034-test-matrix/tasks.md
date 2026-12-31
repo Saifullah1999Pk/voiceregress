@@ -30,7 +30,7 @@ broken on purpose (constitution VI).
 
 ## Phase 4: Polish
 
-- [ ] T007 `specs/README.md` row; the full suite; push; CI (the new jobs green); review; fixes; PR; merge.
+- [x] T007 `specs/README.md` row; the full suite; push; CI (the new jobs green); review; fixes; PR; merge.
 
 ## Dependencies
 
