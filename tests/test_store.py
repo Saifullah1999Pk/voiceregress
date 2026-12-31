@@ -57,6 +57,17 @@ def test_a_case_file_keeps_its_text_and_hash(tmp_path, call_data):
     assert content_hash(load_case(file)) == content_hash(case)
 
 
+# Found by the randomised check: YAML reads a quoted U+0085 ("next line") back as a space.
+def test_a_line_with_a_next_line_character_is_kept(tmp_path, call_data):
+    call = parse(CallRecord, call_data)
+    case = draft(call, ArgumentSaid("confirm", "minutes").check(call)[0])
+    case = case.model_copy(update={"caller_lines": ["one\x85two", *case.caller_lines]})
+    file = tmp_path / "t.yaml"
+    save_case(file, case)
+    assert load_case(file).caller_lines[0] == "one\x85two"
+    assert "It’s 1,750 rupees." in file.read_text(encoding="utf-8")
+
+
 def test_a_case_with_an_impossible_date_is_refused(tmp_path):
     file = tmp_path / "t.yaml"
     file.write_text("started_at: 2026-13-45T00:00:00Z", encoding="utf-8")

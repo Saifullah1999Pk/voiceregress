@@ -21,3 +21,28 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest --cov
+  # The suite on the oldest Pipecat and LiveKit voiceregress supports, and on the newest in its range (Milestone 34).
+  # `uv run --no-sync`: a plain `uv run` would sync the lock back over the versions installed here.
+  oldest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --all-extras
+      - run: uv pip install "pipecat-ai[google,anthropic,aws]==1.17.0" "livekit-agents==1.9.0"
+      - run: uv pip check && uv pip list | grep -Ei "^(pipecat-ai|livekit-agents) "
+      - run: uv run --no-sync pytest -q
+  newest:
+    runs-on: ubuntu-latest
+    continue-on-error: true  # a new release that breaks voiceregress is reported here, not charged to the change
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --all-extras
+      - run: uv pip install --upgrade "pipecat-ai[google,anthropic,aws]>=1.17,<2" "livekit-agents>=1.9,<2"
+      - run: uv pip check && uv pip list | grep -Ei "^(pipecat-ai|livekit-agents) "
+      - run: uv run --no-sync pytest -q

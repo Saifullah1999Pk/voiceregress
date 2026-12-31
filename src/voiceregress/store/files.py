@@ -59,11 +59,24 @@ class FileCallStore:
         return sorted(p.stem for p in self._folder.glob("*.json"))
 
 
+class _CaseDumper(yaml.SafeDumper):
+    """Writes a text with U+0085 ("next line") double-quoted, as \\N: YAML reads it back as a space otherwise."""
+
+
+def _text(dumper: yaml.SafeDumper, text: str) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", text, style='"' if "\x85" in text else None)
+
+
+_CaseDumper.add_representer(str, _text)
+
+
 def save_case(path: Path, case: TestCase) -> None:
     data = case.model_dump(mode="json", exclude_none=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=110), encoding="utf-8", newline="\n"
+        yaml.dump(data, Dumper=_CaseDumper, sort_keys=False, allow_unicode=True, width=110),
+        encoding="utf-8",
+        newline="\n",
     )
 
 

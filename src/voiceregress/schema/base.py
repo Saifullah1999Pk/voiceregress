@@ -28,8 +28,9 @@ def _usable(pattern: str) -> str:
         compiled = re.compile(pattern, re.IGNORECASE)
     except re.error as exc:
         raise ValueError(f"{pattern!r} is not a regular expression: {exc}") from exc
-    if any(compiled.search(text) for text in ("", "x", "ok")):  # it would flag almost every line
-        raise ValueError(f"{pattern!r} matches every line")
+    if (common := next((text for text in ("", "x", "ok") if compiled.search(text)), None)) is not None:
+        matched = "an empty line" if common == "" else repr(common)  # it would flag almost every line
+        raise ValueError(f"{pattern!r} would match almost every line: it matches {matched}")
     return pattern
 
 

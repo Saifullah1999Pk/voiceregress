@@ -34,8 +34,9 @@ GRACE_SECS = 0.5  # for the listener, after a frame failed
 
 def _once(timeout: float) -> APIConnectOptions:
     """One try, waited for as long as the run waits. LiveKit 1.9.6 ends a stream's best-effort drain normally after
-    ``final_response_timeout`` (10 s by default; 1.9.1 has a fixed 30 s instead), which would cut a slow recogniser's
-    words short. Both also end it 3 s after a final transcript if none follows; no option changes it (research.md)."""
+    ``final_response_timeout`` (10 s by default; the option came in 1.9.2, and 1.9.1 has a fixed 30 s instead), which
+    would cut a slow recogniser's words short. Both also end it 3 s after a final transcript if none follows; no option
+    changes it (research.md)."""
     options: dict[str, Any] = {"max_retry": 0, "timeout": timeout}  # retrying is run's decision
     if "final_response_timeout" in {field.name for field in dataclasses.fields(APIConnectOptions)}:
         options["final_response_timeout"] = timeout
