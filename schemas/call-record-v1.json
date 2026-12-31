@@ -81,6 +81,19 @@
           "default": null,
           "description": "When it ended, in ms from the start of the call",
           "title": "Spoke To Ms"
+        },
+        "interrupted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The caller cut in before it was finished",
+          "title": "Interrupted"
         }
       },
       "required": [

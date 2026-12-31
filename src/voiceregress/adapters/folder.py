@@ -356,6 +356,7 @@ class RecordingSource:
                             "text": item["text"],
                             "spoke_from_ms": max(0, round((began - started) * 1000)),
                             "spoke_to_ms": None if stopped is None else max(0, round((stopped - started) * 1000)),
+                            "interrupted": True if item.get("interrupted") is True else None,
                         }
                     )
             elif (

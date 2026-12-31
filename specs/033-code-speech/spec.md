@@ -36,6 +36,13 @@ TTS context's `TTSStartedFrame` and its words as the transport passes them on (t
 reads all else at its first). Proven on a real pipeline (real TTS base and output transport, the audio played at
 the speed of speech, a processor between them) on Pipecat 1.19 and 1.17: the model's words then a filler, a filler
 the TTS never voiced, two fillers, a line after the reply, a greeting queued on the task and one sent to the TTS
-service. The README names the real limit (a TTS without contexts, a transport not Pipecat's). Accepted: code speech
-cut by the caller is not marked cut; the importer's clock check rarely applies (the recorder writes the item when the
-speech began).
+service. The README names the real limit (a TTS without contexts, a transport not Pipecat's). Accepted: the importer's
+clock check rarely applies (the recorder writes the item when the speech began).
+
+Re-review of the redesign: 0 critical, 2 important. Fixed: the code's context stayed "playing" after it ended, so a
+sound the code played next and the reply became one wordless code stretch (the reply lost its times); it now ends
+with the transport's `TTSStoppedFrame` and with an interruption, speech that goes on past it is the agent's, and a
+reply's context starting within a code stretch splits it. A filler the caller cut into kept no words (a TTS without
+word times passes them at the audio's end): it keeps the words the TTS made, marked `interrupted`. Proven on real
+pipelines on 1.19 and 1.17 (a chime after a filler, a cut filler), and the TTS cases Pipecat's own never give (no end
+of a context, no end after a cut) by direct tests.

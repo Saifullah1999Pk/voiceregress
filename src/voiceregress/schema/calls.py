@@ -127,6 +127,7 @@ class CodeSpeech(Model):
     text: str
     spoke_from_ms: int = Field(ge=0, description="When it began, in ms from the start of the call")
     spoke_to_ms: int | None = Field(default=None, ge=0, description="When it ended, in ms from the start of the call")
+    interrupted: bool | None = Field(default=None, description="The caller cut in before it was finished")
 
 
 class CallRecord(Model):

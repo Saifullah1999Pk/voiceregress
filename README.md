@@ -185,10 +185,11 @@ On Pipecat, words your code says outside the model's context (`TTSSpeakFrame(...
 sent straight to the TTS service: a greeting, a filler while a tool runs) are not the next reply's: from 0.24 the
 recorder follows what the output transport plays, in the order it plays it, and gives such a stretch of speech to the
 code's words, kept on the call (`code_speech`) apart from the conversation a replay gives the model. A filler queued
-behind the model's words, or one the TTS never voiced, takes no reply's speech. A barge-in draft counts them as the
-agent speaking, also as its first speech. It needs a TTS service that marks its contexts (`TTSStartedFrame`, as
-Pipecat's own do) and an output transport built on Pipecat's `BaseOutputTransport`; otherwise they count as the next
-reply's, as before.
+behind the model's words, or one the TTS never voiced, takes no reply's speech; one the caller cut into keeps the
+words the TTS made for it, marked cut; a sound your code plays after them (audio with no TTS context) is the agent's
+speech, as before. A barge-in draft counts them as the agent speaking, also as its first speech. It needs a TTS service that marks its contexts (`TTSStartedFrame`, as
+Pipecat's own do) and an output transport built on Pipecat's `BaseOutputTransport`, with nothing that delays the audio
+between them (a video avatar service may); otherwise they count as the next reply's, as before.
 
 On a LiveKit agent, call `voiceregress.adapters.livekit.recorder.warm_up(proc)` in your worker's prewarm or setup
 function (`prewarm_fnc`, or `AgentServer(setup_fnc=...)`), before it loads anything else; pass `warm_up` itself only if
