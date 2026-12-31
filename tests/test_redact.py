@@ -390,6 +390,17 @@ def test_a_number_grouped_the_way_its_country_writes_it_is_replaced_whole(call_d
     assert text_after(call_data, f"It is {number}, please.") == "It is [phone-A], please."
 
 
+# Found by the randomised check (Milestone 34): with "00" for "+", a number of 15 digits (the most there are) is 17
+# figures, past what the patterns took; its last group stayed.
+@pytest.mark.parametrize("region", [None, "DE", "PK"])
+@pytest.mark.parametrize("number", ["0049 39000 1234567", "0049 39000 1234567 2"])
+def test_a_longest_number_written_with_00_is_replaced_as_with_a_plus(call_data, number, region):
+    plus = "+" + number[2:]
+    expected = text_after(call_data, f"Call {plus} please.", region=region)
+    assert expected == "Call [phone-A] please."
+    assert text_after(call_data, f"Call {number} please.", region=region) == expected
+
+
 # --- Milestone 9: the project's country (redact.region)
 
 

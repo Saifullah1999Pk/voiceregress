@@ -15,7 +15,7 @@ from phonenumbers import PhoneNumberFormat, PhoneNumberType
 from voiceregress.schema.base import parse
 from voiceregress.schema.calls import CallRecord
 from voiceregress.schema.cases import TestCase
-from voiceregress.store.files import load_case, save_case
+from voiceregress.store.files import FileCallStore, load_case, save_case
 from voiceregress.store.redact import Redaction, redact
 
 CASES = settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.filter_too_much])
@@ -33,33 +33,52 @@ CALL: dict[str, Any] = {
 
 @st.composite
 def phone_numbers(draw: Any) -> tuple[str, phonenumbers.PhoneNumber]:
-    """A valid mobile or fixed-line number of one of the regions, its last digits varied."""
+    """A valid mobile or fixed-line number of one of the regions: the first digit or two of the country's example
+    number of that kind, then any digits, to any length the kind may have (other area codes, lengths and groupings)."""
     region = draw(st.sampled_from(REGIONS))
     kind = draw(st.sampled_from([PhoneNumberType.MOBILE, PhoneNumberType.FIXED_LINE]))
     example = phonenumbers.example_number_for_type(region, kind)
     assume(example is not None)
-    national = str(example.national_number)
-    tail = draw(st.text("0123456789", min_size=3, max_size=3))
-    number = phonenumbers.parse(f"+{example.country_code}{national[:-3]}{tail}")
+    plan = phonenumbers.PhoneMetadata.metadata_for_region(region)
+    lengths = (plan.mobile if kind == PhoneNumberType.MOBILE else plan.fixed_line).possible_length
+    lengths = lengths or plan.general_desc.possible_length
+    start = str(example.national_number)[: draw(st.integers(1, 2))]
+    length = draw(st.sampled_from([n for n in lengths if n > len(start)]))
+    rest = draw(st.text("0123456789", min_size=length - len(start), max_size=length - len(start)))
+    number = phonenumbers.parse(f"+{example.country_code}{start}{rest}")
     assume(phonenumbers.is_valid_number(number) and phonenumbers.region_code_for_number(number) == region)
+    assume(len(f"{number.country_code}{number.national_number}") <= 15)  # no number is longer (E.164)
     return region, number
 
 
 def writings(number: phonenumbers.PhoneNumber) -> list[str]:
-    """How a call's text may hold it: as its country writes it, with its code, and with other separators."""
+    """How a call's text may hold it: as its country writes it, with its code, with other separators, in one block (as
+    a recogniser often writes it), and without its leading 0 as the README says it is seen: at least 8 digits, grouped
+    as with its country code, or in one block of 10 or more. Shorter blocks with no leading 0 ("612345678" in FR) are
+    left out: the README names them as the trade-off (they are as likely an amount)."""
     national = phonenumbers.format_number(number, PhoneNumberFormat.NATIONAL)
     international = phonenumbers.format_number(number, PhoneNumberFormat.INTERNATIONAL)
-    return [
+    nsn = phonenumbers.national_significant_number(number)
+    found = [
         national,
         international,
         phonenumbers.format_number(number, PhoneNumberFormat.E164),
         re.sub(r"[ ()]+", "-", national).strip("-"),
         re.sub(r"[ ()-]+", ".", national).strip("."),
         international.replace("+", "00", 1),
+        re.sub(r"\D", "", national),
     ]
+    if len(nsn) >= 8:
+        found.append(international.split(" ", 1)[1])
+    if len(nsn) >= 10:
+        found.append(nsn)
+    return found
 
 
 words = st.lists(st.sampled_from(WORDS), max_size=4).map(" ".join)
+# What may touch a number in a sentence
+opening = st.sampled_from(["", '"', "'"])
+closing = st.sampled_from(["", ",", ".", "?", "!", '"', "'"])
 
 
 def a_call(*texts: str) -> CallRecord:
@@ -76,11 +95,11 @@ def texts_of(call: CallRecord) -> list[str]:
 
 
 @CASES
-@given(phone_numbers(), st.data(), words, words)
-def test_no_digit_of_a_number_is_left(found, data, before, after):
+@given(phone_numbers(), st.data(), words, words, opening, closing)
+def test_no_digit_of_a_number_is_left(found, data, before, after, open_, close):
     region, number = found
     written = data.draw(st.sampled_from(writings(number)))
-    redacted, _ = redact(a_call(f"{before} {written} {after}".strip()), Redaction(region=region))
+    redacted, _ = redact(a_call(f"{before} {open_}{written}{close} {after}".strip()), Redaction(region=region))
     assert not re.search(r"\d", texts_of(redacted)[0]), (written, texts_of(redacted)[0])
 
 
@@ -138,10 +157,12 @@ def call_records(draw: Any) -> dict[str, Any]:
 
 @CASES
 @given(call_records())
-def test_a_call_record_survives_a_save_and_read_back(data):
+def test_a_call_record_survives_a_save_and_read_back(tmp_path_factory, data):
     call = parse(CallRecord, data)
-    again = parse(CallRecord, call.model_dump(mode="json", exclude_unset=True))
-    assert again == call
+    store = FileCallStore(tmp_path_factory.mktemp("calls"))
+    store.put(call)
+    assert store.get(call.call_id) == call
+    store.put(call)  # the same call again is no change
 
 
 def narrow(words: str) -> bool:
@@ -181,26 +202,3 @@ def test_a_test_case_survives_a_save_and_read_back(tmp_path_factory, data):
     path = tmp_path_factory.mktemp("case") / "t.yaml"
     save_case(path, case)
     assert load_case(path) == case
-
-
-# Found by the randomised check of test cases: the message said 'X' "matches every line".
-def test_a_too_broad_pattern_is_refused_saying_what_it_matched():
-    import pytest
-
-    from voiceregress.schema.base import SchemaError
-
-    data = {**case_data_example(), "expect": [{"check": "not_said", "pattern": "X"}]}
-    with pytest.raises(SchemaError, match=r"'X' would match almost every line: it matches 'x'"):
-        parse(TestCase, data)
-
-
-def case_data_example() -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "test_id": "t",
-        "mode": "transcript",
-        "origin": {"call_id": "call-1", "rule": "r", "event_seq": 1},
-        "started_at": "2026-12-31T10:00:00+05:00",
-        "caller_lines": ["hi"],
-        "expect": [{"check": "tool_called", "tool": "book"}],
-    }

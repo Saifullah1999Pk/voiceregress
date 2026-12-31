@@ -5,8 +5,10 @@ import hashlib
 import time
 import wave
 from array import array
+from importlib.metadata import version
 
 import pytest
+from packaging.version import Version
 
 pytest.importorskip("livekit.agents")
 from livekit import rtc
@@ -257,9 +259,9 @@ async def test_the_recogniser_is_asked_once_and_waited_for_as_long_as_the_run(tm
     recogniser = FakeSTT(streaming=streaming)
     await driver(tmp_path, timeout=45).run(a_test(tmp_path), lambda i, s: recogniser)
     assert recogniser.options.max_retry == 0  # retrying is run's decision
-    # LiveKit before 1.9.1 has no such option (its drain is a fixed 30 s), and the driver leaves it out there (Milestone
-    # 34: the oldest supported versions run in CI too)
-    if streaming and hasattr(recogniser.options, "final_response_timeout"):
+    # The option came in LiveKit 1.9.2 (before it, the drain is fixed); the driver leaves it out there (Milestone 34:
+    # the oldest supported versions run in CI too). From 1.9.2 on, a LiveKit without it fails here.
+    if streaming and Version(version("livekit-agents")) >= Version("1.9.2"):
         assert recogniser.options.final_response_timeout == 45
 
 

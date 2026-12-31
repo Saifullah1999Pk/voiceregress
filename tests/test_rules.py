@@ -191,6 +191,14 @@ def test_a_pattern_that_matches_almost_anything_is_refused(pattern):
         build_rule({"rule": "never_say", "pattern": pattern})
 
 
+# Found by the randomised check of test cases (Milestone 34): "X" was refused as matching every line; it matches "x".
+def test_a_too_broad_pattern_is_refused_saying_what_it_matched():
+    with pytest.raises(SchemaError, match=r"'X' would match almost every line: it matches 'x'"):
+        build_rule({"rule": "never_say", "pattern": "X"})
+    with pytest.raises(SchemaError, match=r"'\.\*' would match almost every line: it matches an empty line"):
+        build_rule({"rule": "never_say", "pattern": ".*"})
+
+
 def test_curly_quotes_in_a_pattern_match_straight_ones():
     assert found({"rule": "never_say", "pattern": "don’t know"}, ("caller", "Hi"), ("agent", "I don't know.")) == [2]
 

@@ -31,6 +31,15 @@ LiveKit 1.9.7): 1436 passed, 1 skipped, 2 xfailed (after the fix to that test).
   `tests/test_store.py`.
 - A too-broad `not_said` pattern ("X") was refused saying it "matches every line"; it matches "x". The message now
   says what it matched (a test of its own).
+- After the review widened the generated numbers (any digits after the first one or two, any length the kind may
+  have, at most 15 digits with the country code) and their writings (in one block; without the leading 0 as the
+  README says it is seen), a probe of 3000 cases a check found a leak: a 15-digit number written with "00"
+  ("0049 39000 1234567") lost only its first part, as the patterns took at most 15 figures; with "+" it was whole.
+  The pattern now counts "00" as "+" (its own test in `tests/test_redact.py`). Two more probes of 3000: clean.
+- The review's other points: the version test decides by LiveKit's version (the option came in 1.9.2), so a LiveKit
+  that drops it fails; the call record goes through the real store (put, get, put again); CI checks the installed
+  packages agree (`uv pip check`). The checks keep a new random seed each run, on purpose: a failure is a real
+  problem found, and Hypothesis prints the input.
 - Each check fails with its property broken on purpose: a replacement one character short (digits left), the
   redactor reading its own labels as numbers (a second pass changes the text), keys of every digit as written (two
   writings, two labels), a field the save leaves out, and the next-line fix taken out. Mutants of one redaction layer
