@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from voiceregress.evaluation.checks import judge
 from voiceregress.regression.approval import is_approved
-from voiceregress.regression.tool_checks import ToolCheckError, ToolChecks, check_tools, missing
+from voiceregress.regression.tool_checks import ToolCheckError, ToolChecks, check_tools, missing, still_refused
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.cases import CLIP_MODES, TestCase, content_hash
 from voiceregress.schema.contracts import CaseResult, Observation, ReplayDriver, Target
@@ -42,7 +42,11 @@ async def run_case(
     if unknown := unknown_fields(case):  # a newer release wrote it; this one could replay or judge the wrong thing
         result.errors.append(f"it has fields this version does not know ({', '.join(unknown)}): upgrade voiceregress")
         return result
-    if problems := missing(case, tool_checks):
+    try:
+        problems = missing(case, tool_checks) or still_refused(case, tool_checks, case.agent_inputs)
+    except ToolCheckError as exc:
+        problems = [str(exc)]
+    if problems:  # judged with a check that is not the agent's, the test could pass on the very call it caught
         result.errors += problems
         return result
     if blockers := driver.blockers(case, target):

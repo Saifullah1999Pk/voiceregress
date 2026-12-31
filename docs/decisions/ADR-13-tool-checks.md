@@ -6,11 +6,13 @@
 
 A project may name, per tool, a check of a call of it: a function of the arguments the model asked for and the call's
 inputs, returning None when the agent's code would take the call, else why it would refuse it. A new kind of check,
-`tool_accepted`, passes when the agent called the tool and the check takes every call of it. The rule
-`tool_refused` finds a recorded call the agent's code refused (its result a refusal, not an error) and drafts that
-test. `verify` and `approve` run the check on the recorded call's own arguments, so a check that takes what the
-agent's code refused is not approved. A test whose check is not named, a check that raises or returns something else,
-cannot run; arguments that are not valid JSON are refused.
+`tool_accepted`, passes when the check takes every call of the tool the agent makes (no call passes, unless `called`).
+The rule `tool_refused` finds a recorded call the agent's code refused (its result a refusal; with `raised`, also an
+error the tool raised, as LiveKit's tools refuse) and drafts that test, keeping the refused arguments. `verify` and
+`approve` need the check to refuse those arguments and a call of the tool in the recorded step; `run` needs it to
+refuse the stored arguments before it asks the model, so a check edited to take everything cannot pass the very call
+the test caught. A test whose check is not named, a check that raises, exits or returns something else, cannot run;
+arguments that are not valid JSON are refused. A check is given copies, so it cannot change the test.
 
 ## Why
 

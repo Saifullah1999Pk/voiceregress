@@ -182,6 +182,7 @@ class ToolRefused:
 
     tool: str
     id: str = "tool_refused"
+    raised: bool = False  # a call whose tool raised counts too (LiveKit's tools refuse by raising ToolError)
 
     def check(self, call: CallRecord) -> list[Finding]:
         calls = {e.id: e for e in call.events if isinstance(e, ToolCallEvent) and e.name == self.tool}
@@ -191,10 +192,10 @@ class ToolRefused:
                 event_seq=calls[e.call_id].seq,
                 message=f"the agent's code refused {self.tool} {calls[e.call_id].arguments}: {e.content[:120]!r}",
                 evidence=(e.seq,),
-                expectation=ToolAcceptedCheck(tool=self.tool),
+                expectation=ToolAcceptedCheck(tool=self.tool, refused=dict(calls[e.call_id].arguments)),
             )
             for e in call.events
-            if isinstance(e, ToolResultEvent) and e.call_id in calls and not e.ok and not e.raised
+            if isinstance(e, ToolResultEvent) and e.call_id in calls and not e.ok and (self.raised or not e.raised)
         ]
 
 
@@ -293,9 +294,10 @@ class _AskedAgain(_Config):
 
 class _ToolRefused(_Config):
     tool: str
+    raised: bool = False
 
     def build(self) -> Rule:
-        return ToolRefused(self.tool, self.id)
+        return ToolRefused(self.tool, self.id, self.raised)
 
 
 _KINDS: dict[str, type[_ArgumentSaid | _RequiredFirst | _NeverSay | _AskedAgain | _ToolRefused]] = {

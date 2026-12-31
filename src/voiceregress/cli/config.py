@@ -106,9 +106,14 @@ def load_target(config: Config, what: str = "target") -> Target:
     return _function(config, what, spec)
 
 
-def load_tool_checks(config: Config) -> dict[str, Callable[..., Any]]:
-    """The project's check of each tool it names (Milestone 32)."""
-    return {tool: _function(config, f"the check of {tool}", spec) for tool, spec in config.tool_checks}
+def load_tool_checks(config: Config, tools: set[str] | None = None) -> dict[str, Callable[..., Any]]:
+    """The project's check of each tool it names (Milestone 32), or only of these: a broken check of another tool must
+    not stop a test that does not need it."""
+    return {
+        tool: _function(config, f"the check of {tool}", spec)
+        for tool, spec in config.tool_checks
+        if tools is None or tool in tools
+    }
 
 
 def _function(config: Config, what: str, spec: str) -> Callable[..., Any]:

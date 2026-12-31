@@ -4,6 +4,7 @@ it. Nothing of the agent's is run: a check stands in for the part of a tool that
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -50,12 +51,45 @@ def check_tools(
         if INVALID_JSON in call.arguments:
             refusals.append((i, "its arguments are not valid JSON"))
             continue
-        try:
-            answer = checks[call.name](dict(call.arguments), dict(agent_inputs))
-        except Exception as exc:
-            raise ToolCheckError(f"the check of {call.name} failed: {type(exc).__name__}: {exc}"[:300]) from exc
-        if answer is not None and not isinstance(answer, str):
-            raise ToolCheckError(f"the check of {call.name} returned {answer!r}: it returns None or why it refuses")
-        if answer is not None:
-            refusals.append((i, answer.strip() or "refused"))
+        if (answer := _ask(checks, call.name, call.arguments, agent_inputs)) is not None:
+            refusals.append((i, answer))
     return dataclasses.replace(seen, checked=frozenset(tools), refusals=tuple(refusals))
+
+
+def _ask(checks: ToolChecks, tool: str, arguments: Any, agent_inputs: dict[str, Any]) -> str | None:
+    """The check's answer: None, or why it refuses. It is given copies, so it cannot change the test or the call."""
+    try:
+        answer = checks[tool](copy.deepcopy(dict(arguments)), copy.deepcopy(dict(agent_inputs)))
+    except (Exception, SystemExit) as exc:  # a check that exits must not end the run with its own code
+        raise ToolCheckError(f"the check of {tool} failed: {type(exc).__name__}: {exc}"[:300]) from exc
+    if answer is not None and not isinstance(answer, str):
+        raise ToolCheckError(f"the check of {tool} returned {answer!r}: it returns None or why it refuses")
+    return None if answer is None else (answer.strip() or "refused")
+
+
+def still_refused(case: TestCase, checks: ToolChecks | None, agent_inputs: dict[str, Any]) -> list[str]:
+    """Why a check no longer refuses the arguments the agent's code refused on the call: it is not the agent's."""
+    problems = []
+    for expected in case.expect:
+        if (
+            not isinstance(expected, ToolAcceptedCheck)
+            or expected.refused is None
+            or expected.tool not in (checks or {})
+        ):
+            continue
+        assert checks is not None
+        if _ask(checks, expected.tool, expected.refused, agent_inputs) is None:
+            problems.append(
+                f"the check of {expected.tool} takes the call the agent's code refused, the one the test was "
+                f"approved on ({expected.refused}): it is not the agent's check"
+            )
+    return problems
+
+
+def refused_on_the_call(case: TestCase, seen: Observation) -> list[str]:
+    """Why the recorded step holds no call the check refuses, for a test that judges the tool."""
+    refused = {seen.tool_calls[i].name for i, _ in seen.refusals}
+    return [
+        f"the recorded step has no call of {tool} the check refuses: the test cannot show it"
+        for tool in sorted(needed(case) - refused)
+    ]

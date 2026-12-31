@@ -74,6 +74,7 @@ rules:
     answer: 'delivery fee is \d'        # or answered_by: set_fees
   - rule: tool_refused         # your code refused a call of the tool (its test needs tool_checks)
     tool: confirm_order
+    raised: false              # true: a call whose tool raised counts too (LiveKit tools refuse with ToolError)
 tool_checks:                   # your own check of a tool's call, run on the model's arguments
   confirm_order: my_agent.checks:confirm_order
 ```
@@ -102,11 +103,15 @@ def confirm_order(arguments: dict, agent_inputs: dict) -> str | None:
     return None if arguments.get("delivery_minutes", 0) >= 30 else "too soon"
 ```
 
-`tool_refused` finds a call your code refused on a recorded call (its result was a refusal, not an error), and its
-test, `tool_accepted`, passes when the replayed model calls the tool with arguments your check takes. `verify` and
-`approve` run the check on the recorded call's own arguments: a check that takes them is not the agent's, and the
-test is not approved. A test whose check is not named, or a check that raises, cannot run
-([ADR-13](docs/decisions/ADR-13-tool-checks.md)).
+`tool_refused` finds a call your code refused on a recorded call: its result was a refusal (`"ok": false` or
+`"success": false` in a JSON result, not an error), or with `raised: true` also an error the tool raised. Its test,
+`tool_accepted`, keeps the refused arguments and passes when every call of the tool the replayed model makes is one
+your check takes; telling the caller instead, with no call, passes too (`called: true` makes a call needed). `verify`
+and `approve` run the check on the recorded step: it must refuse the stored arguments and a call there, or the test
+is not approved; `run` checks again that it still refuses the stored arguments before asking the model. A test whose
+check is not named, a check that raises or exits, or one that no longer refuses the call it was approved on, cannot
+run. A check is given copies of the arguments and of the call's inputs, after redaction: a name the caller gave is a
+label such as `[name-A]` there ([ADR-13](docs/decisions/ADR-13-tool-checks.md)).
 
 When the failure came after one of the agent's tool calls returned, in the same reply, the test also keeps what the
 agent had already done (`already_done`: its words, tool calls and their recorded results) and judges the step after

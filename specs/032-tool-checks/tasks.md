@@ -5,4 +5,4 @@
   `tool_checks` and its loader, the CLI.
 - [x] T003 Mutation checks.
 - [x] T004 README, ADR-13, the schema, `specs/README.md` row.
-- [ ] T005 Independent review; fixes.
+- [x] T005 Independent review; fixes.

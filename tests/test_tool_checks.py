@@ -54,7 +54,7 @@ def refused(call):
 def test_the_rule_finds_a_tool_call_the_agents_code_refused(call):
     findings = build_rule({"rule": "tool_refused", "tool": "confirm"}).check(call)
     assert [(f.event_seq, f.evidence, f.expectation) for f in findings] == [
-        (6, (7,), ToolAcceptedCheck(tool="confirm"))
+        (6, (7,), ToolAcceptedCheck(tool="confirm", refused={"total": 1750, "minutes": 45}))
     ]
     assert "refused" in findings[0].message
 
@@ -76,7 +76,8 @@ def test_the_check_is_given_the_calls_inputs(refused, call):
     assert reasons and "never" in reasons[0]
 
 
-def test_no_call_of_the_tool_fails(refused, call):
+def test_no_call_of_the_tool_fails_when_the_test_needs_a_call(refused, call):
+    refused = refused.model_copy(update={"expect": [refused.expect[0].model_copy(update={"called": True})]})
     reasons = judge(refused, check_tools(refused, Observation(said="One moment."), CHECKS, call.agent_inputs))
     assert reasons and "expected confirm" in reasons[0]
 
@@ -111,14 +112,15 @@ def test_a_check_that_returns_something_else_is_an_error(refused, call):
 
 # Verify, approve, run
 def test_verify_runs_the_check_on_the_calls_own_call(refused, call):
-    assert verify(call, refused, CHECKS) == []  # the call's 45 minutes: the check accepts it, so it detects nothing
+    with pytest.raises(ApprovalError, match="takes the call"):  # the call's 45 minutes: this check takes them
+        verify(call, refused, CHECKS)
     assert verify(call, refused, {"confirm": picky})  # this check refuses the call's: the test detects it
     with pytest.raises(ApprovalError, match="tool_checks"):
         verify(call, refused)
 
 
 def test_approval_needs_a_check_that_refuses_what_the_call_did(refused, call):
-    with pytest.raises(ApprovalError, match="passes on the original call"):
+    with pytest.raises(ApprovalError, match="takes the call"):
         approve(call, refused, "Saif", NOW, tool_checks=CHECKS)
     assert approve(call, refused, "Saif", NOW, tool_checks={"confirm": picky}).approval
 
@@ -138,11 +140,11 @@ class Driver:
 
 async def test_run_judges_the_replayed_call_with_the_check(refused, call):
     def soon(arguments, agent_inputs):
-        return None if arguments.get("minutes") == 45 else "not 45"
+        return None if arguments.get("minutes") == 50 else "not 50"
 
     approved = approve(call, refused, "Saif", NOW, tool_checks={"confirm": picky})
     checks = {"confirm": soon}
-    result = await run_case(approved, Driver(confirming(45), confirming(20)), None, repeat=2, tool_checks=checks)
+    result = await run_case(approved, Driver(confirming(50), confirming(20)), None, repeat=2, tool_checks=checks)
     assert (result.passed, len(result.failures), result.errors) == (1, 1, [])
 
 
@@ -156,7 +158,7 @@ async def test_run_refuses_a_test_whose_check_is_not_named(refused, call):
 
 def test_the_check_kind_survives_a_save_and_reload(refused):
     again = parse(TestCase, refused.model_dump(mode="json", exclude_none=True))
-    assert again.expect == [ToolAcceptedCheck(tool="confirm")]
+    assert again.expect == refused.expect and again.expect[0].refused == {"total": 1750, "minutes": 45}
 
 
 # The configuration
@@ -179,3 +181,98 @@ def test_the_configuration_names_a_check_per_tool(tmp_path):
     )
     with pytest.raises((ConfigError, SchemaError)):
         load_config(tmp_path / "voiceregress.yaml")
+
+
+# Review of Milestone 32.
+def test_the_drafted_test_keeps_the_refused_arguments(refused, call):
+    assert refused.expect == [ToolAcceptedCheck(tool="confirm", refused={"total": 1750, "minutes": 45})]
+
+
+def test_approval_needs_the_check_to_refuse_the_recorded_call_whatever_else_fails(refused, call):
+    from voiceregress.schema.cases import NotSaidCheck
+
+    def everything(arguments, agent_inputs):
+        return None
+
+    also = refused.model_copy(update={"expect": [*refused.expect, NotSaidCheck(pattern="minutes")]})
+    with pytest.raises(ApprovalError, match="takes the call"):
+        verify(call, also, {"confirm": everything})
+
+
+def test_a_hand_written_test_at_a_step_with_no_refused_call_is_not_approved(refused, call):
+    bare = refused.model_copy(update={"expect": [ToolAcceptedCheck(tool="confirm")]})
+    with pytest.raises(ApprovalError, match="no call of confirm"):
+        verify(call, bare, {"confirm": lambda a, i: None})
+    assert verify(call, bare, {"confirm": picky})
+
+
+async def test_run_refuses_a_check_that_now_takes_the_call_it_was_approved_on(refused, call):
+    approved = approve(call, refused, "Saif", NOW, tool_checks={"confirm": picky})
+    driver = Driver(confirming(45))
+    result = await run_case(approved, driver, None, tool_checks={"confirm": lambda a, i: None})
+    assert result.errors and "approved on" in result.errors[0] and len(driver.seen) == 1
+
+
+def test_not_calling_the_tool_passes_unless_the_test_needs_a_call(refused, call):
+    told = check_tools(refused, Observation(said="We close at ten."), CHECKS, call.agent_inputs)
+    assert judge(refused, told) == []
+    needs = refused.model_copy(update={"expect": [refused.expect[0].model_copy(update={"called": True})]})
+    reasons = judge(needs, check_tools(needs, Observation(said="We close at ten."), CHECKS, call.agent_inputs))
+    assert reasons and "expected confirm" in reasons[0]
+
+
+def test_a_check_that_exits_is_an_error(refused, call):
+    import sys
+
+    with pytest.raises(ToolCheckError, match="SystemExit"):
+        check_tools(refused, confirming(40), {"confirm": lambda a, i: sys.exit(0)}, call.agent_inputs)
+
+
+def test_a_check_cannot_change_the_tests_inputs(refused, call):
+    def meddles(arguments, agent_inputs):
+        agent_inputs.setdefault("menu", []).append("x")
+        arguments["minutes"] = 0
+        return None
+
+    inputs = {"menu": []}
+    seen = confirming(40)
+    check_tools(refused, seen, {"confirm": meddles}, inputs)
+    assert inputs == {"menu": []} and seen.tool_calls[0].arguments["minutes"] == 40
+
+
+def test_only_the_tools_own_calls_are_checked_and_judged(refused, call):
+    other = ToolCall(id="o", name="other", arguments={"minutes": 1})
+    seen = Observation(tool_calls=(other, *confirming(40).tool_calls))
+    assert judge(refused, check_tools(refused, seen, CHECKS, call.agent_inputs)) == []
+
+
+def test_a_result_that_was_taken_is_no_refusal(call_data):
+    call_data["events"][6]["ok"] = True
+    assert build_rule({"rule": "tool_refused", "tool": "confirm"}).check(parse(CallRecord, call_data)) == []
+
+
+def test_a_tool_that_raised_counts_when_the_rule_says_so(call_data):
+    """LiveKit's tools refuse by raising ToolError, recorded as raised."""
+    call_data["events"][6]["raised"] = True
+    rule = build_rule({"rule": "tool_refused", "tool": "confirm", "raised": True})
+    assert [f.event_seq for f in rule.check(parse(CallRecord, call_data))] == [6]
+
+
+def test_only_the_checks_asked_for_are_loaded(tmp_path):
+    from voiceregress.cli.config import load_config, load_tool_checks
+
+    (tmp_path / "checks_two.py").write_text("def ok(arguments, agent_inputs):\n    return None\n", encoding="utf-8")
+    (tmp_path / "voiceregress.yaml").write_text(
+        "version: 1\ntarget: a:b\nrules: []\ntool_checks:\n  confirm: checks_two:ok\n  other: checks_two:missing\n",
+        encoding="utf-8",
+    )
+    config = load_config(tmp_path / "voiceregress.yaml")
+    assert set(load_tool_checks(config, {"confirm"})) == {"confirm"}
+    assert load_tool_checks(config, set()) == {}
+
+
+def test_each_tools_check_reports_only_its_own_refusals(refused, call):
+    both = refused.model_copy(update={"expect": [*refused.expect, ToolAcceptedCheck(tool="other")]})
+    seen = Observation(tool_calls=(*confirming(40).tool_calls, ToolCall(id="o", name="other", arguments={})))
+    reasons = judge(both, check_tools(both, seen, {**CHECKS, "other": lambda a, i: "no"}, call.agent_inputs))
+    assert len(reasons) == 1 and "other" in reasons[0], reasons

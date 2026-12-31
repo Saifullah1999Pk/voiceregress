@@ -83,7 +83,7 @@ def _judge(expected: Expectation, seen: Observation, caller: list[str], told: li
     if isinstance(expected, ToolAcceptedCheck):
         if not calls:
             got = "; ".join(f"{c.name} {c.arguments}" for c in seen.tool_calls) or "no tool call"
-            return [f"expected {expected.tool}, got {got}"]
+            return [f"expected {expected.tool}, got {got}"] if expected.called else []
         if expected.tool not in seen.checked:  # nothing judged it: it must never count as passed (ADR-07)
             return [f"the project's check of {expected.tool} was not run"]
         return [

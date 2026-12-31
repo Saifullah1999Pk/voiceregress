@@ -78,11 +78,16 @@ class ToolNotCalledCheck(Model):
 
 
 class ToolAcceptedCheck(Model):
-    """``tool`` is called, and the project's check of it (``tool_checks``, the agent's own) accepts every call of it:
-    the model asked for something the agent's code takes. No tool is run (ADR-03, ADR-13)."""
+    """Every call of ``tool`` is one the project's check of it (``tool_checks``, the agent's own) takes: the model
+    asks for nothing the agent's code refuses. No tool is run (ADR-03, ADR-13)."""
 
     check: Literal["tool_accepted"] = "tool_accepted"
     tool: str
+    refused: dict[str, Any] | None = Field(
+        default=None,
+        description="The arguments the agent's code refused on the call: the check must still refuse them",
+    )
+    called: bool = Field(default=False, description="The agent must call the tool (else telling the caller passes)")
 
 
 class NotSaidCheck(Model):

@@ -29,3 +29,13 @@ the model still asks for a time the code refuses, and passes once it asks for on
 
 - **SC-001**: A test drafted from a refused call fails on the recorded call (verify), fails on a replay the check
   refuses and passes on one it takes.
+
+## Review
+
+0 critical, 5 important, 8 minor. Fixed: approval needed only some expectation to fail on the call, so a check that
+takes everything was approved; the test now keeps the refused arguments (in its hash), approval needs the check to
+refuse them and a call in the recorded step, and `run` checks again before it asks the model, so an edited check
+cannot pass the caught call. A check that exits is an error, not the run's exit code. `raised: true` counts tools that
+refuse by raising (LiveKit's `ToolError`). Not calling the tool passes unless `called`, since telling the caller is
+often right. Only the checks the tests need are loaded; checks get copies. The README says what counts as a refusal
+and that checks see redaction labels. Accepted: parallel refused calls in one step give a test each.

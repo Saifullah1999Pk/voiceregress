@@ -30,6 +30,7 @@ from voiceregress.regression.draft import (
 )
 from voiceregress.regression.modes import describe, replay_modes
 from voiceregress.regression.run import exit_code, run_case
+from voiceregress.regression.tool_checks import needed
 from voiceregress.schema.base import SchemaError, unknown_fields
 from voiceregress.schema.calls import CallRecord, Event, NoteEvent, ToolCallEvent, TurnEvent
 from voiceregress.schema.cases import AudioClip, TestCase
@@ -299,7 +300,7 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
     others = [e for e in call.events if isinstance(e, TurnEvent) and e.speaker == "caller" and e.seq != args.event]
     if also := [e.text for e in others if start < e.offset_ms < end]:
         print(f"warning: the clip also holds other caller lines: {' / '.join(also)}", file=sys.stderr)
-    reasons = verify(call, case, load_tool_checks(config))
+    reasons = verify(call, case, load_tool_checks(config, needed(case)))
     if reasons:
         print(f"Good: the test fails on the original call: {'; '.join(reasons)}")
     else:
@@ -314,7 +315,8 @@ def _draft_audio(config: Config, args: argparse.Namespace) -> int:
 
 def _verify(config: Config, args: argparse.Namespace) -> int:
     case = _load_test(Path(args.test))
-    reasons = verify(FileCallStore(config.store).get(case.origin.call_id), case, load_tool_checks(config))
+    call = FileCallStore(config.store).get(case.origin.call_id)
+    reasons = verify(call, case, load_tool_checks(config, needed(case)))
     if not reasons:
         print("Not useful: the test passes on the original call, so it does not detect the problem.")
         return 1
@@ -326,7 +328,7 @@ def _approve(config: Config, args: argparse.Namespace) -> int:
     path = Path(args.test)
     case = _load_test(path)
     store = FileCallStore(config.store)
-    checks = load_tool_checks(config)
+    checks = load_tool_checks(config, needed(case))
     approved = approve(
         store.get(case.origin.call_id), case, args.by, datetime.now(UTC), listened=args.listened, tool_checks=checks
     )
@@ -356,7 +358,7 @@ def _run(config: Config, args: argparse.Namespace) -> int:
         cases.append(case)
         folders[case.test_id] = path.parent
     options = {"repeat": args.repeat, "interval": args.interval, "retries": args.retries}
-    checks = load_tool_checks(config)
+    checks = load_tool_checks(config, {tool for case in cases for tool in needed(case)})
 
     async def replay(group: list[TestCase], driver: ReplayDriver, target: Target) -> list[CaseResult]:
         return [await run_case(case, driver, target, tool_checks=checks, **options) for case in group]

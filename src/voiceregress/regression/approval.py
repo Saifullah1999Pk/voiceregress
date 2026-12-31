@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from voiceregress.evaluation.checks import judge, judge_decision
 from voiceregress.regression.draft import DraftError, answer_to, recorded_response, recorded_steps
-from voiceregress.regression.tool_checks import ToolCheckError, ToolChecks, check_tools
+from voiceregress.regression.tool_checks import (
+    ToolCheckError,
+    ToolChecks,
+    check_tools,
+    refused_on_the_call,
+    still_refused,
+)
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.calls import CallRecord, TurnEvent
 from voiceregress.schema.cases import (
@@ -30,9 +37,21 @@ def verify(call: CallRecord, case: TestCase, tool_checks: ToolChecks | None = No
     """Why the test fails on what the agent did on the original call. Empty: it does not detect the problem. The
     project's checks of its tools judge the call's own tool calls, as they will judge a replay's."""
     try:
+        if problems := still_refused(case, tool_checks, call.agent_inputs):
+            raise ApprovalError(problems[0])
         return _verify(call, case, tool_checks)
     except ToolCheckError as exc:
         raise ApprovalError(str(exc)) from exc
+
+
+def _checked(
+    case: TestCase, seen: Observation, tool_checks: ToolChecks | None, agent_inputs: dict[str, Any]
+) -> Observation:
+    """The recorded step with the checks run on it; a test of a tool needs a call of it the check refuses there."""
+    seen = check_tools(case, seen, tool_checks, agent_inputs)
+    if problems := refused_on_the_call(case, seen):
+        raise ApprovalError(problems[0])
+    return seen
 
 
 def _verify(call: CallRecord, case: TestCase, tool_checks: ToolChecks | None) -> list[str]:
@@ -48,7 +67,7 @@ def _verify(call: CallRecord, case: TestCase, tool_checks: ToolChecks | None) ->
             done = answer_to(call, case.origin.event_seq)
         except DraftError as exc:
             raise ApprovalError(str(exc)) from exc
-        seen = check_tools(
+        seen = _checked(
             case,
             Observation(heard=line.text, said=done.said, tool_calls=done.tool_calls),
             tool_checks,
@@ -68,7 +87,7 @@ def _verify(call: CallRecord, case: TestCase, tool_checks: ToolChecks | None) ->
                 f"({len(recorded or [])} of them): the replay would judge another step than the one that failed"
             )
         return judge(
-            case, check_tools(case, recorded_response(call, case.origin.event_seq), tool_checks, call.agent_inputs)
+            case, _checked(case, recorded_response(call, case.origin.event_seq), tool_checks, call.agent_inputs)
         )
     except DraftError as exc:
         raise ApprovalError(str(exc)) from exc

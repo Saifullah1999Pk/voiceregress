@@ -273,7 +273,7 @@
     },
     "ToolAcceptedCheck": {
       "additionalProperties": true,
-      "description": "``tool`` is called, and the project's check of it (``tool_checks``, the agent's own) accepts every call of it:\nthe model asked for something the agent's code takes. No tool is run (ADR-03, ADR-13).",
+      "description": "Every call of ``tool`` is one the project's check of it (``tool_checks``, the agent's own) takes: the model\nasks for nothing the agent's code refuses. No tool is run (ADR-03, ADR-13).",
       "properties": {
         "check": {
           "const": "tool_accepted",
@@ -284,6 +284,26 @@
         "tool": {
           "title": "Tool",
           "type": "string"
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The arguments the agent's code refused on the call: the check must still refuse them",
+          "title": "Refused"
+        },
+        "called": {
+          "default": false,
+          "description": "The agent must call the tool (else telling the caller passes)",
+          "title": "Called",
+          "type": "boolean"
         }
       },
       "required": [
