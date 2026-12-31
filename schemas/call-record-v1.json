@@ -54,6 +54,55 @@
       "title": "AudioRef",
       "type": "object"
     },
+    "CodeSpeech": {
+      "additionalProperties": true,
+      "description": "Words the agent's code said that never entered the model's context (a filler, a greeting): the agent spoke,\nbut no step of the model's was it (Milestone 33).",
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "spoke_from_ms": {
+          "description": "When it began, in ms from the start of the call",
+          "minimum": 0,
+          "title": "Spoke From Ms",
+          "type": "integer"
+        },
+        "spoke_to_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When it ended, in ms from the start of the call",
+          "title": "Spoke To Ms"
+        },
+        "interrupted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The caller cut in before it was finished",
+          "title": "Interrupted"
+        }
+      },
+      "required": [
+        "text",
+        "spoke_from_ms"
+      ],
+      "title": "CodeSpeech",
+      "type": "object"
+    },
     "NoteEvent": {
       "additionalProperties": true,
       "description": "A message the agent's own code added during the call (a nudge after an empty turn), as its model got it.",
@@ -552,6 +601,15 @@
         "type": "string"
       },
       "title": "Gaps",
+      "type": "array"
+    },
+    "code_speech": {
+      "default": [],
+      "description": "What the agent's code said outside the model's context: never replayed to the model",
+      "items": {
+        "$ref": "#/$defs/CodeSpeech"
+      },
+      "title": "Code Speech",
       "type": "array"
     },
     "steps_in_order": {

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from pipecat.frames.frames import (
+    BotSpeakingFrame,
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     CancelFrame,
@@ -42,6 +43,9 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMServiceMetadataFrame,
     TTSSpeakFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
+    TTSTextFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
     VADUserStartedSpeakingFrame,
@@ -49,11 +53,13 @@ from pipecat.frames.frames import (
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.transports.base_output import BaseOutputTransport
 
 from voiceregress.adapters.folder import CALLER_WAV
 from voiceregress.adapters.folder_writer import FolderWriter, new_folder
 
 NEIGHBOUR_SECS = 2.0  # speech this recent when a turn begins is that turn's (a strategy waiting for words)
+GOES_ON_SECS = 0.25  # speech that goes on this long after the code's words ended is no longer theirs
 # a held write: its items, the caller's message, its speech, its turn
 Held = tuple[list[dict[str, Any]], dict[str, Any], list[float | None], list[float | None] | None]
 
@@ -141,7 +147,8 @@ class CallRecorder(BaseObserver):
         name: str = "call",
         _clock: Callable[[], float] | None = None,
     ) -> None:
-        super().__init__(observe_every_push=False)  # each frame once, however many processors it passes
+        # every push, to see what the output transport plays (Milestone 33); all else is read once, at its first push
+        super().__init__(observe_every_push=True)
         self.folder: Path | None = None
         self._writer: FolderWriter | None = None
         self._previous: list[Any] = []  # the call's context as it was at its last frame
@@ -172,6 +179,15 @@ class CallRecorder(BaseObserver):
         self._realtime = False  # a realtime model does not answer requests: nothing is numbered
         self._asked = False  # a request the model has not begun to answer
         self._starts: set[int] = set()  # answers begun (a broadcast's copy is the same answer)
+        # the output transport plays the code's words outside the context; when they began; their words
+        self._code_playing = False
+        self._code_open: float | None = None
+        self._code_text: list[str] = []
+        self._code_contexts: list[str | None] = []  # the TTS contexts of the code's words being played
+        self._code_ended: float | None = None  # their context ended while the agent still spoke
+        self._code_cut = False
+        self._spoke_after_code: float | None = None  # when the transport last said the agent spoke after them
+        self._made_words: dict[str, list[str]] = {}  # each TTS context's words as the TTS made them
         self._code_words: list[str] = []  # what the agent's own code had spoken (TTSSpeakFrame), not yet in a message
         # an answer's tool calls are announced before they run: the request each announcement answered, and each call's
         self._announced: dict[int, int] = {}
@@ -204,6 +220,12 @@ class CallRecorder(BaseObserver):
         if self._writer is None or self._finished:
             return
         frame = data.frame
+        if not getattr(data, "first_push", True):
+            try:
+                self._playing(data)
+            except Exception as exc:
+                self._error(f"recording a {type(frame).__name__}", exc)
+            return
         try:
             if isinstance(frame, LLMContextFrame):
                 if not getattr(frame, "speculation", False):  # a guess at the caller's line, not the call
@@ -216,6 +238,8 @@ class CallRecorder(BaseObserver):
                 self._audio(frame)
             elif isinstance(frame, _SPEAKING):
                 self._speaking(frame)
+            elif isinstance(frame, BotSpeakingFrame) and self._code_ended is not None:
+                self._spoke_after_code = self._clock()  # audio played after the code's words ended, still then
             elif isinstance(frame, LLMFullResponseStartFrame):
                 self._answer(frame)
             elif isinstance(frame, FunctionCallsStartedFrame):
@@ -223,6 +247,11 @@ class CallRecorder(BaseObserver):
             elif isinstance(frame, TTSSpeakFrame) and frame.text.strip():
                 if getattr(frame, "append_to_context", True):  # else the words never reach a message
                     self._code_words.append(" ".join(frame.text.split()).lower())
+            elif isinstance(frame, TTSStartedFrame) and not getattr(frame, "append_to_context", True):
+                self._made_words.setdefault(str(getattr(frame, "context_id", None)), [])  # a context of the code's
+            elif isinstance(frame, TTSTextFrame) and str(getattr(frame, "context_id", None)) in self._made_words:
+                if frame.text.strip():  # its words as made, should it be cut before they play
+                    self._made_words[str(frame.context_id)].append(frame.text.strip())
             elif isinstance(frame, LLMServiceMetadataFrame) and frame.is_realtime_service and not self._realtime:
                 self._realtime = True
                 self._once("the model is a realtime one: the record cannot say which of its answers each step was")
@@ -405,16 +434,29 @@ class CallRecorder(BaseObserver):
             if self._held is not None and (self._held[2][1] is not None or self._held[2] is self._held[3]):
                 self._write_held()
         elif isinstance(frame, BotStartedSpeakingFrame):
-            if not (self._agent and self._agent[-1][1] is None):
+            if self._code_open is None and not (self._agent and self._agent[-1][1] is None) and self._code_playing:
+                self._code_open = now  # what plays is the code's words outside the context, no message's
+            elif self._code_open is None and not (self._agent and self._agent[-1][1] is None):
                 # speech that began before the caller's last turn was a reply with no message (cut before its words
                 # reached the context): not this one (its cuts come before this speech, so they never mark it)
                 self._agent = [span for span in self._agent if (span[0] or 0.0) >= self._turn_began]
                 self._agent.append([now, None])
         elif isinstance(frame, BotStoppedSpeakingFrame):
-            if self._agent and self._agent[-1][1] is None:
+            if self._code_open is not None and self._code_ended is not None:
+                ended = self._code_ended
+                went_on = self._spoke_after_code is not None and self._spoke_after_code - ended > GOES_ON_SECS
+                self._said_by_code(ended)  # the code's words ended there, also when the transport stops only later
+                if went_on:  # the agent went on (audio with no TTS context): no longer the code's, the agent's
+                    self._agent.append([ended, now])
+            elif self._code_open is not None:
+                self._said_by_code(now)
+            elif self._agent and self._agent[-1][1] is None:
                 self._agent[-1][1] = now
         elif isinstance(frame, InterruptionFrame):
             self._cuts.append(now)
+            self._code_playing = False  # what was queued is dropped; what plays next says whose it is
+            if self._code_open is not None:
+                self._code_cut = True
 
     def _answer(self, frame: Any) -> None:
         """The model begins an answer. One with no request since the last: the model answers on its own (a model whose
@@ -525,6 +567,47 @@ class CallRecorder(BaseObserver):
             self._writer.write([self._result(call_id, message.get("content"), at, failed=True)])
         self._pending.clear()
 
+    def _playing(self, data: FramePushed) -> None:
+        """What the output transport plays, in its order (a frame it passes on is not its first push there): a TTS
+        context says whether its words go in the context, and its words come as they are played."""
+        frame = data.frame
+        if not isinstance(frame, TTSStartedFrame | TTSStoppedFrame | TTSTextFrame):
+            return
+        if not isinstance(data.source, BaseOutputTransport) or data.direction != FrameDirection.DOWNSTREAM:
+            return
+        now = self._clock()
+        if isinstance(frame, TTSStartedFrame):
+            code = not getattr(frame, "append_to_context", True)
+            if code:
+                self._code_contexts.append(getattr(frame, "context_id", None))
+                self._code_ended = None
+            elif self._code_open is not None:  # the reply begins while the code's words were playing: split there
+                self._said_by_code(now)
+                self._agent.append([now, None])
+            self._code_playing = code
+            if self._code_open is None and code:
+                self._code_text = []
+        elif isinstance(frame, TTSStoppedFrame):
+            if self._code_playing:
+                self._code_playing, self._code_ended = False, now
+        elif self._code_playing and frame.text.strip():
+            self._code_text.append(frame.text.strip())
+
+    def _said_by_code(self, stopped: float | None) -> None:
+        """Writes the code's words outside the context, with when they were spoken."""
+        assert self._code_open is not None and self._writer is not None
+        started, self._code_open = self._code_open, None
+        text = " ".join(" ".join(self._code_text).split())
+        if not text:  # cut before its words were played (a TTS without word times passes them at the audio's end)
+            text = " ".join(" ".join(w for c in self._code_contexts for w in self._made_words.get(str(c), [])).split())
+        for context in self._code_contexts:
+            self._made_words.pop(str(context), None)
+        cut = self._code_cut or None
+        self._code_text, self._code_contexts, self._code_ended, self._code_cut = [], [], None, False
+        self._spoke_after_code = None
+        item = self._item("code_speech", started, text=text, started_at=started, stopped_at=stopped, interrupted=cut)
+        self._writer.write([item])
+
     async def cleanup(self) -> None:
         """Pipecat calls this once the pipeline has stopped: the last reply is in the context by now."""
         await super().cleanup()  # type: ignore[no-untyped-call]  # Pipecat's method has no hints
@@ -537,6 +620,8 @@ class CallRecorder(BaseObserver):
             return
         try:
             self._write_held()
+            if self._code_open is not None:
+                self._said_by_code(None)  # still speaking at the end
         except Exception as exc:
             self._error("writing the last caller line", exc)
         if self._context is not None:
