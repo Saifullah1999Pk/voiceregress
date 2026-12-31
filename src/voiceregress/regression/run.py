@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from voiceregress.evaluation.checks import judge
 from voiceregress.regression.approval import is_approved
+from voiceregress.regression.tool_checks import ToolCheckError, ToolChecks, check_tools, missing, still_refused
 from voiceregress.schema.base import unknown_fields
 from voiceregress.schema.cases import CLIP_MODES, TestCase, content_hash
 from voiceregress.schema.contracts import CaseResult, Observation, ReplayDriver, Target
@@ -23,6 +24,7 @@ async def run_case(
     interval: float = 0.0,
     retries: int = 2,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    tool_checks: ToolChecks | None = None,
 ) -> CaseResult:
     """``repeat`` replays, one started every ``interval`` seconds. Only errors are retried, never a wrong answer.
 
@@ -40,6 +42,13 @@ async def run_case(
     if unknown := unknown_fields(case):  # a newer release wrote it; this one could replay or judge the wrong thing
         result.errors.append(f"it has fields this version does not know ({', '.join(unknown)}): upgrade voiceregress")
         return result
+    try:
+        problems = missing(case, tool_checks) or still_refused(case, tool_checks, case.agent_inputs)
+    except ToolCheckError as exc:
+        problems = [str(exc)]
+    if problems:  # judged with a check that is not the agent's, the test could pass on the very call it caught
+        result.errors += problems
+        return result
     if blockers := driver.blockers(case, target):
         result.errors += blockers
         return result
@@ -52,7 +61,10 @@ async def run_case(
                 break
             await sleep(RETRY_WAIT_SECS * attempt)
             seen = await driver.run(case, target)
-        return seen
+        try:
+            return check_tools(case, seen, tool_checks, case.agent_inputs)
+        except ToolCheckError as exc:
+            return Observation(error=str(exc), model=seen.model)
 
     if case.mode in CLIP_MODES:
         observations = [await once(interval if i else 0.0) for i in range(repeat)]

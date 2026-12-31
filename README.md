@@ -72,6 +72,11 @@ rules:
   - rule: asked_again          # a question the caller had already answered
     question: 'delivery fee[^.?!]*\?'
     answer: 'delivery fee is \d'        # or answered_by: set_fees
+  - rule: tool_refused         # your code refused a call of the tool (its test needs tool_checks)
+    tool: confirm_order
+    raised: false              # true: a call whose tool raised counts too (LiveKit tools refuse with ToolError)
+tool_checks:                   # your own check of a tool's call, run on the model's arguments
+  confirm_order: my_agent.checks:confirm_order
 ```
 
 Patterns are Python regular expressions. Capitals, line breaks and curly quotes make no difference.
@@ -89,6 +94,27 @@ starts with ([guide](docs/new-agent.md)).
 A replay asks the agent's model for its next step, records the tool calls it asks for, and stops. **Your tools are
 never run**, so no test can place a real order.
 
+So a test judges what the model asks for, not what your code then does with it. Where your tool refuses some calls
+(a time outside opening hours, an item not on the list), name a check that decides the same way, with no side effect:
+
+```python
+def confirm_order(arguments: dict, agent_inputs: dict) -> str | None:
+    """None if the agent's code takes the call; else why it would refuse it."""
+    return None if arguments.get("delivery_minutes", 0) >= 30 else "too soon"
+```
+
+`tool_refused` finds a call your code refused on a recorded call: its result was a refusal (`"ok": false` or
+`"success": false` in a JSON result, not an error), or with `raised: true` also an error the tool raised. Its test,
+`tool_accepted`, keeps the refused arguments and passes when every call of the tool the replayed model makes is one
+your check takes. A reply with no call of the tool passes too, as telling the caller often is right; but so does one
+that only claims it was done ("booked for 45 minutes"): when the refusal was the model's own mistake, set
+`called: true`, or add a `not_said` check. `verify`
+and `approve` run the check on the recorded step: it must refuse the stored arguments and a call there, or the test
+is not approved; `run` checks again that it still refuses the stored arguments before asking the model. A test whose
+check is not named, a check that raises or exits, or one that no longer refuses the call it was approved on, cannot
+run. A check is given copies of the arguments and of the call's inputs, after redaction: a name the caller gave is a
+label such as `[name-A]` there ([ADR-13](docs/decisions/ADR-13-tool-checks.md)).
+
 When the failure came after one of the agent's tool calls returned, in the same reply, the test also keeps what the
 agent had already done (`already_done`: its words, tool calls and their recorded results) and judges the step after
 them ([ADR-09](docs/decisions/ADR-09-later-step.md)). A message your agent's own code added during the call (a nudge
@@ -98,8 +124,8 @@ earlier decision may not come back ([ADR-10](docs/decisions/ADR-10-notes.md)). S
 know `already_done`, and would replay the first step instead. From 0.2, a test with a field the release does not know
 is neither approved nor run.
 
-A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called` and
-`not_said`.
+A test expects one or more of `argument_said`, `tool_called` (with some of its arguments), `tool_not_called`,
+`tool_accepted` and `not_said`.
 
 ## Recording calls
 
@@ -385,7 +411,8 @@ before you publish a test made from it.
   they open a reply, or follow a note, they are still taken for the model's step (as on LiveKit). With interruptions
   turned off, a caller's line said while the model was still answering can make that answer's call look like the
   answer to the caller's line.
-- Run the agent's own checks on a tool call. It tests what the model asks for.
+- Run the agent's tools themselves: a test checks a call with your own pure check of it (`tool_checks`), which you
+  keep in step with the tool.
 - Find names or addresses the agent never passed to a tool and no pattern of yours matches.
 
 Not every recorded failure can be replayed. Repeat a new test against the unfixed agent before you trust it: the first

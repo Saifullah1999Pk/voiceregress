@@ -33,6 +33,10 @@ class Observation:
     heard: str = ""  # audio replay: what the recogniser heard
     model: str | None = None
     error: str | None = None
+    # the project's checks of the tools (Milestone 32): the tools they were run on, and the calls they refused (index
+    # in tool_calls, and why)
+    checked: frozenset[str] = frozenset()
+    refusals: tuple[tuple[int, str], ...] = ()
 
 
 # Builds the agent under test from the call's inputs and start time. Its result is for the driver to understand.

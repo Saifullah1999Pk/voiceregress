@@ -5,9 +5,10 @@ from __future__ import annotations
 import importlib
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import ConfigDict, Field
@@ -37,6 +38,11 @@ class _File(Model):
         "AgentSession, or on Pipecat the call's processors from the recogniser to the user aggregator",
     )
     driver: Literal["livekit", "pipecat"] = "livekit"
+    tool_checks: dict[str, Annotated[str, Field(pattern=r"^[\w.]+:\w+$")]] = Field(
+        default={},
+        description="tool name -> package.module:function, the agent's own check of a call of it: (arguments, "
+        "agent_inputs) -> None, or why the agent's code would refuse it (tool_accepted tests)",
+    )
     store: str = ".voiceregress/calls"
     tests: str = "voice-tests"
     timeout: float = Field(default=45.0, gt=0)
@@ -56,6 +62,7 @@ class Config:
     rules: tuple[Rule, ...]
     redact: Redaction
     session: str | None = None
+    tool_checks: tuple[tuple[str, str], ...] = ()
 
 
 def load_config(path: Path) -> Config:
@@ -87,6 +94,7 @@ def load_config(path: Path) -> Config:
         rules=rules,
         redact=file.redact,
         session=file.session,
+        tool_checks=tuple(file.tool_checks.items()),
     )
 
 
@@ -95,6 +103,20 @@ def load_target(config: Config, what: str = "target") -> Target:
     spec = {"target": config.target, "recogniser": config.recogniser, "session": config.session}[what]
     if spec is None:
         raise ConfigError(f"voiceregress.yaml names no {what}: add {what}: package.module:function")
+    return _function(config, what, spec)
+
+
+def load_tool_checks(config: Config, tools: set[str] | None = None) -> dict[str, Callable[..., Any]]:
+    """The project's check of each tool it names (Milestone 32), or only of these: a broken check of another tool must
+    not stop a test that does not need it."""
+    return {
+        tool: _function(config, f"the check of {tool}", spec)
+        for tool, spec in config.tool_checks
+        if tools is None or tool in tools
+    }
+
+
+def _function(config: Config, what: str, spec: str) -> Callable[..., Any]:
     module, _, name = spec.partition(":")
     if (folder := str(config.folder.resolve())) not in sys.path:
         sys.path.insert(0, folder)  # an agent beside its configuration, as pytest does

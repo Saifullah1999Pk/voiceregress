@@ -13,7 +13,7 @@ from voiceregress.evaluation.numbers import said_numbers
 from voiceregress.evaluation.phrases import found, says
 from voiceregress.schema.base import Model, Pattern, SchemaError, parse
 from voiceregress.schema.calls import CallRecord, Event, NoteEvent, SafeId, ToolCallEvent, ToolResultEvent, TurnEvent
-from voiceregress.schema.cases import ArgumentSaidCheck, NotSaidCheck, ToolNotCalledCheck
+from voiceregress.schema.cases import ArgumentSaidCheck, NotSaidCheck, ToolAcceptedCheck, ToolNotCalledCheck
 from voiceregress.schema.contracts import Finding, Rule
 
 
@@ -176,6 +176,30 @@ class NeverSay:
 
 
 @dataclass(frozen=True)
+class ToolRefused:
+    """The agent's own code refused a call of ``tool`` (its result says so, and the tool did not raise): the model asked
+    for something the agent does not take. Its test checks the next call with the project's check (Milestone 32)."""
+
+    tool: str
+    id: str = "tool_refused"
+    raised: bool = False  # a call whose tool raised counts too (LiveKit's tools refuse by raising ToolError)
+
+    def check(self, call: CallRecord) -> list[Finding]:
+        calls = {e.id: e for e in call.events if isinstance(e, ToolCallEvent) and e.name == self.tool}
+        return [
+            Finding(
+                rule=self.id,
+                event_seq=calls[e.call_id].seq,
+                message=f"the agent's code refused {self.tool} {calls[e.call_id].arguments}: {e.content[:120]!r}",
+                evidence=(e.seq,),
+                expectation=ToolAcceptedCheck(tool=self.tool, refused=dict(calls[e.call_id].arguments)),
+            )
+            for e in call.events
+            if isinstance(e, ToolResultEvent) and e.call_id in calls and not e.ok and (self.raised or not e.raised)
+        ]
+
+
+@dataclass(frozen=True)
 class AskedAgain:
     """The agent asked ``question`` after the caller had said ``answer``, or after ``answered_by`` had succeeded."""
 
@@ -268,11 +292,20 @@ class _AskedAgain(_Config):
         return AskedAgain(self.question, self.answer, self.answered_by, self.id)
 
 
-_KINDS: dict[str, type[_ArgumentSaid | _RequiredFirst | _NeverSay | _AskedAgain]] = {
+class _ToolRefused(_Config):
+    tool: str
+    raised: bool = False
+
+    def build(self) -> Rule:
+        return ToolRefused(self.tool, self.id, self.raised)
+
+
+_KINDS: dict[str, type[_ArgumentSaid | _RequiredFirst | _NeverSay | _AskedAgain | _ToolRefused]] = {
     "argument_said": _ArgumentSaid,
     "required_first": _RequiredFirst,
     "never_say": _NeverSay,
     "asked_again": _AskedAgain,
+    "tool_refused": _ToolRefused,
 }
 
 

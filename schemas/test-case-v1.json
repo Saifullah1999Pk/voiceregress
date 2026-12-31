@@ -271,6 +271,40 @@
       "title": "Span",
       "type": "object"
     },
+    "ToolAcceptedCheck": {
+      "additionalProperties": true,
+      "description": "Every call of ``tool`` is one the project's check of it (``tool_checks``, the agent's own) takes: the model\nasks for nothing the agent's code refuses. No tool is run (ADR-03, ADR-13).",
+      "properties": {
+        "check": {
+          "const": "tool_accepted",
+          "default": "tool_accepted",
+          "title": "Check",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "refused": {
+          "additionalProperties": true,
+          "description": "The arguments of the call the agent's code refused, in the recorded step: the check must refuse them, at approval and before every run",
+          "title": "Refused",
+          "type": "object"
+        },
+        "called": {
+          "default": false,
+          "description": "The agent must call the tool (else telling the caller passes)",
+          "title": "Called",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tool",
+        "refused"
+      ],
+      "title": "ToolAcceptedCheck",
+      "type": "object"
+    },
     "ToolCall": {
       "additionalProperties": true,
       "properties": {
@@ -552,6 +586,7 @@
             "heard": "#/$defs/HeardCheck",
             "heard_number": "#/$defs/HeardNumberCheck",
             "not_said": "#/$defs/NotSaidCheck",
+            "tool_accepted": "#/$defs/ToolAcceptedCheck",
             "tool_called": "#/$defs/ToolCalledCheck",
             "tool_not_called": "#/$defs/ToolNotCalledCheck"
           },
@@ -566,6 +601,9 @@
           },
           {
             "$ref": "#/$defs/ToolNotCalledCheck"
+          },
+          {
+            "$ref": "#/$defs/ToolAcceptedCheck"
           },
           {
             "$ref": "#/$defs/NotSaidCheck"
