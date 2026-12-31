@@ -257,7 +257,9 @@ async def test_the_recogniser_is_asked_once_and_waited_for_as_long_as_the_run(tm
     recogniser = FakeSTT(streaming=streaming)
     await driver(tmp_path, timeout=45).run(a_test(tmp_path), lambda i, s: recogniser)
     assert recogniser.options.max_retry == 0  # retrying is run's decision
-    if streaming:
+    # LiveKit before 1.9.1 has no such option (its drain is a fixed 30 s), and the driver leaves it out there (Milestone
+    # 34: the oldest supported versions run in CI too)
+    if streaming and hasattr(recogniser.options, "final_response_timeout"):
         assert recogniser.options.final_response_timeout == 45
 
 
