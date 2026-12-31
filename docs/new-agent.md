@@ -32,8 +32,13 @@ For audio tests, `recogniser` names a function with the same arguments that retu
 (a LiveKit `stt.STT`, or with `driver: pipecat` a Pipecat `STTService`), without any fallback that would hide its
 failures. An `audio_then_agent` test uses both: what the recogniser heard goes to the agent your `target` builds.
 
-For barge-in tests (LiveKit), `session` names a function with the same arguments that returns the `AgentSession` your
-calls use, with its recogniser, voice detection and turn handling; its model and voice are never used.
+For barge-in tests, `session` names a function with the same arguments that returns, on LiveKit, the `AgentSession`
+your calls use, with its recogniser, voice detection and turn handling (its model and voice are never used), and on
+Pipecat the call's processors from the recogniser to the user aggregator (`[stt, pair.user()]`), with its voice
+detection, turn and mute settings.
+
+Where your tools refuse some calls, `tool_checks` names, per tool, a check that decides as the tool does, with no side
+effect: a test can then judge a call by it (the README's "a test judges what the model asks for").
 
 ## 3. Name your tools in rules
 

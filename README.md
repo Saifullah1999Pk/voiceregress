@@ -6,8 +6,8 @@ When a voice agent gets a real call wrong, someone fixes the prompt and tries a 
 mistake from coming back after the next change. voiceregress takes the recorded call, finds the moment it went wrong,
 and makes a test that replays that moment against your agent.
 
-`voiceregress` is a working name. Version 0.24, an early version: transcript and audio replay, and the two chained, on
-LiveKit Agents and Pipecat, recorders for both, four kinds of rule. To plug in your own agent, read
+`voiceregress` is a working name. Version 0.24, an early version: transcript and audio replay, the two chained, and
+barge-in replay, on LiveKit Agents and Pipecat, recorders for both, five kinds of rule. To plug in your own agent, read
 [docs/new-agent.md](docs/new-agent.md) and the small example in [examples/clinic](examples/clinic).
 
 ## Install
@@ -21,7 +21,8 @@ Use the `pipecat` extra for Pipecat agents. Python 3.12 or newer.
 ## How it works
 
 1. **Import** a recorded call: a folder from the recorder below, or a file in the call format
-   (`schemas/call-record-v1.json`). Phone numbers are taken out first.
+   (`schemas/call-record-v1.json`). Phone numbers, and the names, addresses and emails the agent passed to its tools,
+   are taken out first.
 2. **Check** it. Rules are plain code; you name your own tools in the configuration.
 3. **Draft** a test from a finding. It holds the conversation up to the failure, so it runs without the call.
 4. **Verify** that the test fails on what the agent did on the original call. A test that passes there is useless.
