@@ -181,11 +181,14 @@ the Pipecat recorder from 0.18 (from Pipecat's speaking frames: the caller's fro
 has it, else from its turns, which end a little after the speech; the agent's from its output). Other records are shown
 without times.
 
-On Pipecat, words your code says outside the model's context (`TTSSpeakFrame(..., append_to_context=False)`: a
-greeting, a filler while a tool runs) are not the next reply's: from 0.24 the recorder gives them the next stretch of
-the agent's speech after they were queued and keeps them on the call (`code_speech`), apart from the conversation a
-replay gives the model. A barge-in draft counts them as the agent speaking. Said with no pause before the reply, they
-share its stretch, which stays the reply's.
+On Pipecat, words your code says outside the model's context (`TTSSpeakFrame(..., append_to_context=False)`, also
+sent straight to the TTS service: a greeting, a filler while a tool runs) are not the next reply's: from 0.24 the
+recorder follows what the output transport plays, in the order it plays it, and gives such a stretch of speech to the
+code's words, kept on the call (`code_speech`) apart from the conversation a replay gives the model. A filler queued
+behind the model's words, or one the TTS never voiced, takes no reply's speech. A barge-in draft counts them as the
+agent speaking, also as its first speech. It needs a TTS service that marks its contexts (`TTSStartedFrame`, as
+Pipecat's own do) and an output transport built on Pipecat's `BaseOutputTransport`; otherwise they count as the next
+reply's, as before.
 
 On a LiveKit agent, call `voiceregress.adapters.livekit.recorder.warm_up(proc)` in your worker's prewarm or setup
 function (`prewarm_fnc`, or `AgentServer(setup_fnc=...)`), before it loads anything else; pass `warm_up` itself only if
@@ -402,7 +405,8 @@ before you publish a test made from it.
 
 ## What it does not do yet
 
-- Tell apart the code's words outside the context and the reply they run into with no pause (one stretch of speech).
+- Time the code's words outside the context with a TTS service that does not mark its contexts, or an output
+  transport not built on Pipecat's: they are counted as part of the next reply.
 - Replay a whole call's timing. A barge-in test replays one caller line into the session while the agent speaks; how
   long the agent takes to answer is shown, not tested.
 - Record calls from frameworks other than LiveKit and Pipecat. You export those yourself.

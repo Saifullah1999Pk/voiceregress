@@ -42,6 +42,8 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMServiceMetadataFrame,
     TTSSpeakFrame,
+    TTSStartedFrame,
+    TTSTextFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
     VADUserStartedSpeakingFrame,
@@ -49,6 +51,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.transports.base_output import BaseOutputTransport
 
 from voiceregress.adapters.folder import CALLER_WAV
 from voiceregress.adapters.folder_writer import FolderWriter, new_folder
@@ -141,7 +144,8 @@ class CallRecorder(BaseObserver):
         name: str = "call",
         _clock: Callable[[], float] | None = None,
     ) -> None:
-        super().__init__(observe_every_push=False)  # each frame once, however many processors it passes
+        # every push, to see what the output transport plays (Milestone 33); all else is read once, at its first push
+        super().__init__(observe_every_push=True)
         self.folder: Path | None = None
         self._writer: FolderWriter | None = None
         self._previous: list[Any] = []  # the call's context as it was at its last frame
@@ -172,8 +176,10 @@ class CallRecorder(BaseObserver):
         self._realtime = False  # a realtime model does not answer requests: nothing is numbered
         self._asked = False  # a request the model has not begun to answer
         self._starts: set[int] = set()  # answers begun (a broadcast's copy is the same answer)
-        self._unsaid: list[str] = []  # the code's words outside the context, not yet spoken
-        self._code_open: tuple[str, float] | None = None  # being spoken: the words, and when they began
+        # the output transport plays the code's words outside the context; when they began; their words
+        self._code_playing = False
+        self._code_open: float | None = None
+        self._code_text: list[str] = []
         self._code_words: list[str] = []  # what the agent's own code had spoken (TTSSpeakFrame), not yet in a message
         # an answer's tool calls are announced before they run: the request each announcement answered, and each call's
         self._announced: dict[int, int] = {}
@@ -206,6 +212,12 @@ class CallRecorder(BaseObserver):
         if self._writer is None or self._finished:
             return
         frame = data.frame
+        if not getattr(data, "first_push", True):
+            try:
+                self._playing(data)
+            except Exception as exc:
+                self._error(f"recording a {type(frame).__name__}", exc)
+            return
         try:
             if isinstance(frame, LLMContextFrame):
                 if not getattr(frame, "speculation", False):  # a guess at the caller's line, not the call
@@ -225,8 +237,6 @@ class CallRecorder(BaseObserver):
             elif isinstance(frame, TTSSpeakFrame) and frame.text.strip():
                 if getattr(frame, "append_to_context", True):  # else the words never reach a message
                     self._code_words.append(" ".join(frame.text.split()).lower())
-                else:  # its speech is the next to begin, and no message's (Milestone 33)
-                    self._unsaid.append(" ".join(frame.text.split()))
             elif isinstance(frame, LLMServiceMetadataFrame) and frame.is_realtime_service and not self._realtime:
                 self._realtime = True
                 self._once("the model is a realtime one: the record cannot say which of its answers each step was")
@@ -409,8 +419,8 @@ class CallRecorder(BaseObserver):
             if self._held is not None and (self._held[2][1] is not None or self._held[2] is self._held[3]):
                 self._write_held()
         elif isinstance(frame, BotStartedSpeakingFrame):
-            if self._code_open is None and not (self._agent and self._agent[-1][1] is None) and self._unsaid:
-                self._code_open = (self._unsaid.pop(0), now)  # the code's words outside the context
+            if self._code_open is None and not (self._agent and self._agent[-1][1] is None) and self._code_playing:
+                self._code_open = now  # what plays is the code's words outside the context, no message's
             elif self._code_open is None and not (self._agent and self._agent[-1][1] is None):
                 # speech that began before the caller's last turn was a reply with no message (cut before its words
                 # reached the context): not this one (its cuts come before this speech, so they never mark it)
@@ -533,11 +543,27 @@ class CallRecorder(BaseObserver):
             self._writer.write([self._result(call_id, message.get("content"), at, failed=True)])
         self._pending.clear()
 
+    def _playing(self, data: FramePushed) -> None:
+        """What the output transport plays, in its order (a frame it passes on is not its first push there): a TTS
+        context says whether its words go in the context, and its words come as they are played."""
+        frame = data.frame
+        if not isinstance(frame, TTSStartedFrame | TTSTextFrame):
+            return
+        if not isinstance(data.source, BaseOutputTransport) or data.direction != FrameDirection.DOWNSTREAM:
+            return
+        if isinstance(frame, TTSStartedFrame):
+            self._code_playing = not getattr(frame, "append_to_context", True)
+            if self._code_open is None:
+                self._code_text = []
+        elif isinstance(frame, TTSTextFrame) and self._code_playing and frame.text.strip():
+            self._code_text.append(frame.text.strip())
+
     def _said_by_code(self, stopped: float | None) -> None:
         """Writes the code's words outside the context, with when they were spoken."""
         assert self._code_open is not None and self._writer is not None
-        text, started = self._code_open
-        self._code_open = None
+        started, self._code_open = self._code_open, None
+        text = " ".join(" ".join(self._code_text).split())
+        self._code_text = []
         self._writer.write([self._item("code_speech", started, text=text, started_at=started, stopped_at=stopped)])
 
     async def cleanup(self) -> None:

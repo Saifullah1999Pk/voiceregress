@@ -10,8 +10,9 @@ gives every agent message the speech since the one before. The reply then seems 
 
 ## Requirements
 
-- **FR-001**: The Pipecat recorder notes each `TTSSpeakFrame` that does not go in the context; the first stretch of
-  the agent's speech that begins after it is that frame's. It is written as a `code_speech` item (its text, when it
+- **FR-001** (as amended by the review): the Pipecat recorder follows what the output transport plays (its own push
+  of each TTS context's `TTSStartedFrame`, which says whether the words go in the context, and of their
+  `TTSTextFrame`s); a stretch of speech played while such a context plays is the code's. It is written as a `code_speech` item (its text, when it
   began and ended), and no message is given it.
 - **FR-002**: The importer puts these on the call (`code_speech`: text, `spoke_from_ms`, `spoke_to_ms`, optional,
   schema version 1), not among its events: the model never saw them, so a replay never gives them to it. A span off
@@ -25,3 +26,16 @@ gives every agent message the speech since the one before. The reply then seems 
 
 - **SC-001**: On a real Pipecat pipeline with a filler said outside the context before a tool's reply, the reply's
   times start after the filler's, and the filler's are on the call.
+
+## Review
+
+0 + 2 critical, 3 important, 6 minor. The first design gave a filler the next stretch to begin after it was queued:
+a filler queued behind the model's words took their speech (C1), and one never played took the next reply's (C2);
+fillers sent straight to the TTS service were never seen (I1). Redesigned on what the output transport plays: each
+TTS context's `TTSStartedFrame` and its words as the transport passes them on (the recorder now sees every push, and
+reads all else at its first). Proven on a real pipeline (real TTS base and output transport, the audio played at
+the speed of speech, a processor between them) on Pipecat 1.19 and 1.17: the model's words then a filler, a filler
+the TTS never voiced, two fillers, a line after the reply, a greeting queued on the task and one sent to the TTS
+service. The README names the real limit (a TTS without contexts, a transport not Pipecat's). Accepted: code speech
+cut by the caller is not marked cut; the importer's clock check rarely applies (the recorder writes the item when the
+speech began).

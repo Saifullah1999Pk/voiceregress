@@ -1,6 +1,7 @@
 """Milestone 33: speech of the agent's code that never enters the model's context (a filler said with
 TTSSpeakFrame(..., append_to_context=False)) is the call's own, not part of the next reply."""
 
+import itertools
 import json
 
 import pytest
@@ -8,43 +9,168 @@ import pytest
 from voiceregress.schema.base import parse
 from voiceregress.schema.calls import CallRecord, TurnEvent
 
-ASK = {"role": "user", "content": "Book Friday."}
+RATE = 16000
+SYSTEM = {"role": "system", "content": "You book appointments."}
 
 
-async def recorded(tmp_path, *speech, append=False):
+async def pipeline_call(tmp_path, mode, greeting=None):
+    """A real Pipecat pipeline: its aggregators, a real TTS service base and output transport (audio played at the speed
+    of speech), the model faked. ``mode``: what the model and the code say."""
+    import asyncio
+    import math
+    import struct
+
     pytest.importorskip("pipecat")
-    from pipecat.frames.frames import BotStartedSpeakingFrame, BotStoppedSpeakingFrame, TTSSpeakFrame
-    from test_tool_call_mute import recorded_with_clock
+    from pipecat.frames.frames import (
+        EndFrame,
+        LLMContextFrame,
+        LLMFullResponseEndFrame,
+        LLMFullResponseStartFrame,
+        LLMTextFrame,
+        OutputAudioRawFrame,
+        TranscriptionFrame,
+        TTSAudioRawFrame,
+        TTSSpeakFrame,
+        VADUserStartedSpeakingFrame,
+        VADUserStoppedSpeakingFrame,
+    )
+    from pipecat.pipeline.pipeline import Pipeline
+    from pipecat.pipeline.runner import PipelineRunner
+    from pipecat.pipeline.task import PipelineParams, PipelineTask
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
+    from pipecat.processors.filters.identity_filter import IdentityFilter
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+    from pipecat.services.tts_service import TTSService
+    from pipecat.transports.base_output import BaseOutputTransport
+    from pipecat.transports.base_transport import TransportParams
+    from pipecat.turns.user_start.vad_user_turn_start_strategy import VADUserTurnStartStrategy
+    from pipecat.turns.user_stop.speech_timeout_user_turn_stop_strategy import SpeechTimeoutUserTurnStopStrategy
+    from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-    steps = [(1000.0, [ASK]), (1000.5, TTSSpeakFrame("One moment.", append_to_context=append))]
-    for start, stop in speech:
-        steps += [(start, BotStartedSpeakingFrame()), (stop, BotStoppedSpeakingFrame())]
-    reply = {"role": "assistant", "content": "Booked for Friday."}
-    filler = {"role": "assistant", "content": "One moment."}
-    steps.append((1003.5, [ASK, filler, reply] if append else [ASK, reply]))
-    return await recorded_with_clock(tmp_path, sorted(steps, key=lambda step: step[0]))
+    from voiceregress.adapters.folder import RecordingSource
+    from voiceregress.adapters.pipecat.recorder import CallRecorder
 
+    class Model(FrameProcessor):
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if not isinstance(frame, LLMContextFrame) or direction != FrameDirection.DOWNSTREAM:
+                await self.push_frame(frame, direction)
+                return
+            if frame.speculation or frame.context.get_messages()[-1].get("role") != "user":
+                return
+            await asyncio.sleep(0.1)
+            if mode == "text_then_filler":  # the model speaks and calls a tool; the code says a filler meanwhile
+                await self.push_frame(LLMFullResponseStartFrame())
+                await self.push_frame(LLMTextFrame("Let me look."))
+                await self.push_frame(LLMFullResponseEndFrame())
+            if mode in ("text_then_filler", "filler", "silent_filler", "two_fillers"):
+                await self.push_frame(TTSSpeakFrame("One moment.", append_to_context=False))
+                if mode == "two_fillers":
+                    await self.push_frame(TTSSpeakFrame("Still looking.", append_to_context=False))
+                await asyncio.sleep(1.5)  # a tool runs
+            await self.push_frame(LLMFullResponseStartFrame())
+            await self.push_frame(LLMTextFrame("Booked for Friday."))
+            await self.push_frame(LLMFullResponseEndFrame())
+            if mode == "after_reply":  # the code adds a line after the reply, outside the context
+                await self.push_frame(TTSSpeakFrame("Anything else?", append_to_context=False))
 
-async def test_a_filler_outside_the_context_keeps_its_own_speech(tmp_path):
-    call = await recorded(tmp_path, (1000.6, 1001.4), (1002.0, 1003.0))
+    class Voice(TTSService):
+        def __init__(self, **kw):
+            super().__init__(push_start_frame=True, push_stop_frames=True, sample_rate=RATE, **kw)
+
+        def can_generate_metrics(self):
+            return False
+
+        async def run_tts(self, text, context_id):
+            if mode == "silent_filler" and "moment" in text.lower():
+                return  # the TTS gave no audio for it
+            secs = 0.3 if "moment" in text.lower() else 0.8
+            audio = b"".join(struct.pack("<h", int(8000 * math.sin(i / 8))) for i in range(int(RATE * secs)))
+            for i in range(0, len(audio), RATE // 50 * 2):
+                yield TTSAudioRawFrame(audio[i : i + RATE // 50 * 2], RATE, 1, context_id=context_id)
+
+    class Output(BaseOutputTransport):
+        async def start(self, frame):
+            await super().start(frame)
+            await self.set_transport_ready(frame)
+
+        async def write_frame(self, frame):
+            if isinstance(frame, OutputAudioRawFrame):
+                await asyncio.sleep(len(frame.audio) / 2 / RATE)
+            return True
+
+        async def write_audio_frame(self, frame):  # Pipecat 1.17's name
+            await asyncio.sleep(len(frame.audio) / 2 / RATE)
+            return True
+
+    rec = CallRecorder(tmp_path, agent_name="clinic")
+    turns = UserTurnStrategies(
+        start=[VADUserTurnStartStrategy()], stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.2)]
+    )
+    pair = LLMContextAggregatorPair(
+        LLMContext(messages=[SYSTEM]), user_params=LLMUserAggregatorParams(user_turn_strategies=turns)
+    )
+    voice = Voice()
+    output = Output(TransportParams(audio_out_enabled=True, audio_out_sample_rate=RATE))
+    task = PipelineTask(
+        # a processor between the TTS and the output transport (an audio filter): it passes frames on as they are made
+        Pipeline([pair.user(), Model(), voice, IdentityFilter(), output, pair.assistant()]),
+        params=PipelineParams(),
+        observers=[rec],
+    )
+
+    async def caller():
+        await asyncio.sleep(0.3)
+        if greeting == "task":
+            await task.queue_frames([TTSSpeakFrame("Hello, North Clinic.", append_to_context=False)])
+            await asyncio.sleep(1.5)
+        elif greeting == "tts_queue":  # straight to the TTS service, as Pipecat's examples do from an event handler
+            await voice.queue_frame(TTSSpeakFrame("Hello, North Clinic.", append_to_context=False))
+            await asyncio.sleep(1.5)
+        await task.queue_frames([VADUserStartedSpeakingFrame()])
+        await asyncio.sleep(0.8)
+        await task.queue_frames(
+            [TranscriptionFrame("A cleaning on Friday.", "u", "now"), VADUserStoppedSpeakingFrame()]
+        )
+        await asyncio.sleep(5.0)
+        await task.queue_frames([EndFrame()])
+
+    await asyncio.wait_for(asyncio.gather(PipelineRunner(handle_sigint=False).run(task), caller()), 60)
+    call = RecordingSource().load(rec.folder)
     agent = [
         (e.text, e.spoke_from_ms, e.spoke_to_ms)
         for e in call.events
         if isinstance(e, TurnEvent) and e.speaker == "agent"
     ]
-    assert agent == [("Booked for Friday.", 2000, 3000)]
-    assert [(s.text, s.spoke_from_ms, s.spoke_to_ms) for s in call.code_speech] == [("One moment.", 600, 1400)]
+    code = [(s.text, s.spoke_from_ms, s.spoke_to_ms) for s in call.code_speech]
+    return agent, code
 
 
-async def test_a_filler_in_the_context_is_a_message_as_before(tmp_path):
-    call = await recorded(tmp_path, (1000.6, 1001.4), (1002.0, 1003.0), append=True)
-    assert call.code_speech == []
+EXPECTED = {
+    # mode, greeting: the agent's turns and the code's speech, in the order they were spoken
+    ("text_then_filler", None): (["Let me look.", "Booked for Friday."], ["One moment."]),
+    ("filler", None): (["Booked for Friday."], ["One moment."]),
+    ("silent_filler", None): (["Booked for Friday."], []),  # never played: it takes no one's speech
+    ("two_fillers", None): (["Booked for Friday."], ["One moment.", "Still looking."]),
+    ("after_reply", None): (["Booked for Friday."], ["Anything else?"]),
+    ("plain", "task"): (["Booked for Friday."], ["Hello, North Clinic."]),
+    ("plain", "tts_queue"): (["Booked for Friday."], ["Hello, North Clinic."]),  # never seen as a TTSSpeakFrame
+}
 
 
-async def test_speech_that_began_before_the_filler_was_said_is_not_its(tmp_path):
-    """The filler waits behind speech already under way: the next stretch is its."""
-    call = await recorded(tmp_path, (1000.2, 1000.9), (1001.0, 1001.4), (1002.0, 1003.0))
-    assert [(s.spoke_from_ms, s.spoke_to_ms) for s in call.code_speech] == [(1000, 1400)]
+@pytest.mark.parametrize(("mode", "greeting"), list(EXPECTED))
+async def test_each_stretch_of_speech_is_its_speakers_on_a_real_pipeline(tmp_path, mode, greeting):
+    """What the output transport played says whose each stretch was: a filler queued behind the model's words, one the
+    TTS never voiced, or one sent straight to the TTS service takes no reply's speech."""
+    agent, code = await pipeline_call(tmp_path, mode, greeting)
+    turns, said = EXPECTED[(mode, greeting)]
+    assert [a[0] for a in agent] == turns and [c[0] for c in code] == said, (agent, code)
+    assert all(a[1] is not None and a[2] is not None for a in agent), agent  # every reply has its own times
+    spans = sorted([(a[1], a[2]) for a in agent] + [(c[1], c[2]) for c in code])
+    assert all(b <= c for (_, b), (c, _) in itertools.pairwise(spans)), spans  # none overlaps another
+    if mode == "text_then_filler":
+        assert agent[0][2] <= code[0][1] <= code[0][2] <= agent[1][1], (agent, code)  # in the order they were played
 
 
 def test_code_speech_off_the_calls_clock_is_left_out_with_a_note(tmp_path):
@@ -95,3 +221,32 @@ def test_a_greeting_the_code_said_is_the_agents_first_speech(call_data):
     call_data["code_speech"] = [{"text": "Hello, Smile Dental.", "spoke_from_ms": 100, "spoke_to_ms": 1500}]
     start, _, _, before = barge_in_window(parse(CallRecord, call_data), 5)
     assert before == start - 100
+
+
+async def test_only_what_the_output_transport_plays_says_whose_speech_it_is(tmp_path):
+    """A processor before the transport passes a TTS context on when it is made, not when it is played."""
+    pytest.importorskip("pipecat")
+    from pipecat.frames.frames import TTSStartedFrame
+    from pipecat.observers.base_observer import FramePushed
+    from pipecat.processors.filters.identity_filter import IdentityFilter
+    from pipecat.processors.frame_processor import FrameDirection
+    from pipecat.transports.base_output import BaseOutputTransport
+    from pipecat.transports.base_transport import TransportParams
+
+    from voiceregress.adapters.pipecat.recorder import CallRecorder
+
+    rec = CallRecorder(tmp_path, agent_name="a")
+    code = TTSStartedFrame(append_to_context=False)
+    await rec.on_push_frame(FramePushed(IdentityFilter(), None, code, FrameDirection.DOWNSTREAM, 0, first_push=False))
+    assert rec._code_playing is False
+    transport = BaseOutputTransport(TransportParams())
+    await rec.on_push_frame(FramePushed(transport, None, code, FrameDirection.DOWNSTREAM, 0, first_push=False))
+    assert rec._code_playing is True
+    await rec.on_push_frame(FramePushed(transport, None, code, FrameDirection.UPSTREAM, 0, first_push=False))
+    await rec.on_push_frame(
+        FramePushed(
+            transport, None, TTSStartedFrame(append_to_context=True), FrameDirection.UPSTREAM, 0, first_push=False
+        )
+    )
+    assert rec._code_playing is True  # an upstream copy is no playing
+    await rec.cleanup()

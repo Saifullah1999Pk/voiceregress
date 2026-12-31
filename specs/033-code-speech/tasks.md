@@ -4,4 +4,4 @@
 - [x] T002 `CallRecord.code_speech`, the recorder, the importer, `barge_in_window`.
 - [x] T003 Mutation checks.
 - [x] T004 README, schemas, `specs/README.md` row.
-- [ ] T005 Independent review; fixes.
+- [x] T005 Independent review; fixes.
