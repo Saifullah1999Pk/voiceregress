@@ -120,6 +120,15 @@ class Outcome(Model):
     reason: str | None = None
 
 
+class CodeSpeech(Model):
+    """Words the agent's code said that never entered the model's context (a filler, a greeting): the agent spoke,
+    but no step of the model's was it (Milestone 33)."""
+
+    text: str
+    spoke_from_ms: int = Field(ge=0, description="When it began, in ms from the start of the call")
+    spoke_to_ms: int | None = Field(default=None, ge=0, description="When it ended, in ms from the start of the call")
+
+
 class CallRecord(Model):
     schema_version: Literal[1]
     call_id: SafeId
@@ -131,6 +140,9 @@ class CallRecord(Model):
     agent_inputs: dict[str, Any] = Field(default={}, description="What the agent was started with; not read here")
     outcome: Outcome | None = None
     gaps: list[str] = Field(default=[], description="What is known to be missing from this record")
+    code_speech: list[CodeSpeech] = Field(
+        default=[], description="What the agent's code said outside the model's context: never replayed to the model"
+    )
     steps_in_order: bool | None = Field(
         default=None,
         description="False: within one reply, the agent's words, tool calls and results may not be in the order the "

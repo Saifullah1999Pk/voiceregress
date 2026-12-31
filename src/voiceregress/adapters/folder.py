@@ -279,6 +279,7 @@ class RecordingSource:
             with contextlib.suppress(TypeError, ValueError):
                 ended = float(report.get("timestamp", ended))
         events: list[dict[str, Any]] = []
+        code_speech: list[dict[str, Any]] = []
         answered = {i.get("call_id") for i in items if i.get("type") == "function_call_output"}
 
         when = _in_order(started)
@@ -343,6 +344,20 @@ class RecordingSource:
                             gaps.append(f"the tool run of {item['call_id']} is far from the call's own clock: left out")
                 else:
                     gaps.append(f"the tool result for {item['call_id']} has no tool call: left out")
+            elif kind == "code_speech" and isinstance(item.get("text"), str):
+                began, stopped = _seconds(item.get("started_at")), _seconds(item.get("stopped_at"))
+                if began is None or (stopped is not None and stopped < began):
+                    gaps.append("the code's speech outside the model's context had no usable times: left out")
+                elif not on_the_clock((began, stopped)):
+                    gaps.append("the code's speech far from the call's own clock was left out")
+                else:
+                    code_speech.append(
+                        {
+                            "text": item["text"],
+                            "spoke_from_ms": max(0, round((began - started) * 1000)),
+                            "spoke_to_ms": None if stopped is None else max(0, round((stopped - started) * 1000)),
+                        }
+                    )
             elif (
                 kind == "agent_config_update"
                 and any(e["type"] == "turn" for e in events)
@@ -403,6 +418,7 @@ class RecordingSource:
                 "audio": audio,
                 "agent_inputs": meta.agent_inputs,
                 "gaps": gaps,
+                "code_speech": code_speech,
                 # Pipecat keeps each of a reply's parallel calls as its own message, and the reply's words after them.
                 "steps_in_order": False if meta.framework == "pipecat" else None,
             },

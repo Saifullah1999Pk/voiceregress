@@ -302,6 +302,12 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
             "voiceregress 0.16 or later, or a Pipecat recording made by 0.18 or later"
         )
     timed = [(n, times) for n, e in enumerate(call.events) if (times := _spoken(e)) is not None]
+    # the agent's code spoke too, outside the model's context (Milestone 33): a mute while the agent speaks followed it
+    timed += [
+        (-1, (s.spoke_from_ms, s.spoke_to_ms))
+        for s in call.code_speech
+        if s.spoke_to_ms is not None and s.spoke_to_ms > s.spoke_from_ms
+    ]
     over = [t for _, t in timed if t[0] < line.spoke_to_ms and t[1] > line.spoke_from_ms]
     if not over:
         raise DraftError(f"the agent was not speaking during event {event_seq}: an audio test is enough")
@@ -325,6 +331,8 @@ def barge_in_window(call: CallRecord, event_seq: int) -> tuple[int, int, list[Sp
             before = UNTIMED_SPEECH_MS
         elif first.spoke_from_ms < start:
             before = start - first.spoke_from_ms
+    if (said := min((s.spoke_from_ms for s in call.code_speech if s.spoke_from_ms < start), default=None)) is not None:
+        before = max(before or 0, start - said)  # a greeting the code said may have been the agent's first speech
     return start, end, spans, before
 
 

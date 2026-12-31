@@ -172,6 +172,8 @@ class CallRecorder(BaseObserver):
         self._realtime = False  # a realtime model does not answer requests: nothing is numbered
         self._asked = False  # a request the model has not begun to answer
         self._starts: set[int] = set()  # answers begun (a broadcast's copy is the same answer)
+        self._unsaid: list[str] = []  # the code's words outside the context, not yet spoken
+        self._code_open: tuple[str, float] | None = None  # being spoken: the words, and when they began
         self._code_words: list[str] = []  # what the agent's own code had spoken (TTSSpeakFrame), not yet in a message
         # an answer's tool calls are announced before they run: the request each announcement answered, and each call's
         self._announced: dict[int, int] = {}
@@ -223,6 +225,8 @@ class CallRecorder(BaseObserver):
             elif isinstance(frame, TTSSpeakFrame) and frame.text.strip():
                 if getattr(frame, "append_to_context", True):  # else the words never reach a message
                     self._code_words.append(" ".join(frame.text.split()).lower())
+                else:  # its speech is the next to begin, and no message's (Milestone 33)
+                    self._unsaid.append(" ".join(frame.text.split()))
             elif isinstance(frame, LLMServiceMetadataFrame) and frame.is_realtime_service and not self._realtime:
                 self._realtime = True
                 self._once("the model is a realtime one: the record cannot say which of its answers each step was")
@@ -405,13 +409,17 @@ class CallRecorder(BaseObserver):
             if self._held is not None and (self._held[2][1] is not None or self._held[2] is self._held[3]):
                 self._write_held()
         elif isinstance(frame, BotStartedSpeakingFrame):
-            if not (self._agent and self._agent[-1][1] is None):
+            if self._code_open is None and not (self._agent and self._agent[-1][1] is None) and self._unsaid:
+                self._code_open = (self._unsaid.pop(0), now)  # the code's words outside the context
+            elif self._code_open is None and not (self._agent and self._agent[-1][1] is None):
                 # speech that began before the caller's last turn was a reply with no message (cut before its words
                 # reached the context): not this one (its cuts come before this speech, so they never mark it)
                 self._agent = [span for span in self._agent if (span[0] or 0.0) >= self._turn_began]
                 self._agent.append([now, None])
         elif isinstance(frame, BotStoppedSpeakingFrame):
-            if self._agent and self._agent[-1][1] is None:
+            if self._code_open is not None:
+                self._said_by_code(now)
+            elif self._agent and self._agent[-1][1] is None:
                 self._agent[-1][1] = now
         elif isinstance(frame, InterruptionFrame):
             self._cuts.append(now)
@@ -525,6 +533,13 @@ class CallRecorder(BaseObserver):
             self._writer.write([self._result(call_id, message.get("content"), at, failed=True)])
         self._pending.clear()
 
+    def _said_by_code(self, stopped: float | None) -> None:
+        """Writes the code's words outside the context, with when they were spoken."""
+        assert self._code_open is not None and self._writer is not None
+        text, started = self._code_open
+        self._code_open = None
+        self._writer.write([self._item("code_speech", started, text=text, started_at=started, stopped_at=stopped)])
+
     async def cleanup(self) -> None:
         """Pipecat calls this once the pipeline has stopped: the last reply is in the context by now."""
         await super().cleanup()  # type: ignore[no-untyped-call]  # Pipecat's method has no hints
@@ -537,6 +552,8 @@ class CallRecorder(BaseObserver):
             return
         try:
             self._write_held()
+            if self._code_open is not None:
+                self._said_by_code(None)  # still speaking at the end
         except Exception as exc:
             self._error("writing the last caller line", exc)
         if self._context is not None:
