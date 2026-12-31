@@ -46,3 +46,8 @@ reply's context starting within a code stretch splits it. A filler the caller cu
 word times passes them at the audio's end): it keeps the words the TTS made, marked `interrupted`. Proven on real
 pipelines on 1.19 and 1.17 (a chime after a filler, a cut filler), and the TTS cases Pipecat's own never give (no end
 of a context, no end after a cut) by direct tests.
+
+Final check: 0 critical, 0 important, 3 minor, in speech-stream pipelines (an avatar between the TTS and the
+transport), where the transport stops the agent only after a silence. Fixed: speech after the code's words ended is
+the agent's only if the transport still said it spoke past them, so the wait after a filler is no reply's start, and
+the filler ends where its context did.

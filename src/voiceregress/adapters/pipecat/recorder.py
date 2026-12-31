@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from pipecat.frames.frames import (
+    BotSpeakingFrame,
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     CancelFrame,
@@ -185,6 +186,7 @@ class CallRecorder(BaseObserver):
         self._code_contexts: list[str | None] = []  # the TTS contexts of the code's words being played
         self._code_ended: float | None = None  # their context ended while the agent still spoke
         self._code_cut = False
+        self._spoke_after_code: float | None = None  # when the transport last said the agent spoke after them
         self._made_words: dict[str, list[str]] = {}  # each TTS context's words as the TTS made them
         self._code_words: list[str] = []  # what the agent's own code had spoken (TTSSpeakFrame), not yet in a message
         # an answer's tool calls are announced before they run: the request each announcement answered, and each call's
@@ -236,6 +238,8 @@ class CallRecorder(BaseObserver):
                 self._audio(frame)
             elif isinstance(frame, _SPEAKING):
                 self._speaking(frame)
+            elif isinstance(frame, BotSpeakingFrame) and self._code_ended is not None:
+                self._spoke_after_code = self._clock()  # audio played after the code's words ended, still then
             elif isinstance(frame, LLMFullResponseStartFrame):
                 self._answer(frame)
             elif isinstance(frame, FunctionCallsStartedFrame):
@@ -438,12 +442,12 @@ class CallRecorder(BaseObserver):
                 self._agent = [span for span in self._agent if (span[0] or 0.0) >= self._turn_began]
                 self._agent.append([now, None])
         elif isinstance(frame, BotStoppedSpeakingFrame):
-            if self._code_open is not None and self._code_ended is not None and now - self._code_ended > GOES_ON_SECS:
-                # the code's words ended, and the agent went on (audio with no TTS context, a reply): that is no
-                # longer the code's words, and is the agent's as speech always was
+            if self._code_open is not None and self._code_ended is not None:
                 ended = self._code_ended
-                self._said_by_code(ended)
-                self._agent.append([ended, now])
+                went_on = self._spoke_after_code is not None and self._spoke_after_code - ended > GOES_ON_SECS
+                self._said_by_code(ended)  # the code's words ended there, also when the transport stops only later
+                if went_on:  # the agent went on (audio with no TTS context): no longer the code's, the agent's
+                    self._agent.append([ended, now])
             elif self._code_open is not None:
                 self._said_by_code(now)
             elif self._agent and self._agent[-1][1] is None:
@@ -600,6 +604,7 @@ class CallRecorder(BaseObserver):
             self._made_words.pop(str(context), None)
         cut = self._code_cut or None
         self._code_text, self._code_contexts, self._code_ended, self._code_cut = [], [], None, False
+        self._spoke_after_code = None
         item = self._item("code_speech", started, text=text, started_at=started, stopped_at=stopped, interrupted=cut)
         self._writer.write([item])
 
