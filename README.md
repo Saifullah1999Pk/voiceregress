@@ -16,7 +16,8 @@ barge-in replay, on LiveKit Agents and Pipecat, recorders for both, five kinds o
 pip install "voiceregress[livekit] @ git+https://github.com/Saifullah1999Pk/voiceregress@v0.25.0"
 ```
 
-Use the `pipecat` extra for Pipecat agents. Python 3.12 or newer.
+Use the `pipecat` extra for Pipecat agents. Python 3.12 or newer; LiveKit Agents 1.9 to 1.x and Pipecat 1.17 to 1.x. CI
+runs the tests on the oldest of each (1.9.0, 1.17.0) and the newest, besides the locked versions.
 
 ## How it works
 
